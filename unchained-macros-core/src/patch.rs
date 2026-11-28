@@ -1,7 +1,7 @@
 //! Patch descriptions, host memory backends, and registration validation.
 
 use crate::registry::PatchInfo;
-use crate::{ResolverSelection, Selector};
+use crate::{ResolverDeclaration, Selector};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::{align_of, size_of, MaybeUninit};
@@ -147,11 +147,8 @@ pub struct PatchApplication {
 }
 
 #[doc(hidden)]
-pub fn validate_patch_coverage<R: ResolverSelection<E>, E: Selector>(
-    _: E,
-    patches: &[&dyn PatchInfo],
-) -> Result<(), String> {
-    for key in E::REQUIRED {
+pub fn validate_patch_coverage<R: ResolverDeclaration>(patches: &[&dyn PatchInfo]) -> Result<(), String> {
+    for key in <R::Backend as crate::AddressResolver>::Selector::REQUIRED {
         if R::SELECTIONS
             .iter()
             .find(|(k, _)| k == key)
@@ -331,10 +328,6 @@ mod tests {
         const DESCRIPTOR: &'static crate::Resolver<Mock> = &BOTH;
     }
 
-    impl ResolverSelection<Key> for Both {
-        const SELECTIONS: &'static [(Key, bool)] = &[];
-    }
-
     struct FirstOnly;
 
     impl ResolverDeclaration for FirstOnly {
@@ -345,9 +338,7 @@ mod tests {
         const UNRESTRICTED: bool = false;
 
         const DESCRIPTOR: &'static crate::Resolver<Mock> = &FIRST_DESCRIPTOR;
-    }
 
-    impl ResolverSelection<Key> for FirstOnly {
         const SELECTIONS: &'static [(Key, bool)] = &[(Key::First, true), (Key::Second, false)];
     }
 
@@ -386,7 +377,7 @@ mod tests {
     }
 
     fn both(group: &[&dyn PatchInfo]) -> Result<(), String> {
-        validate_patch_coverage::<Both, _>(Key::First, group)
+        validate_patch_coverage::<Both>(group)
     }
 
     static FIRST: PatchRegistration = PatchRegistration {
@@ -414,7 +405,7 @@ mod tests {
         patch: &EDIT,
         applies_to: first,
 
-        validate_group: |group| validate_patch_coverage::<FirstOnly, _>(Key::First, group),
+        validate_group: validate_patch_coverage::<FirstOnly>,
     };
 
     static DUPLICATE: PatchRegistration = PatchRegistration {

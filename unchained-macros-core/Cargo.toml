@@ -14,7 +14,6 @@ unchained-build-plan.workspace = true
 unchained-log4rs.workspace = true
 unchained-macros-core-impl = { workspace = true }
 inventory = { workspace = true }
-serde = { workspace = true }
 paste = { workspace = true }
 retour = { workspace = true }
 

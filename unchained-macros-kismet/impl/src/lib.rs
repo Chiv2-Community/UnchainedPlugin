@@ -209,7 +209,6 @@ mod tests {
 
         assert!(!text.contains("ResolverDeclaration"));
 
-        assert!(!text.contains("ResolverSelection"));
 
         assert!(!text.contains("doc (hidden)"));
 

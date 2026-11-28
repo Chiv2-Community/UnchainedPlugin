@@ -3985,7 +3985,6 @@ dependencies = [
  "log",
  "paste",
  "retour",
- "serde",
  "test-case",
  "unchained-build-plan",
  "unchained-log4rs",

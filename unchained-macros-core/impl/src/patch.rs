@@ -97,12 +97,12 @@ pub(super) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenS
         Some(key) => (
             quote! {
                 const _: () = (#key).__unchained_validate_patch(
-                    ::unchained_macros_core::__private::resolver_selections::<#resolver, _>(#key),
+                    <#resolver as ::unchained_macros_core::ResolverDeclaration>::SELECTIONS,
                     &[(#key, true)],
                 );
             },
             quote!(|selection| selection == #key),
-            quote!(|patches| ::unchained_macros_core::__private::validate_patch_coverage::<#resolver, _>(#key, patches)),
+            quote!(::unchained_macros_core::__private::validate_patch_coverage::<#resolver>),
         ),
     };
 

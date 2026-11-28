@@ -35,7 +35,7 @@ pub use patch::{
 
 pub use registry::{detour_inventory_for, patch_inventory_for, DetourInfo, DetourRegistration, PatchRegistration};
 pub use resolver::{resolver_inventory_for, supports_resolver_for, AddressResolver, Resolver};
-pub use selection::{ResolverDeclaration, ResolverSelection, Selector};
+pub use selection::{ResolverDeclaration, Selector};
 
 #[doc(hidden)]
 pub mod __private {
@@ -47,7 +47,7 @@ pub mod __private {
     pub use crate::patch::validate_patch_coverage;
     pub use crate::registry::PatchInfo;
     pub use crate::resolver::ResolverInfo;
-    pub use crate::selection::{resolver_selections, selected_key};
+    pub use crate::selection::selected_key;
 
     pub use inventory;
     pub use paste;

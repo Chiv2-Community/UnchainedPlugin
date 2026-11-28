@@ -117,10 +117,6 @@ macro_rules! define_offset_resolver {
             };
         }
 
-        impl ::unchained_macros_core::ResolverSelection<crate::BindingSelector> for $name {
-            const SELECTIONS: &'static [(crate::BindingSelector, bool)] = &[];
-        }
-
         $crate::__private::inventory::submit! {
             <$name as ::unchained_macros_core::ResolverDeclaration>::DESCRIPTOR
                 as &dyn $crate::__private::ResolverInfo

@@ -68,7 +68,7 @@ macro_rules! __pattern_resolver {
         result
     }};
 
-    (@emit_type $name:ident, $selector:ty, $unrestricted:expr, $filter:expr) => {
+    (@emit_type $name:ident, $selector:ty, $unrestricted:expr, $filter:expr $(, $entries:expr)?) => {
         #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
         #[allow(non_camel_case_types)]
         pub struct $name(pub u64);
@@ -76,6 +76,7 @@ macro_rules! __pattern_resolver {
             type Backend = $crate::PatternsleuthResolver<$selector>;
             const NAME: &'static str = stringify!($name);
             const UNRESTRICTED: bool = $unrestricted;
+            $(const SELECTIONS: &'static [($selector, bool)] = $entries;)?
             const DESCRIPTOR: &'static ::unchained_macros_core::Resolver<Self::Backend> = {
                 static DESCRIPTOR: ::unchained_macros_core::Resolver<$crate::PatternsleuthResolver<$selector>> = ::unchained_macros_core::Resolver {
                     name: stringify!($name),
@@ -99,9 +100,7 @@ macro_rules! __pattern_resolver {
     (@emit_header $name:ident) => { $crate::__pattern_resolver!(@emit_header $name, crate::BindingSelector); };
     (@emit_header $name:ident, $selector:ty) => {
         $crate::__pattern_resolver!(@emit_type $name, $selector, true, ::core::option::Option::None);
-        impl ::unchained_macros_core::ResolverSelection<$selector> for $name {
-            const SELECTIONS: &'static [($selector, bool)] = &[];
-        }
+
     };
 
     ($name:ident, $mode:ident, [$($pattern:expr),+ $(,)?]) => {
@@ -138,17 +137,12 @@ macro_rules! __pattern_resolver {
             keys[0].__unchained_validate_selection(&keys);
         };
 
-        impl ::unchained_macros_core::ResolverSelection<$enum> for $name {
-            const SELECTIONS: &'static [($enum, bool)] = &[
-                $(($key, $crate::__pattern_resolver!(@enabled $entry))),+
-            ];
-        }
 
     };
 
     (@selected_patterns $name:ident, $patterns:ident, $ctx:ident, $enum:ty, {$($key:path: $entry:tt),+}) => {
         let selector = $crate::__private::context_selector::<$enum>($ctx).await?;
-        let key = $crate::__private::selected_key(selector, <$name as ::unchained_macros_core::ResolverSelection<$enum>>::SELECTIONS)
+        let key = $crate::__private::selected_key(selector, <$name as ::unchained_macros_core::ResolverDeclaration>::SELECTIONS)
             .ok_or_else(|| ::patternsleuth::resolvers::ResolveError::new_msg(format!("Resolver {} is disabled for the selected key", stringify!($name))))?;
         match key {
             $($key => $patterns.extend_from_slice($crate::__pattern_resolver!(@patterns $entry)),)+
@@ -159,7 +153,7 @@ macro_rules! __pattern_resolver {
     };
 
     ($name:ident, $mode:ident, $enum:ty, {$($key:path: $entry:tt),+ $(,)?}) => {
-        $crate::__pattern_resolver!(@emit_type $name, $enum, true $(&& $crate::__pattern_resolver!(@enabled $entry))+, $crate::__pattern_resolver!(@filter $name, $enum));
+        $crate::__pattern_resolver!(@emit_type $name, $enum, true $(&& $crate::__pattern_resolver!(@enabled $entry))+, $crate::__pattern_resolver!(@filter $name), &[$(($key, $crate::__pattern_resolver!(@enabled $entry))),+]);
         $crate::__pattern_resolver!(@restriction $name, $enum, {$($key: $entry),+});
         ::patternsleuth::resolvers::impl_resolver_singleton!(all, $name, |ctx| async {
             let mut patterns = $crate::__pattern_resolver!(@new_patterns $mode; $($entry),+,);
@@ -169,7 +163,7 @@ macro_rules! __pattern_resolver {
     };
 
     ($name:ident, $enum:ty, {$($key:path: $entry:tt),+ $(,)?}, |$ctx:ident, $patterns:ident| $body:block) => {
-        $crate::__pattern_resolver!(@emit_type $name, $enum, true $(&& $crate::__pattern_resolver!(@enabled $entry))+, $crate::__pattern_resolver!(@filter $name, $enum));
+        $crate::__pattern_resolver!(@emit_type $name, $enum, true $(&& $crate::__pattern_resolver!(@enabled $entry))+, $crate::__pattern_resolver!(@filter $name), &[$(($key, $crate::__pattern_resolver!(@enabled $entry))),+]);
         $crate::__pattern_resolver!(@restriction $name, $enum, {$($key: $entry),+});
         ::patternsleuth::resolvers::impl_resolver_singleton!(all, $name, |$ctx| async {
             let mut $patterns = $crate::__pattern_resolver!(@new_patterns Inline; $($entry),+,);
@@ -178,7 +172,7 @@ macro_rules! __pattern_resolver {
         });
     };
 
-    (@filter $name:ident, $enum:ty) => {
-        Some(|key| $crate::__private::selected_key(key, <$name as ::unchained_macros_core::ResolverSelection<$enum>>::SELECTIONS).is_some())
+    (@filter $name:ident) => {
+        Some(|key| $crate::__private::selected_key(key, <$name as ::unchained_macros_core::ResolverDeclaration>::SELECTIONS).is_some())
     };
 }

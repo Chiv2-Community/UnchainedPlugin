@@ -40,15 +40,8 @@ pub trait ResolverDeclaration {
 
     const UNRESTRICTED: bool;
 
+    /// Explicit selector entries; unrestricted declarations need no dictionary.
+    const SELECTIONS: &'static [(<Self::Backend as crate::AddressResolver>::Selector, bool)] = &[];
+
     const DESCRIPTOR: &'static crate::Resolver<Self::Backend>;
-}
-
-/// Typed applicability metadata. Empty policies mean unrestricted coverage.
-pub trait ResolverSelection<E: Selector>: ResolverDeclaration {
-    const SELECTIONS: &'static [(E, bool)];
-}
-
-#[doc(hidden)]
-pub const fn resolver_selections<R: ResolverSelection<E>, E: Selector>(_: E) -> &'static [(E, bool)] {
-    R::SELECTIONS
 }
