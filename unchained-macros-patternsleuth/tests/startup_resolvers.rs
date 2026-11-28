@@ -71,7 +71,7 @@ unsafe fn bound() {}
 unsafe fn alias() {}
 
 #[bind_resolved_value(ValueFixture, Address)]
-unsafe fn value() -> *mut u64 {}
+static VALUE: *mut u64;
 
 #[bind_resolved_func(GetPost_Fixture)]
 unsafe fn request() {}
@@ -155,7 +155,7 @@ fn only_consumers_and_explicit_roots_run_with_shared_transitive_dependencies() {
     let _ = (
         bound,
         alias,
-        value,
+        &VALUE,
         request,
         external,
         MethodFixture::call,

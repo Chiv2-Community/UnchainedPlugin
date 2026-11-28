@@ -36,11 +36,11 @@ unsafe fn enabled() -> u32 {}
 unsafe fn disabled() -> u32 {}
 
 use EnabledValue as ValueAlias;
-#[bind_resolved_value(ValueAlias, Value)]
-unsafe fn enabled_value() -> u32 {}
+#[bind_resolved_value(ValueAlias, Address)]
+static ENABLED_VALUE: *mut u32;
 
-#[bind_resolved_value(DisabledValue, Value)]
-unsafe fn disabled_value() -> u32 {}
+#[bind_resolved_value(DisabledValue, Address)]
+static DISABLED_VALUE: *mut u32;
 
 unsafe extern "C" fn fixture() -> u32 {
     42
@@ -75,7 +75,7 @@ fn disabled_bindings_are_not_initialized(cached: bool) {
 
         assert_eq!(enabled(), 42);
 
-        assert_eq!(enabled_value(), 7);
+        assert_eq!(*ENABLED_VALUE.read(), 7);
     }
 
     assert!(function_is_bound_for::<PatternsleuthResolver<Mode>>("Enabled"));
@@ -84,5 +84,5 @@ fn disabled_bindings_are_not_initialized(cached: bool) {
 
     assert!(std::panic::catch_unwind(|| unsafe { disabled() }).is_err());
 
-    assert!(std::panic::catch_unwind(|| unsafe { disabled_value() }).is_err());
+    assert!(std::panic::catch_unwind(|| unsafe { DISABLED_VALUE.read() }).is_err());
 }

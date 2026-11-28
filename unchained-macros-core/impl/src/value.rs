@@ -1,7 +1,7 @@
 use crate::common::resolver_path;
 use proc_macro2::{Span, TokenStream as Tokens};
 use quote::quote;
-use syn::{ItemFn, Path, ReturnType, Type};
+use syn::{ForeignItemStatic, Path, Type};
 
 pub(crate) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
     use syn::parse::Parser;
@@ -47,169 +47,68 @@ pub(crate) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         }
     };
 
-    if let Ok(declaration) = syn::parse2::<syn::ForeignItemStatic>(item.clone()) {
-        if !matches!(declaration.mutability, syn::StaticMutability::None) {
-            return Err(syn::Error::new_spanned(
-                declaration,
-                "native global bindings must not be static mut",
-            ));
-        }
+    let declaration: ForeignItemStatic = syn::parse2(item).map_err(|e| {
+        syn::Error::new(
+            e.span(),
+            "bind_resolved_value requires an immutable `static NAME: *mut T;` declaration",
+        )
+    })?;
+    if !matches!(declaration.mutability, syn::StaticMutability::None) {
+        return Err(syn::Error::new_spanned(
+            declaration,
+            "native global bindings must not be static mut",
+        ));
+    }
 
-        let Type::Ptr(pointer) = declaration.ty.as_ref() else {
-            return Err(syn::Error::new_spanned(
-                &declaration.ty,
-                "static global bindings require a raw native pointer type",
-            ));
+    let Type::Ptr(pointer) = declaration.ty.as_ref() else {
+        return Err(syn::Error::new_spanned(
+            &declaration.ty,
+            "static global bindings require a raw native pointer type",
+        ));
+    };
+
+    if pointer.mutability.is_none() {
+        return Err(syn::Error::new_spanned(pointer, "static native globals require *mut T"));
+    }
+
+    let target = &pointer.elem;
+
+    let name = &declaration.ident;
+
+    let vis = &declaration.vis;
+
+    let attributes = &declaration.attrs;
+
+    let constructor = if address { quote!(inline) } else { quote!(pointer_slot) };
+
+    Ok(quote! {
+        #(#attributes)*
+        #[allow(non_upper_case_globals)]
+        #vis static #name: ::unchained_macros_core::NativeGlobal<#target> = {
+            #registration
+            ::unchained_macros_core::NativeGlobal::#constructor(&#binding)
         };
-
-        if pointer.mutability.is_none() {
-            return Err(syn::Error::new_spanned(
-                pointer,
-                "static native globals require *mut T; use an unsafe accessor for read-only values",
-            ));
-        }
-
-        let target = &pointer.elem;
-
-        let name = &declaration.ident;
-
-        let vis = &declaration.vis;
-
-        let attributes = &declaration.attrs;
-
-        let constructor = if address { quote!(inline) } else { quote!(pointer_slot) };
-
-        return Ok(quote! {
-            #(#attributes)*
-            #[allow(non_upper_case_globals)]
-            #vis static #name: ::unchained_macros_core::NativeGlobal<#target> = {
-                #registration
-                ::unchained_macros_core::NativeGlobal::#constructor(&#binding)
-            };
-        });
-    }
-
-    let mut function: ItemFn = syn::parse2(item)?;
-
-    let signature = &function.sig;
-
-    if signature.unsafety.is_none() {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "native value bindings require unsafe fn",
-        ));
-    }
-
-    if !signature.inputs.is_empty()
-        || !signature.generics.params.is_empty()
-        || signature.generics.where_clause.is_some()
-        || signature.asyncness.is_some()
-        || signature.constness.is_some()
-        || signature.abi.is_some()
-        || signature.variadic.is_some()
-    {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "native value bindings require a non-generic, non-async zero-argument Rust accessor",
-        ));
-    }
-
-    if !function.block.stmts.is_empty() {
-        return Err(syn::Error::new_spanned(
-            &function.block,
-            "native binding bodies must be empty",
-        ));
-    }
-
-    let ReturnType::Type(_, ty) = &signature.output else {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "native value bindings require an explicit Copy value return type",
-        ));
-    };
-
-    if matches!(ty.as_ref(), Type::Reference(_))
-        || matches!(ty.as_ref(), Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Option" || segment.ident == "Result"))
-    {
-        return Err(syn::Error::new_spanned(
-            ty,
-            "return the native Copy value directly, not a reference, Option or Result",
-        ));
-    }
-
-    if address && !matches!(ty.as_ref(), Type::Ptr(_)) {
-        return Err(syn::Error::new_spanned(
-            ty,
-            "Address bindings require a raw pointer return type",
-        ));
-    }
-
-    let value = syn::Ident::new("__unchained_value", Span::mixed_site());
-
-    let check_pointer = matches!(ty.as_ref(), Type::Ptr(_)).then(|| quote! {
-        assert!(!#value.is_null(), "Required native value {} is null; the engine must initialize it before access", #declaration::NAME);
-    });
-
-    let read = if address {
-        quote!(#binding.address() as #ty)
-    } else {
-        quote!(unsafe { (#binding.address() as *const #ty).read() })
-    };
-
-    *function.block = syn::parse2(quote!({
-        #registration
-
-        fn __require_copy<T: ::core::marker::Copy>() {}
-        __require_copy::<#ty>();
-        let #value: #ty = #read;
-        #check_pointer
-        #value
-    }))?;
-
-    if !function
-        .attrs
-        .iter()
-        .any(|attribute| attribute.path().is_ident("inline"))
-    {
-        function.attrs.push(syn::parse_quote!(#[inline(always)]));
-    }
-
-    Ok(quote!(#function))
+    })
 }
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
-
-    #[test_case::test_case(quote!(Objects, Address), quote!(unsafe fn objects() -> u32 {}), "raw pointer return type"; "scalar address")]
-    #[test_case::test_case(quote!(Objects, unknown), quote!(unsafe fn objects() -> *const u32 {}), "expected Value or Address"; "unknown mode")]
-    #[test_case::test_case(quote!(Objects, Address, Address), quote!(unsafe fn objects() -> *const u32 {}), "unexpected native value binding arguments"; "extra mode")]
-    #[test_case::test_case(quote!(Objects), quote!(unsafe fn objects() -> *const u32 {}), "explicit Value or Address"; "missing mode")]
-    #[test_case::test_case(quote!(Objects, address), quote!(unsafe fn objects() -> *const u32 {}), "expected Value or Address"; "lowercase mode")]
+    #[test_case::test_case(quote!(Objects, unknown), quote!(static OBJECTS: *mut u32;), "expected Value or Address"; "unknown mode")]
+    #[test_case::test_case(quote!(Objects, Address, Address), quote!(static OBJECTS: *mut u32;), "unexpected native value binding arguments"; "extra mode")]
+    #[test_case::test_case(quote!(Objects), quote!(static OBJECTS: *mut u32;), "explicit Value or Address"; "missing mode")]
+    #[test_case::test_case(quote!(Objects, address), quote!(static OBJECTS: *mut u32;), "expected Value or Address"; "lowercase mode")]
     fn rejects_invalid_value_binding_modes(args: Tokens, item: Tokens, message: &str) {
         let error = expand(args, item).unwrap_err();
 
         assert!(error.to_string().contains(message), "{error}");
     }
 
-    #[test_case::test_case(quote!(fn value() -> u32 {}), "require unsafe"; "safe accessor")]
-    #[test_case::test_case(quote!(unsafe fn value(arg: u32) -> u32 {}), "zero-argument"; "argument")]
-    #[test_case::test_case(quote!(unsafe fn value(&self) -> u32 {}), "zero-argument"; "receiver")]
-    #[test_case::test_case(quote!(unsafe fn value<T>() -> T {}), "non-generic"; "generic value")]
-    #[test_case::test_case(quote!(unsafe fn value<'a>() -> u32 {}), "non-generic"; "generic lifetime")]
-    #[test_case::test_case(quote!(async unsafe fn value() -> u32 {}), "non-async"; "async value")]
-    #[test_case::test_case(quote!(const unsafe fn value() -> u32 {}), "zero-argument Rust accessor"; "const value")]
-    #[test_case::test_case(quote!(unsafe extern "C" fn value() -> u32 {}), "Rust accessor"; "explicit ABI")]
-    #[test_case::test_case(quote!(unsafe fn value() -> u32 { 0 }), "must be empty"; "nonempty value body")]
-    #[test_case::test_case(quote!(unsafe fn value() {}), "explicit Copy value"; "implicit return")]
-    #[test_case::test_case(quote!(unsafe fn value() -> &'static u32 {}), "not a reference"; "reference")]
-    #[test_case::test_case(quote!(unsafe fn value() -> Option<u32> {}), "Option or Result"; "optional value")]
-    #[test_case::test_case(quote!(unsafe fn value() -> Result<u32, ()> {}), "Option or Result"; "fallible value")]
-    fn rejects_unsupported_native_value_declarations(item: Tokens, message: &str) {
-        assert!(expand(quote!(NativeValue, Value), item)
-            .unwrap_err()
-            .to_string()
-            .contains(message));
+    #[test_case::test_case(quote!(unsafe fn objects() -> *mut u32 {}); "function accessor")]
+    #[test_case::test_case(quote!(static mut OBJECTS: *mut u32;); "mutable static")]
+    #[test_case::test_case(quote!(static OBJECTS: u32;); "scalar static")]
+    #[test_case::test_case(quote!(static OBJECTS: *const u32;); "const pointer")]
+    fn rejects_invalid_declarations(item: Tokens) {
+        assert!(expand(quote!(Objects, Address), item).is_err());
     }
 }

@@ -28,12 +28,9 @@ mod resolvers {
             }
         };
     }
-    declare!(Count);
     declare!(Allocator);
     declare!(Objects);
 }
-
-static COUNT: AtomicI32 = AtomicI32::new(0);
 
 static POINTER: AtomicPtr<i32> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -47,22 +44,15 @@ struct InlineObject(AtomicI32);
 static OBJECTS: InlineObject = InlineObject(AtomicI32::new(0));
 
 #[bind_resolved_value(resolvers::Objects, Address)]
-unsafe fn objects() -> *const InlineObject {}
-
-#[bind_resolved_value(resolvers::Count, Value)]
-unsafe fn count() -> i32 {}
+static Objects: *mut InlineObject;
 
 #[bind_resolved_value(resolvers::Allocator, Value)]
-unsafe fn pointer() -> *const i32 {}
+static Allocator: *mut i32;
 
 #[test]
 fn required_values_bind_slots_read_current_contents_and_fail_loudly() {
     // No invocation may silently succeed before startup binds its slot.
-    let failure = std::panic::catch_unwind(|| unsafe { count() }).unwrap_err();
-
-    assert!(panic_message(failure).contains("Required native value Count is not bound"));
-
-    let failure = std::panic::catch_unwind(|| unsafe { objects() }).unwrap_err();
+    let failure = std::panic::catch_unwind(|| unsafe { Objects.read().cast_const() }).unwrap_err();
 
     assert!(panic_message(failure).contains("Required native value Objects is not bound"));
 
@@ -74,7 +64,6 @@ fn required_values_bind_slots_read_current_contents_and_fail_loudly() {
     assert!(panic_message(failure).contains("could not be resolved; no offset is available"));
 
     let offsets = std::collections::HashMap::from([
-        ("Count".into(), (COUNT.as_ptr() as usize - 1) as u64),
         ("Allocator".into(), (POINTER.as_ptr() as usize - 1) as u64),
         ("Objects".into(), ((&raw const OBJECTS) as usize - 1) as u64),
     ]);
@@ -85,33 +74,28 @@ fn required_values_bind_slots_read_current_contents_and_fail_loudly() {
 
         initialize_value_bindings::<BindingSelector>(1, &offsets);
 
-        assert_eq!(count(), 0); // Zero scalar values are valid.
-        COUNT.store(-42, Ordering::Relaxed);
+        assert_eq!(Objects.read().cast_const(), &raw const OBJECTS);
 
-        assert_eq!(count(), -42);
-
-        assert_eq!(objects(), &raw const OBJECTS);
-
-        assert_eq!((*objects()).0.load(Ordering::Relaxed), 0);
+        assert_eq!((*Objects.read().cast_const()).0.load(Ordering::Relaxed), 0);
 
         OBJECTS.0.store(77, Ordering::Relaxed);
 
-        assert_eq!(objects(), &raw const OBJECTS);
+        assert_eq!(Objects.read().cast_const(), &raw const OBJECTS);
 
-        assert_eq!((*objects()).0.load(Ordering::Relaxed), 77);
+        assert_eq!((*Objects.read().cast_const()).0.load(Ordering::Relaxed), 77);
     }
 
-    let failure = std::panic::catch_unwind(|| unsafe { pointer() }).unwrap_err();
+    let failure = std::panic::catch_unwind(|| unsafe { Allocator.read().cast_const() }).unwrap_err();
 
     assert!(panic_message(failure).contains("Required native value Allocator is null"));
 
     POINTER.store((&raw const FIRST).cast_mut(), Ordering::Relaxed);
 
-    assert_eq!(unsafe { pointer() }, &raw const FIRST);
+    assert_eq!(unsafe { Allocator.read().cast_const() }, &raw const FIRST);
 
     POINTER.store((&raw const SECOND).cast_mut(), Ordering::Relaxed);
 
-    assert_eq!(unsafe { pointer() }, &raw const SECOND);
+    assert_eq!(unsafe { Allocator.read().cast_const() }, &raw const SECOND);
 }
 
 fn panic_message(error: Box<dyn std::any::Any + Send>) -> String {

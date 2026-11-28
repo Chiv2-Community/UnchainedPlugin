@@ -158,7 +158,7 @@ remain backend responsibilities. Core never treats a wrapper address as a native
 ## Native globals
 
 Use `bind_resolved_value(Resolver, Address)` for inline storage, or `Value` for a
-pointer slot. Static bindings expose `NativeGlobal<T>::read()` returning a raw
+pointer slot. Declare an immutable `static NAME: *mut T;`. It exposes `NativeGlobal<T>::read()` returning a raw
 pointer. Read explicitly at each use; dispatch methods through rust-ctables or
 the native type's ordinary methods. No target opt-in or generated forwarding is needed.
 Initialize registered values with `initialize_value_bindings_where`, filtered by their typed selector.
