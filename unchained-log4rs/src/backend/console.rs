@@ -1,4 +1,7 @@
-use log4rs::append::{console::{ConsoleAppender, Target}, Append};
+use log4rs::append::{
+    console::{ConsoleAppender, Target},
+    Append,
+};
 use log4rs::config::{Deserialize, Deserializers};
 use log4rs::encode::{Encode, EncoderConfig};
 
@@ -10,7 +13,10 @@ mod queued_console;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum ConsoleTarget { Stdout, Stderr }
+enum ConsoleTarget {
+    Stdout,
+    Stderr,
+}
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,8 +43,11 @@ impl Deserialize for ConsoleAppenderDeserializer {
     type Trait = dyn Append;
     type Config = ConsoleAppenderConfig;
 
-    fn deserialize(&self, config: ConsoleAppenderConfig, deserializers: &Deserializers)
-        -> anyhow::Result<Box<dyn Append>> {
+    fn deserialize(
+        &self,
+        config: ConsoleAppenderConfig,
+        deserializers: &Deserializers,
+    ) -> anyhow::Result<Box<dyn Append>> {
         let target = match config.target.unwrap_or(ConsoleTarget::Stdout) {
             ConsoleTarget::Stdout => Target::Stdout,
             ConsoleTarget::Stderr => Target::Stderr,
@@ -58,7 +67,9 @@ impl Deserialize for ConsoleAppenderDeserializer {
         };
         let encoder = if !is_json && crate::console::should_strip_console_emojis(target) {
             Box::new(EmojiFilter(encoder)) as Box<dyn Encode>
-        } else { encoder };
+        } else {
+            encoder
+        };
         #[cfg(windows)]
         {
             crate::console::preserve_console_handles();
@@ -75,8 +86,13 @@ impl Deserialize for ConsoleAppenderDeserializer {
                 }
             }
         }
-        Ok(Box::new(ConsoleAppender::builder().target(target)
-            .tty_only(config.tty_only.unwrap_or(false)).encoder(encoder).build()))
+        Ok(Box::new(
+            ConsoleAppender::builder()
+                .target(target)
+                .tty_only(config.tty_only.unwrap_or(false))
+                .encoder(encoder)
+                .build(),
+        ))
     }
 }
 
@@ -96,12 +112,20 @@ mod tests {
     fn owned_console_preserves_builtin_tty_only(mode: &str, tty_only: bool) {
         use std::os::windows::process::CommandExt;
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "--nocapture",
-                &format!("{}::tty_only_child", module_path!().split_once("::").unwrap().1)])
-            .env_remove("NO_COLOR").env_remove("CLICOLOR").env_remove("CLICOLOR_FORCE")
+            .args([
+                "--ignored",
+                "--exact",
+                "--nocapture",
+                &format!("{}::tty_only_child", module_path!().split_once("::").unwrap().1),
+            ])
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR")
+            .env_remove("CLICOLOR_FORCE")
             .env(mode, if mode == "CLICOLOR" { "0" } else { "1" })
             .env("UNCHAINED_TEST_TTY_ONLY", tty_only.to_string())
-            .creation_flags(0x08000000).output().unwrap();
+            .creation_flags(0x08000000)
+            .output()
+            .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     }
 
@@ -109,16 +133,22 @@ mod tests {
     #[test]
     #[ignore = "subprocess fixture for owned console tty_only"]
     fn tty_only_child() {
+        use log4rs::encode::writer::console::ConsoleWriter;
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::HANDLE;
-        use windows::Win32::System::Console::{FreeConsole, GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
-        use log4rs::encode::writer::console::ConsoleWriter;
+        use windows::Win32::System::Console::{
+            FreeConsole, GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        };
         unsafe {
             let stderr = GetStdHandle(STD_ERROR_HANDLE).unwrap();
             let _ = FreeConsole();
             crate::console::spawn_console();
             SetStdHandle(STD_ERROR_HANDLE, stderr).unwrap();
-            let output = std::fs::OpenOptions::new().read(true).write(true).open("CONOUT$").unwrap();
+            let output = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("CONOUT$")
+                .unwrap();
             SetStdHandle(STD_OUTPUT_HANDLE, HANDLE(output.as_raw_handle() as isize)).unwrap();
             assert!(crate::console::owns_console());
             assert!(crate::console::is_console(Target::Stdout));
@@ -126,9 +156,16 @@ mod tests {
             let has_writer = ConsoleWriter::stdout().is_some();
             assert_eq!(has_writer, std::env::var_os("CLICOLOR_FORCE").is_some());
             let builtin = ConsoleAppender::builder().tty_only(tty_only).build();
-            let appender = ConsoleAppenderDeserializer.deserialize(ConsoleAppenderConfig {
-                target: None, encoder: None, tty_only: Some(tty_only),
-            }, &Deserializers::default()).unwrap();
+            let appender = ConsoleAppenderDeserializer
+                .deserialize(
+                    ConsoleAppenderConfig {
+                        target: None,
+                        encoder: None,
+                        tty_only: Some(tty_only),
+                    },
+                    &Deserializers::default(),
+                )
+                .unwrap();
             struct Probe(std::cell::Cell<usize>);
             impl std::fmt::Display for Probe {
                 fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -137,10 +174,14 @@ mod tests {
                 }
             }
             let probe = Probe(std::cell::Cell::new(0));
-            builtin.append(&log::Record::builder().args(format_args!("{probe}")).build()).unwrap();
+            builtin
+                .append(&log::Record::builder().args(format_args!("{probe}")).build())
+                .unwrap();
             let expected = probe.0.replace(0);
             assert_eq!(expected, usize::from(!tty_only || has_writer));
-            appender.append(&log::Record::builder().args(format_args!("{probe}")).build()).unwrap();
+            appender
+                .append(&log::Record::builder().args(format_args!("{probe}")).build())
+                .unwrap();
             assert_eq!(probe.0.get(), expected);
         }
     }
@@ -148,13 +189,14 @@ mod tests {
     #[test]
     fn emoji_filter_removes_emoji_from_fields_and_message() {
         let fields = [("sender", "Player 🎮")];
-        let record = log::Record::builder().key_values(&fields)
-            .args(format_args!("🛠️ Hello 👩‍💻 雪 🇩🇪\r\n")).build();
+        let record = log::Record::builder()
+            .key_values(&fields)
+            .args(format_args!("🛠️ Hello 👩‍💻 雪 🇩🇪\r\n"))
+            .build();
         let pattern = "{K(sender)}: {m}";
         let encoder = EmojiFilter(Box::new(super::super::pattern::PatternEncoder::new(pattern)));
         let mut output = Vec::new();
         encoder.encode(&mut SimpleWriter(&mut output), &record).unwrap();
         assert_eq!(String::from_utf8(output).unwrap(), "Player :  Hello  雪 \r\n");
-
     }
 }

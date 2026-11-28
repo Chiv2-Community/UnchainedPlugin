@@ -2,7 +2,10 @@ use serde_yaml::Value;
 
 fn load(source: &str, name: &str) -> Value {
     let cases: Value = serde_yaml::from_str(source).unwrap();
-    cases.get(name).unwrap_or_else(|| panic!("Missing logging fixture: {name}")).clone()
+    cases
+        .get(name)
+        .unwrap_or_else(|| panic!("Missing logging fixture: {name}"))
+        .clone()
 }
 
 pub fn encoder(name: &str) -> Value {

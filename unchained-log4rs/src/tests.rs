@@ -1,17 +1,22 @@
 use super::backend::pattern::PatternEncoder;
 use log::{Log, Metadata, Record};
-use log4rs::encode::{Encode, writer::simple::SimpleWriter};
+use log4rs::encode::{writer::simple::SimpleWriter, Encode};
 use std::sync::Mutex;
 
 #[derive(Default)]
 struct Capture(Mutex<Vec<String>>);
 impl Log for Capture {
-    fn enabled(&self, metadata: &Metadata<'_>) -> bool { metadata.target() != "disabled" }
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        metadata.target() != "disabled"
+    }
     fn log(&self, record: &Record<'_>) {
-        if !self.enabled(record.metadata()) { return; }
+        if !self.enabled(record.metadata()) {
+            return;
+        }
         let mut output = Vec::new();
         PatternEncoder::new("{fn}|{t}|{l}|{K(request)}|{m}")
-            .encode(&mut SimpleWriter(&mut output), record).unwrap();
+            .encode(&mut SimpleWriter(&mut output), record)
+            .unwrap();
         self.0.lock().unwrap().push(String::from_utf8(output).unwrap());
     }
     fn flush(&self) {}
@@ -52,7 +57,9 @@ fn logger_expression_is_evaluated_once() {
 fn filtered_inline_calls_do_not_evaluate_segments() {
     log::set_max_level(log::LevelFilter::Trace);
     let logger = Capture::default();
-    fn never<T>() -> T { panic!("filtered argument evaluated") }
+    fn never<T>() -> T {
+        panic!("filtered argument evaluated")
+    }
     serror!(logger: &logger, target: "disabled", ("{}", never::<String>()),
         palette(never::<&str>()), ("never"));
     assert!(logger.0.lock().unwrap().is_empty());
@@ -83,9 +90,10 @@ fn inline_syntax_preserves_grouped_formats_literals_and_palette_only_records() {
     sinfo!(logger: &logger, ("before {}", count), palette("warn"), "after");
     let lines = logger.0.lock().unwrap();
     assert_eq!(lines.len(), 4);
-    for (line, expected) in lines.iter().zip([
-        "|INFO|42|one42", "|INFO||", "before 7after", "before 7after",
-    ]) {
+    for (line, expected) in lines
+        .iter()
+        .zip(["|INFO|42|one42", "|INFO||", "before 7after", "before 7after"])
+    {
         assert!(line.ends_with(expected), "{line}");
     }
 }
@@ -102,7 +110,7 @@ fn inline_calls_borrow_logger_fields_through_shared_receivers() {
     log::set_max_level(log::LevelFilter::Trace);
     let owner = Owner(Capture::default());
     owner.emit();
-    let lines = owner.0.0.lock().unwrap();
+    let lines = owner.0 .0.lock().unwrap();
     assert_eq!(lines.len(), 2);
     assert!(lines[0].ends_with("field tail"));
     assert!(lines[1].ends_with("ordinary reuse"));
@@ -120,16 +128,22 @@ fn inline_formatting_is_stable_across_multiple_encoders() {
     }
     struct Logger;
     impl Log for Logger {
-        fn enabled(&self, _: &Metadata<'_>) -> bool { true }
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
         fn log(&self, record: &Record<'_>) {
             for _ in 0..2 {
                 let mut output = Vec::new();
-                PatternEncoder::new("{m}").encode(&mut SimpleWriter(&mut output), record).unwrap();
+                PatternEncoder::new("{m}")
+                    .encode(&mut SimpleWriter(&mut output), record)
+                    .unwrap();
                 assert_eq!(output, "界1tail".as_bytes());
             }
             let colors = record.key_values().get("inline_colors".into()).unwrap();
-            assert_eq!(serde_json::from_str::<serde_json::Value>(colors.to_borrowed_str().unwrap()).unwrap(),
-                serde_json::json!([{"utf8_offset": 4, "palette": "warn"}]));
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(colors.to_borrowed_str().unwrap()).unwrap(),
+                serde_json::json!([{"utf8_offset": 4, "palette": "warn"}])
+            );
         }
         fn flush(&self) {}
     }

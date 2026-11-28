@@ -3972,6 +3972,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "test-case",
+ "unchained-build-plan",
  "unicode-segmentation",
  "windows 0.52.0",
 ]

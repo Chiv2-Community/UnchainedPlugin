@@ -42,10 +42,10 @@
 //     });
 // }
 
+use log4rs::filter::{Filter, Response};
 use std::cell::RefCell;
 use std::io::{self, Cursor, Write};
 use std::sync::Arc;
-use log4rs::filter::{Filter, Response};
 
 const DEFAULT_BUF_SIZE: usize = 4096;
 type PersistentBuf = Cursor<Vec<u8>>;
@@ -185,9 +185,7 @@ impl SyslogAppenderBuilder {
         let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
         SyslogAppender {
             // writer,
-            encoder: self
-                .encoder
-                .unwrap_or_else(|| Box::<PatternEncoder>::default()),
+            encoder: self.encoder.unwrap_or_else(|| Box::<PatternEncoder>::default()),
             // do_write: true,
             socket: Arc::new(socket),
             target_addr: "127.0.0.1:514".to_string(),
@@ -236,7 +234,6 @@ impl fmt::Debug for SyslogAppender {
             .finish()
     }
 }
-
 
 // Filter
 

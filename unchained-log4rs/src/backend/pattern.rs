@@ -1,4 +1,7 @@
-use log::{kv::{Source, Value}, Record};
+use log::{
+    kv::{Source, Value},
+    Record,
+};
 use log4rs::config::{Deserialize, Deserializers};
 use log4rs::encode::{pattern::PatternEncoder as BuiltinPatternEncoder, Encode, Write};
 
@@ -20,9 +23,13 @@ impl PatternEncoder {
         let mut expanded = String::new();
         let mut extended = false;
         while !rest.is_empty() {
-            let alias = [("sm", SHORT_MODULE_KEY), ("fn", DISPLAY_FUNCTION_KEY)].into_iter()
-                .find(|(name, _)| rest.strip_prefix('{').and_then(|rest| rest.strip_prefix(name))
-                    .is_some_and(|rest| rest.starts_with('}') || rest.starts_with(':')));
+            let alias = [("sm", SHORT_MODULE_KEY), ("fn", DISPLAY_FUNCTION_KEY)]
+                .into_iter()
+                .find(|(name, _)| {
+                    rest.strip_prefix('{')
+                        .and_then(|rest| rest.strip_prefix(name))
+                        .is_some_and(|rest| rest.starts_with('}') || rest.starts_with(':'))
+                });
             if let Some((_, key)) = alias {
                 expanded.push_str("{K(");
                 expanded.push_str(key);
@@ -41,7 +48,11 @@ impl PatternEncoder {
                 }
             }
         }
-        Self { inner: BuiltinPatternEncoder::new(&expanded), extended, inline_removals: None }
+        Self {
+            inner: BuiltinPatternEncoder::new(&expanded),
+            extended,
+            inline_removals: None,
+        }
     }
 }
 
@@ -58,13 +69,20 @@ impl Encode for PatternEncoder {
 
 impl PatternEncoder {
     fn encode_pattern(&self, writer: &mut dyn Write, record: &Record<'_>) -> anyhow::Result<()> {
-        if !self.extended { return self.inner.encode(writer, record); }
+        if !self.extended {
+            return self.inner.encode(writer, record);
+        }
         let module = ShortModule(record.module_path().unwrap_or("???"));
-        let function = record.key_values().get(FUNCTION_KEY.into())
-            .map(|value| value.to_string()).unwrap_or_else(|| "???".into());
+        let function = record
+            .key_values()
+            .get(FUNCTION_KEY.into())
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "???".into());
         let function = function.strip_suffix("_detour_fkt").unwrap_or(&function);
-        let values = [(SHORT_MODULE_KEY, Value::from_display(&module)),
-            (DISPLAY_FUNCTION_KEY, Value::from(function))];
+        let values = [
+            (SHORT_MODULE_KEY, Value::from_display(&module)),
+            (DISPLAY_FUNCTION_KEY, Value::from(function)),
+        ];
         let sources: [&dyn Source; 2] = [&values, record.key_values()];
         let extended = record.to_builder().key_values(&sources).build();
         self.inner.encode(writer, &extended)
@@ -85,8 +103,7 @@ impl Deserialize for PatternEncoderDeserializer {
     type Trait = dyn Encode;
     type Config = PatternEncoderConfig;
 
-    fn deserialize(&self, config: PatternEncoderConfig, _: &Deserializers)
-        -> anyhow::Result<Box<dyn Encode>> {
+    fn deserialize(&self, config: PatternEncoderConfig, _: &Deserializers) -> anyhow::Result<Box<dyn Encode>> {
         let mut encoder = PatternEncoder::new(config.pattern.as_deref().unwrap_or("{d} {l} {t} - {m}{n}"));
         encoder.inline_removals = super::removals::compile(&config.inline_removals)?;
         Ok(Box::new(encoder))
@@ -106,8 +123,10 @@ impl std::fmt::Display for ShortModule<'_> {
                     while let Some((index, ch)) = chars.next() {
                         let uppercase = ch.is_uppercase();
                         // Start camel-case words and acronym-to-word transitions.
-                        if index == 0 || (uppercase && (!previous_uppercase
-                            || chars.peek().is_some_and(|(_, next)| next.is_lowercase()))) {
+                        if index == 0
+                            || (uppercase
+                                && (!previous_uppercase || chars.peek().is_some_and(|(_, next)| next.is_lowercase())))
+                        {
                             label.push(ch);
                         }
                         previous_uppercase = uppercase;
@@ -132,14 +151,22 @@ mod tests {
     #[test]
     fn short_module_field_composes_without_changing_standard_fields_or_records() {
         let values = [("request", "42")];
-        let record = Record::builder().module_path(Some("UnchainedPlugin::foo_bar::messages"))
-            .target("filter::target").file(Some("source.rs")).line(Some(17))
-            .key_values(&values).args(format_args!("literal {{sm}} message")).build();
+        let record = Record::builder()
+            .module_path(Some("UnchainedPlugin::foo_bar::messages"))
+            .target("filter::target")
+            .file(Some("source.rs"))
+            .line(Some(17))
+            .key_values(&values)
+            .args(format_args!("literal {{sm}} message"))
+            .build();
         let mut output = Vec::new();
         PatternEncoder::new("{sm}|{M}|{t}|{f}:{L}|{K(request)}|{m}")
-            .encode(&mut SimpleWriter(&mut output), &record).unwrap();
-        assert_eq!(String::from_utf8(output).unwrap(),
-            "UP::fb::messages|UnchainedPlugin::foo_bar::messages|filter::target|source.rs:17|42|literal {sm} message");
+            .encode(&mut SimpleWriter(&mut output), &record)
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "UP::fb::messages|UnchainedPlugin::foo_bar::messages|filter::target|source.rs:17|42|literal {sm} message"
+        );
         assert_eq!(record.module_path(), Some("UnchainedPlugin::foo_bar::messages"));
         assert!(record.key_values().get(SHORT_MODULE_KEY.into()).is_none());
     }
@@ -149,7 +176,9 @@ mod tests {
         let module = format!("Ω{}", "界".repeat(32));
         let record = Record::builder().module_path(Some(&module)).build();
         let mut output = Vec::new();
-        PatternEncoder::new("{sm}").encode(&mut SimpleWriter(&mut output), &record).unwrap();
+        PatternEncoder::new("{sm}")
+            .encode(&mut SimpleWriter(&mut output), &record)
+            .unwrap();
         assert_eq!(String::from_utf8(output).unwrap(), "界".repeat(32));
     }
 
@@ -161,7 +190,8 @@ mod tests {
         let record = Record::builder().key_values(&values).build();
         let mut output = Vec::new();
         PatternEncoder::new("{fn:<-32.32}|{K(enclosing_function)}")
-            .encode(&mut SimpleWriter(&mut output), &record).unwrap();
+            .encode(&mut SimpleWriter(&mut output), &record)
+            .unwrap();
         assert_eq!(String::from_utf8(output).unwrap(), format!("{display:<32}|{name}"));
     }
 
@@ -183,7 +213,9 @@ mod tests {
     fn aliases_respect_pattern_syntax(pattern: &str, expected: &str) {
         let record = Record::builder().module_path(Some("UnchainedPlugin::messages")).build();
         let mut output = Vec::new();
-        PatternEncoder::new(pattern).encode(&mut SimpleWriter(&mut output), &record).unwrap();
+        PatternEncoder::new(pattern)
+            .encode(&mut SimpleWriter(&mut output), &record)
+            .unwrap();
         assert_eq!(String::from_utf8(output).unwrap(), expected);
     }
 }

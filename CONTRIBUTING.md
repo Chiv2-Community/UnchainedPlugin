@@ -25,7 +25,7 @@ Extend the plugin through native hooks, commands, votes, and event subscribers.
 - Declare dependency versions, Git sources, and local crate paths in the root
   `[workspace.dependencies]`. Members use `{ workspace = true }`, adding their
   own `features` or `optional = true` as needed.
-- Cargo builds automatically format `unchained-sdk` and each `unchained-macros-*` crate in this checkout
+- Cargo builds automatically format `unchained-log4rs`, `unchained-sdk`, and each `unchained-macros-*` crate in this checkout
   before compiling it. To format them all at once, run `cargo fmt-macros`. CI runs the same
   command with `--check`. These crates use standard rustfmt with a 120-column target.
   The [shared build script](build/README.md) reads `pre-build-steps` from each crate's `[package.metadata]`

@@ -1,7 +1,9 @@
 use log4rs::append::console::Target;
 use log4rs::encode::writer::console::ConsoleWriter;
 
-pub fn stdout_strips_emojis() -> bool { should_strip_console_emojis(Target::Stdout) }
+pub fn stdout_strips_emojis() -> bool {
+    should_strip_console_emojis(Target::Stdout)
+}
 
 static ATTACH_STDIO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static NO_STD_OUTPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -9,7 +11,10 @@ static OWN_CONSOLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 
 pub fn attach_stdio() {
     ATTACH_STDIO.store(true, std::sync::atomic::Ordering::Relaxed);
-    NO_STD_OUTPUT.store(!windows_backend::attach_parent_output(), std::sync::atomic::Ordering::Relaxed);
+    NO_STD_OUTPUT.store(
+        !windows_backend::attach_parent_output(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 pub(crate) fn stdio_attached() -> bool {
@@ -25,7 +30,9 @@ pub(crate) fn report_attachment_failure() {
 #[path = "windows.rs"]
 mod windows_backend;
 
-pub(crate) use windows_backend::{background_slots, enable_selection, is_console, preserve_console_handles, should_strip_console_emojis};
+pub(crate) use windows_backend::{
+    background_slots, enable_selection, is_console, preserve_console_handles, should_strip_console_emojis,
+};
 
 pub use windows_backend::spawn_console;
 
@@ -35,26 +42,39 @@ pub(crate) fn owns_console() -> bool {
 
 const PALETTE_SLOTS: [u8; 15] = [12, 14, 9, 7, 8, 1, 2, 3, 4, 5, 6, 10, 11, 13, 0];
 const BASIC_COLORS: [u32; 16] = [
-    0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0,
-    0x808080, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
+    0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0, 0x808080, 0xff0000, 0x00ff00,
+    0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
 ];
 
 fn nearest_slots<const N: usize>(colors: [u32; N], palette: &[[u8; 3]]) -> Vec<u8> {
-    palette.iter().map(|rgb| {
-        colors.iter().enumerate().min_by_key(|(_, color)| {
-            rgb.iter().enumerate().map(|(i, channel)| {
-                let difference = i32::from(*channel) - ((**color >> (i * 8)) & 255) as i32;
-                difference * difference
-            }).sum::<i32>()
-        }).unwrap().0 as u8
-    }).collect()
+    palette
+        .iter()
+        .map(|rgb| {
+            colors
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, color)| {
+                    rgb.iter()
+                        .enumerate()
+                        .map(|(i, channel)| {
+                            let difference = i32::from(*channel) - ((**color >> (i * 8)) & 255) as i32;
+                            difference * difference
+                        })
+                        .sum::<i32>()
+                })
+                .unwrap()
+                .0 as u8
+        })
+        .collect()
 }
 
 fn fallback_palette(mut colors: [u32; 16], attributes: u16, palette: &[[u8; 3]]) -> ([u32; 16], u16) {
     let background = ((attributes >> 4) & 15) as u8;
     let normal = if background == 15 { 0 } else { 15 };
     colors[normal as usize] = colors[(attributes & 15) as usize];
-    let slots = PALETTE_SLOTS.into_iter().filter(|slot| *slot != background && *slot != normal);
+    let slots = PALETTE_SLOTS
+        .into_iter()
+        .filter(|slot| *slot != background && *slot != normal);
     for (rgb, slot) in palette.iter().zip(slots) {
         let [r, g, b] = *rgb;
         colors[usize::from(slot)] = u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16);

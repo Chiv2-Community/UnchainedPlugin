@@ -2,6 +2,13 @@
 name = "unchained-log4rs"
 version = "0.1.0"
 edition = "2021"
+build = "../build/build.rs"
+
+[package.metadata]
+pre-build-steps = ["format"]
+
+[build-dependencies]
+unchained-build-plan.workspace = true
 
 [features]
 syslog-client = []

@@ -3,8 +3,13 @@ use log4rs::encode::{Style, Write};
 use regex::Regex;
 
 pub(super) fn compile(expressions: &[String]) -> anyhow::Result<Option<Regex>> {
-    if expressions.is_empty() { return Ok(None); }
-    let pattern = expressions.iter().map(|expression| format!("(?:{expression})")).join("|");
+    if expressions.is_empty() {
+        return Ok(None);
+    }
+    let pattern = expressions
+        .iter()
+        .map(|expression| format!("(?:{expression})"))
+        .join("|");
     Ok(Some(Regex::new(&pattern)?))
 }
 
@@ -33,20 +38,30 @@ impl RenderedLine {
     pub(super) fn emit_without_emojis(&self, writer: &mut dyn Write) -> anyhow::Result<()> {
         use unicode_segmentation::UnicodeSegmentation;
         let text = std::str::from_utf8(&self.text)?;
-        let emojis = text.grapheme_indices(true)
+        let emojis = text
+            .grapheme_indices(true)
             .filter(|(_, grapheme)| emojis::get(grapheme).is_some())
             .map(|(start, grapheme)| start..start + grapheme.len());
         self.emit_ranges(writer, emojis)
     }
 
-    fn emit_ranges(&self, writer: &mut dyn Write,
-        ranges: impl Iterator<Item = std::ops::Range<usize>>) -> anyhow::Result<()> {
+    fn emit_ranges(
+        &self,
+        writer: &mut dyn Write,
+        ranges: impl Iterator<Item = std::ops::Range<usize>>,
+    ) -> anyhow::Result<()> {
         let mut matches = ranges.peekable();
         let mut cursor = 0;
-        for (end, control) in self.controls.iter().map(|(offset, control)| (*offset, Some(control)))
-            .chain(std::iter::once((self.text.len(), None))) {
+        for (end, control) in self
+            .controls
+            .iter()
+            .map(|(offset, control)| (*offset, Some(control)))
+            .chain(std::iter::once((self.text.len(), None)))
+        {
             while cursor < end {
-                while matches.peek().is_some_and(|found| found.end <= cursor) { matches.next(); }
+                while matches.peek().is_some_and(|found| found.end <= cursor) {
+                    matches.next();
+                }
                 if let Some(found) = matches.peek() {
                     let keep_end = found.start.clamp(cursor, end);
                     writer.write_all(&self.text[cursor..keep_end])?;
@@ -59,7 +74,7 @@ impl RenderedLine {
             match control {
                 Some(Control::Style(style)) => writer.set_style(style)?,
                 Some(Control::Ansi(bytes)) => writer.write_all(bytes)?,
-                None => {},
+                None => {}
             }
         }
         Ok(())
@@ -71,7 +86,9 @@ impl std::io::Write for RenderedLine {
         self.text.extend_from_slice(bytes);
         Ok(bytes.len())
     }
-    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 impl Write for RenderedLine {
@@ -91,7 +108,9 @@ mod tests {
     #[test_case::test_case(&["", "x"], "xyz", "xyz"; "empty_alternative")]
     #[test_case::test_case(&[".+"], "all gone", ""; "entire_line")]
     fn removal_patterns_preserve_regex_semantics(patterns: &[&str], text: &str, expected: &str) {
-        let regex = compile(&patterns.iter().map(|pattern| (*pattern).to_owned()).collect::<Vec<_>>()).unwrap().unwrap();
+        let regex = compile(&patterns.iter().map(|pattern| (*pattern).to_owned()).collect::<Vec<_>>())
+            .unwrap()
+            .unwrap();
         let mut line = RenderedLine::default();
         std::io::Write::write_all(&mut line, text.as_bytes()).unwrap();
         let mut output = Vec::new();
@@ -117,7 +136,10 @@ mod tests {
         let mut output = RenderedLine::default();
         line.emit(&mut output, &Regex::new(pattern).unwrap()).unwrap();
         assert_eq!(output.text, "é尾".as_bytes());
-        assert_eq!(output.controls.iter().map(|(offset, _)| *offset).collect::<Vec<_>>(), [2, 2, 5]);
+        assert_eq!(
+            output.controls.iter().map(|(offset, _)| *offset).collect::<Vec<_>>(),
+            [2, 2, 5]
+        );
     }
 
     #[test]
