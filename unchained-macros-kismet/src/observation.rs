@@ -82,7 +82,7 @@ fn report(message: &str) {
             return;
         }
 
-        unchained_macros_core::isolate_observer(|| log::error!("{message}"));
+        unchained_macros_core::isolate_observer(|| unchained_log4rs::serror!("{message}"));
 
         active.set(false);
     });

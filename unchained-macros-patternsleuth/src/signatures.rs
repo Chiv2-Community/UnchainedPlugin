@@ -62,7 +62,7 @@ macro_rules! __pattern_resolver {
     (@emit_process_inline $name:ident, $body:block) => {{
         let result = $body.map($name);
         if let Err(error) = &result {
-            $crate::__private::log::error!("Failed to resolve {}: {:?}", stringify!($name), error);
+            $crate::__private::serror!("Failed to resolve {}: {:?}", stringify!($name), error);
         }
 
         result

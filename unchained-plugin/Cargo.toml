@@ -9,7 +9,7 @@ pre-build-steps = ["generate-native-binding-docs", "embed-build-metadata"]
 
 [[bin]]
 name = "mock_server"
-path = "src/bin/mock_server.rs"
+path = "src/mock_server/mock_server.rs"
 
 [lib]
 name = "UnchainedPlugin"
@@ -43,32 +43,26 @@ default = [
 serde-resolvers = []
 image-elf = []
 dev = []
-syslog-client = [  ]
-kismet_log = [] # Dump kismetexecutionmessage logs
-# Opt-in diagnostics; keep dev/default builds unchanged.
-blueprint_printstring_log = [] # Log Blueprint PrintString/PrintWarning/PrintText
-kismet_diagnostics = ["kismet_log", "blueprint_printstring_log"]
-kismet_server_identity_hooks = [] # Observe identity predicates without forcing results
-force_kismet_is_dedicated_server = ["kismet_server_identity_hooks"]
-force_kismet_is_server = ["kismet_server_identity_hooks"]
-force_kismet_is_standalone = ["kismet_server_identity_hooks"]
+syslog-client = ["unchained-log4rs/syslog-client"]
+kismet_log = ["unchained-sdk/kismet_log"] # Dump kismetexecutionmessage logs
 with_pdb = ["pdb"]
-loose_assets = [] # Load assets in addition to paks
+loose_assets = ["unchained-sdk/loose_assets"] # Load assets in addition to paks
 verbose_hooks = [] # print (some) hook triggers to console
 config_overrides_verbose_hooks = [] # print (config_override) hook triggers to console
 map_profiles = [] # ini-overrides: replace the map-indices layer with map-profiles looked up from unchained.yaml
 cli_commands = [] # process commands from plugin windows
 rcon_commands = [] # process commands from rcon
-server_registration = ["a2s", "backon", "tokio"] # register server with backend
+server_registration = ["unchained-sdk/server_registration", "a2s", "backon", "tokio"] # register server with backend
 mod_management = [] # info about mod markers and actors
 discord_integration = [ "tokio", "crossbeam-channel", "serenity", "discord-http" ]
-move-autonomous-desync = []
+move-autonomous-desync = ["unchained-sdk/move-autonomous-desync"]
 loading_screen_texture_fallback = [] # GetDataForMap: if no config is injected/found, patch only the texture FName
 
 [dependencies]
+unchained-log4rs.workspace = true
+unchained-sdk.workspace = true
 unchained-macros-core = { workspace = true }
 unchained-macros-patternsleuth = { workspace = true }
-unchained-macros-kismet = { workspace = true }
 rust-ctables = { workspace = true }
 backon = { workspace = true, optional = true }
 server-browser-client = { workspace = true }
@@ -95,7 +89,6 @@ memmap2 = { workspace = true }
 widestring = { workspace = true }
 bitflags = { workspace = true }
 log = { workspace = true, features = ["kv"] }
-log4rs = { workspace = true }
 parking_lot = { workspace = true }
 inventory = { workspace = true }
 regex = { workspace = true }
@@ -143,6 +136,7 @@ emojis = { workspace = true }
 unicode-segmentation = { workspace = true }
 
 [dev-dependencies]
+log4rs.workspace = true
 object = { workspace = true }
 test-case = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

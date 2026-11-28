@@ -5,6 +5,8 @@ members = [
     "xtask",
     "build/plan",
     "unchained-plugin",
+    "unchained-sdk",
+    "unchained-log4rs",
     "unchained-macros-core", "unchained-macros-core/impl",
     "unchained-macros-patternsleuth", "unchained-macros-patternsleuth/impl",
     "unchained-macros-kismet", "unchained-macros-kismet/impl",
@@ -12,6 +14,8 @@ members = [
     "tests/backend-integration"]
 
 [workspace.dependencies]
+unchained-log4rs = { path = "unchained-log4rs" }
+unchained-sdk = { path = "unchained-sdk" }
 a2s = { git = "https://github.com/Knutschbert/a2s-rs.git", rev = "0376331", features = ["async"] }
 # Must unify with repak's AES version for encrypted pak indexes.
 aes = "0.8"

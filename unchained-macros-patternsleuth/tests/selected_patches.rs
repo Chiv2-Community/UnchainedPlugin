@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::collections::HashMap;
 use unchained_macros_core::{
     apply_patches_for, register_patch, validate_patch_registrations, Patch, PatchRegistration, PatchState, PatchWriter,
@@ -21,8 +20,6 @@ impl unchained_macros_core::ResolverSelector for Key {
     }
 }
 
-thread_local! { static FACTORIES: Cell<usize> = const { Cell::new(0) }; }
-
 define_pattern_resolver!(Universal, ["AA BB"]);
 
 define_pattern_resolver!(RootOnly, ["AA BB"]);
@@ -43,31 +40,23 @@ static FIRST: Patch = Patch::bytes(2, &[0xAA]);
 
 #[register_patch(Universal, Key::Second)]
 
-fn second(resolved_address: u64) -> Patch {
-    FACTORIES.set(FACTORIES.get() + 1);
-
-    Patch::owned_bytes(2, resolved_address.to_le_bytes().to_vec())
-}
+static SECOND: Patch = Patch::bytes(2, &[0xBB]);
 
 #[register_patch(Restricted, Key::First)]
 
 static ONLY_FIRST: Patch = Patch::nop(3, 2);
 
-#[register_patch(RootOnly, Key::First)]
+#[register_patch(RootOnly, Key::First, || false)]
 
-static ROOT_FIRST: Patch = Patch::bytes(0, &[1]).when(false);
+static ROOT_FIRST: Patch = Patch::bytes(0, &[1]);
 
-#[register_patch(RootOnly, Key::Second)]
+#[register_patch(RootOnly, Key::Second, || false)]
 
-static ROOT_SECOND: Patch = Patch::bytes(0, &[2]).when(false);
+static ROOT_SECOND: Patch = Patch::bytes(0, &[2]);
 
-#[register_patch(Conditional)]
+#[register_patch(Conditional, || false)]
 
-fn conditional(_resolved_address: u64) -> Patch {
-    FACTORIES.set(FACTORIES.get() + 1);
-
-    Patch::bytes(0, &[0xEE]).when(false)
-}
+static CONDITIONAL: Patch = Patch::bytes(0, &[0xEE]);
 
 use Universal as ImportedResolver;
 
@@ -81,11 +70,7 @@ static FLOAT_WRITE: Patch = Patch::write_ref(2, &1.5f32);
 
 #[register_patch(Universal)]
 
-fn word_write(_resolved_address: u64) -> Patch {
-    FACTORIES.set(FACTORIES.get() + 1);
-
-    Patch::write(2, 0x12345678u32)
-}
+static WORD_WRITE: Patch = Patch::write_ref(2, &0x12345678u32);
 
 #[derive(Default)]
 
@@ -122,7 +107,7 @@ fn registration(name: &str) -> &'static PatchRegistration<PatternsleuthResolver>
 
 #[test]
 
-fn statics_and_factories_use_patch_names_not_resolver_names() {
+fn patch_names_are_independent_of_resolver_names() {
     assert_eq!(registration("ALIAS").resolver.name, "Universal");
 
     assert_eq!(registration("SHARED").resolver.name, "Universal");
@@ -140,32 +125,21 @@ fn statics_and_factories_use_patch_names_not_resolver_names() {
     let mut writer = Writer::default();
 
     unsafe {
-        (registration("SHARED").factory)(100).apply(100, &mut writer).unwrap();
+        registration("SHARED").patch.apply(100, &mut writer).unwrap();
 
-        (registration("second").factory)(200).apply(200, &mut writer).unwrap();
+        registration("SECOND").patch.apply(200, &mut writer).unwrap();
 
-        (registration("ONLY_FIRST").factory)(300)
-            .apply(300, &mut writer)
-            .unwrap();
+        registration("ONLY_FIRST").patch.apply(300, &mut writer).unwrap();
     }
 
-    assert_eq!(
-        writer.0,
-        [
-            (101, vec![0x77]),
-            (202, 200u64.to_le_bytes().to_vec()),
-            (303, vec![0x90; 2]),
-        ]
-    );
+    assert_eq!(writer.0, [(101, vec![0x77]), (202, vec![0xBB]), (303, vec![0x90; 2]),]);
 }
 
 #[test_case::test_case(Key::First, true; "first")]
 #[test_case::test_case(Key::Second, true; "second")]
 #[test_case::test_case(Key::Optional, false; "optional has no patch consumer")]
 
-fn selection_filtering_and_roots_do_not_construct_patches(key: Key, root_required: bool) {
-    FACTORIES.set(0);
-
+fn scan_roots_follow_selectors_even_for_disabled_patches(key: Key, root_required: bool) {
     validate_patch_registrations().unwrap();
 
     let roots = unchained_macros_patternsleuth::startup_resolvers(
@@ -174,8 +148,6 @@ fn selection_filtering_and_roots_do_not_construct_patches(key: Key, root_require
     .unwrap();
 
     assert_eq!(roots.iter().any(|resolver| resolver.name == "RootOnly"), root_required);
-
-    assert_eq!(FACTORIES.get(), 0);
 
     assert!((registration("SHARED").applies_to)(&key));
 
@@ -186,17 +158,14 @@ fn selection_filtering_and_roots_do_not_construct_patches(key: Key, root_require
         .supports_resolver_for::<PatternsleuthResolver>("Universal"));
 }
 
-#[test_case::test_case(Key::First, 2; "first")]
-#[test_case::test_case(Key::Second, 3; "second")]
-#[test_case::test_case(Key::Optional, 2; "optional")]
+#[test_case::test_case(Key::First; "first")]
+#[test_case::test_case(Key::Second; "second")]
+#[test_case::test_case(Key::Optional; "optional")]
 
-fn registered_application_selects_named_patches_and_preserves_conditions(key: Key, expected_factories: usize) {
-    FACTORIES.set(0);
-
+fn registered_application_selects_named_patches_and_preserves_conditions(key: Key) {
     let offsets = HashMap::from([
         ("Universal".into(), 10),
         ("RootOnly".into(), 20),
-        ("Conditional".into(), 30),
         ("Restricted".into(), 40),
     ]);
 
@@ -218,16 +187,14 @@ fn registered_application_selects_named_patches_and_preserves_conditions(key: Ke
 
     assert!(results
         .iter()
-        .any(|result| result.name == "conditional" && !result.applied));
+        .any(|result| result.name == "CONDITIONAL" && !result.applied));
 
     assert_eq!(
         results.iter().any(|result| result.name == "ONLY_FIRST"),
         key == Key::First
     );
 
-    assert_eq!(results.iter().any(|result| result.name == "second"), key == Key::Second);
-
-    assert_eq!(FACTORIES.get(), expected_factories);
+    assert_eq!(writer.0.contains(&(1012, vec![0xBB])), key == Key::Second);
 
     assert!(writer.0.contains(&(1011, vec![0x77])));
 
@@ -235,14 +202,12 @@ fn registered_application_selects_named_patches_and_preserves_conditions(key: Ke
 
     assert!(writer.0.contains(&(1012, 0x12345678u32.to_ne_bytes().to_vec())));
 
-    assert!(!writer.0.iter().any(|(address, _)| *address == 1030));
+    assert!(!writer.0.iter().any(|(address, _)| *address == 1020));
 }
 
 #[test]
 
-fn missing_addresses_fail_before_factories_or_writes() {
-    FACTORIES.set(0);
-
+fn missing_addresses_fail_before_writes() {
     let mut writer = Writer::default();
 
     let snapshot = unchained_macros_core::SelectorSnapshot::from_selection(Key::First).unwrap();
@@ -259,26 +224,12 @@ fn missing_addresses_fail_before_factories_or_writes() {
 
     assert!(error.contains("No address for patch"), "{error}");
 
-    assert_eq!(FACTORIES.get(), 0);
-
     assert!(writer.0.is_empty());
 }
 
-#[test_case::test_case(false; "disabled skips overflow")]
-#[test_case::test_case(true; "enabled rejects overflow")]
-
-fn relative_address_overflow_never_writes(enabled: bool) {
+#[test]
+fn relative_address_overflow_never_writes() {
     let mut writer = Writer::default();
-
-    let patch = Patch::bytes(1, &[1]).when(enabled);
-
-    let result = unsafe { patch.apply(u64::MAX, &mut writer) };
-
-    if enabled {
-        assert!(result.is_err());
-    } else {
-        assert!(!result.unwrap());
-    }
-
+    assert!(unsafe { Patch::bytes(1, &[1]).apply(u64::MAX, &mut writer) }.is_err());
     assert!(writer.0.is_empty());
 }

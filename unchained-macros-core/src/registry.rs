@@ -119,7 +119,8 @@ impl<T: crate::SupportsDetour, S: Borrow<AtomicBool> + Sync> DetourInfo for Deto
 pub struct PatchRegistration<R: AddressResolver> {
     pub name: &'static str,
     pub resolver: &'static Resolver<R>,
-    pub factory: fn(u64) -> crate::Patch,
+    pub patch: &'static crate::Patch,
+    pub condition: fn() -> bool,
     pub selector: Option<fn() -> TypeId>,
     pub applies_to: fn(&dyn Any) -> bool,
     pub validate_group: fn(&[&dyn PatchInfo]) -> Result<(), String>,

@@ -87,9 +87,7 @@ unsafe fn request() {}
 
 #[unchained_macros_core::register_patch(PatchFixture)]
 
-fn fixture_patch(_address: u64) -> unchained_macros_core::Patch {
-    panic!("selection must not construct or apply patches")
-}
+static FIXTURE_PATCH: unchained_macros_core::Patch = unchained_macros_core::Patch::nop(0, 1);
 
 // Simulate an upstream resolver with the same key as our native declaration.
 mod upstream {

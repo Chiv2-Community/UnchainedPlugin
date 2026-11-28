@@ -6,15 +6,15 @@ use crate::Chivalry2::Engine::FName;
 use crate::Chivalry2::Engine::FString;
 use crate::Chivalry2::Engine::*;
 use crate::Chivalry2::TBL::{ATBLGameMode, ATBLPlayerController, ATBLPlayerState, EChatType::EChatType};
-use crate::events::models::GameChatMessage;
-use crate::events::models::GameEvent;
-use crate::events::models::NativeChat;
-use crate::events::models::{
+use crate::unchained::events::models::GameChatMessage;
+use crate::unchained::events::models::GameEvent;
+use crate::unchained::events::models::NativeChat;
+use crate::unchained::events::models::{
     ActorIdentity, ActorPermissions, ChatSource, CommandActor, CommandRequest, CommandSource,
     PermissionFlags,
 };
-use crate::features::events::EVENT_SYSTEM;
-use crate::tools::command_parser::parse_command;
+use crate::unchained::features::events::EVENT_SYSTEM;
+use crate::unchained::tools::command_parser::parse_command;
 use regex::Regex;
 
 #[unchained_macros_core::bind_func_detour(ATBLPlayerController::ClientReceiveChat_Implementation)]
@@ -180,7 +180,7 @@ fn system_message(line: &str) -> Option<(EChatType, Option<&str>, &str)> {
     // Broadcast envelopes carry sender metadata only on the system-chat path.
     if matches!(channel, EChatType::AllSay | EChatType::ServerSay) {
         if let Some((title, message, _)) =
-            crate::events::broadcast_message::game_chat::broadcast_parts(body)
+            crate::unchained::events::broadcast_message::game_chat::broadcast_parts(body)
         {
             return Some((channel, Some(title), message));
         }

@@ -9,12 +9,12 @@ The plugin loads one configuration at startup, in this order:
 
 1. The file passed with `--log4rs-yaml`.
 2. `log4rs.yaml` in the process's working directory.
-3. The [embedded configuration](../src/logging/log4rs/log4rs.default.yaml).
+3. The [embedded configuration](../unchained-plugin/resources/log4rs.default.yaml).
 
 Copy the embedded configuration to customize it. Pass its path with
 `--log4rs-yaml "C:\path\log4rs.yaml"` and restart after editing.
-A configuration error is reported on stderr; startup pauses for five seconds,
-then loads the embedded configuration.
+Missing files are skipped. An unreadable or invalid file is reported on stderr;
+the plugin uses the next valid source after a five-second pause.
 
 The root level is `debug`. The diagnostic console appender has a `debug` threshold.
 Chat loggers use `info`. Console timestamps use `HH:MM:SS`; text files use
@@ -76,7 +76,7 @@ Chat records are written at `INFO` to `chat.log` in the launched profile's
 ### Custom chat encoder
 
 Custom YAML replaces the entire default configuration. Start with a copy of the
-[embedded configuration](../src/logging/log4rs/log4rs.default.yaml).
+[embedded configuration](../unchained-plugin/resources/log4rs.default.yaml).
 Save it as `log4rs.yaml` in the Chivalry 2 process's working directory, or use
 `--log4rs-yaml chat-logging.yaml` for another file in that directory.
 
@@ -141,11 +141,10 @@ in JSON records:
 
 ## Blueprint Logging
 
-Build with `blueprint_printstring_log` for PrintString, PrintWarning, and PrintText
-observations. `kismet_diagnostics` enables it together with existing `kismet_log`
-diagnostics. Both are optional; default/dev features remain unchanged.
+Steam builds log `PrintString`, `PrintWarning`, and `PrintText` by default.
+The separate `kismet_log` feature logs `KismetExecutionMessage`.
 
-The [embedded configuration](../src/logging/log4rs/log4rs.default.yaml) routes
+The [embedded configuration](../unchained-plugin/resources/log4rs.default.yaml) routes
 `INFO` records on `blueprint_log` to the console and `blueprint.log` in the
 [plugin log directory](#log-location), without duplicating them into root output.
 The `kind` attribute identifies the print function; patterns can use `{K(kind)}`.
@@ -199,7 +198,7 @@ with these fields:
 Closures use their enclosing function. Missing function metadata displays `???`.
 Defaults use `{fn:<16}`: left-aligned with a minimum width of 16 characters.
 `{sm}` abbreviates parent segments by word initials:
-`UnchainedPlugin::features::native_chat` becomes `UP::f::native_chat`.
+`UnchainedPlugin::unchained::features::native_chat` becomes `UP::f::native_chat`.
 Both fields support log4rs nesting, escaping, alignment, and truncation.
 The extensions apply to `pattern` and `palette` encoders in console, file, and
 rolling-file appenders.
@@ -277,9 +276,9 @@ Merge entries into the existing `loggers` mapping:
 
 ```yaml
 loggers:
-  "UnchainedPlugin::features::server_browser":
+  "UnchainedPlugin::unchained::features::server_browser":
     level: info
-  "UnchainedPlugin::modules::vote":
+  "UnchainedPlugin::unchained::modules::vote":
     level: warn
   "chat_log::team":
     level: off
@@ -311,27 +310,27 @@ Features emit records when enabled and exercised.
 | Target or group | Records |
 | --- | --- |
 | `UnchainedPlugin` | Startup, initialization, patches, and hooks; parent for plugin diagnostics. |
-| `UnchainedPlugin::commands` | Command argument parsing failures. |
-| `UnchainedPlugin::events::broadcast_message::console` | Broadcast text at TRACE. |
-| `UnchainedPlugin::features::discord` | Discord connections, HTTP delivery, rate limits, and outbound queues. |
-| `UnchainedPlugin::features::mod_management` | Mod discovery, spawning, and settings. |
-| `UnchainedPlugin::features::rcon` | RCON listener, commands, and connection failures. |
-| `UnchainedPlugin::features::server_browser` | Server discovery, registration, authentication, and heartbeats. |
+| `UnchainedPlugin::unchained::commands` | Command argument parsing failures. |
+| `UnchainedPlugin::unchained::events::broadcast_message::console` | Broadcast text at TRACE. |
+| `UnchainedPlugin::unchained::features::discord` | Discord connections, HTTP delivery, rate limits, and outbound queues. |
+| `UnchainedPlugin::unchained::features::mod_management` | Mod discovery, spawning, and settings. |
+| `UnchainedPlugin::unchained::features::rcon` | RCON listener, commands, and connection failures. |
+| `UnchainedPlugin::unchained::features::server_browser` | Server discovery, registration, authentication, and heartbeats. |
 | `UnchainedPlugin::game` | Game-state access and engine helpers. |
-| `UnchainedPlugin::logging::console` | Console attachment failures. |
-| `UnchainedPlugin::logging::log4rs` | Configuration errors, palette warnings, panics, and console drop warnings. |
-| `UnchainedPlugin::modules::command` | Command execution and generated help. |
-| `UnchainedPlugin::modules::discord` | Discord module configuration. |
-| `UnchainedPlugin::modules::game_info` | Requested game and player details. |
-| `UnchainedPlugin::modules::mod_dump` | Mod-registry file output. |
-| `UnchainedPlugin::modules::mod_list` | Mod-list scans. |
-| `UnchainedPlugin::modules::vote` | Vote cancellation. |
-| `UnchainedPlugin::modules::votes` | Vote actions. |
+| `unchained_log4rs::console` | Console attachment failures. |
+| `unchained_log4rs::backend` | Configuration errors, palette warnings, panics, and console drop warnings. |
+| `UnchainedPlugin::unchained::modules::command` | Command execution and generated help. |
+| `UnchainedPlugin::unchained::modules::discord` | Discord module configuration. |
+| `UnchainedPlugin::unchained::modules::game_info` | Requested game and player details. |
+| `UnchainedPlugin::unchained::modules::mod_dump` | Mod-registry file output. |
+| `UnchainedPlugin::unchained::modules::mod_list` | Mod-list scans. |
+| `UnchainedPlugin::unchained::modules::vote` | Vote cancellation. |
+| `UnchainedPlugin::unchained::modules::votes` | Vote actions. |
 | `UnchainedPlugin::unchained::runtime_modifications::diagnostics` | Game diagnostics, console commands/output, save games, and optional Blueprint messages. |
 | `UnchainedPlugin::unchained::runtime_modifications::loose_assets` | Optional loose-asset loading. |
-| `UnchainedPlugin::features::mod_asset_registry` | Mod Asset Registry merging. |
-| `UnchainedPlugin::Chivalry2::Engine::Runtime::CoreUObject::UObject::UObjectGlobals` | Native object lookups. |
-| `UnchainedPlugin::features::config_overrides` | Profile selection in verbose builds. |
+| `UnchainedPlugin::unchained::features::mod_asset_registry` | Mod Asset Registry merging. |
+| `unchained_sdk::Chivalry2::Engine::Runtime::CoreUObject::UObject::UObjectGlobals` | Native object lookups. |
+| `UnchainedPlugin::unchained::features::config_overrides` | Profile selection in verbose builds. |
 | `UnchainedPlugin::unchained::runtime_modifications::config_overrides` | Profile-specific native config loading. |
 | `UnchainedPlugin::unchained::runtime_modifications::hosting` | Ban checks, player connections, registration shutdown, blocked Blueprint events, recursion limits, and listen-server compatibility. |
 | `UnchainedPlugin::unchained::runtime_modifications::messages` | Chat capture and broadcast presentation. |
@@ -342,11 +341,11 @@ Features emit records when enabled and exercised.
 | `UnchainedPlugin::unchained::runtime_modifications::networking` | Travel and IPv6 browser/ping compatibility. |
 | `UnchainedPlugin::unchained::runtime_modifications::pak_mount` | Mounted-pak tracking. |
 | `UnchainedPlugin::unchained::runtime_modifications::custom_loading_screens` | Map-marker loading-screen injection. |
-| `UnchainedPlugin::scan` | Signatures, builds, and discovered offsets. |
-| `UnchainedPlugin::seh` | Windows exceptions and stack traces. |
-| `UnchainedPlugin::tools::hook_globals` | Integration initialization and TRACE state dumps. |
-| `UnchainedPlugin::tools::pdb_scan` | Symbol lookups in `with_pdb` builds. |
-| `blueprint_log` | Optional Blueprint print records; see [Blueprint Logging](#blueprint-logging). |
+| `UnchainedPlugin::unchained::scan` | Signatures, builds, and discovered offsets. |
+| `UnchainedPlugin::unchained::seh` | Windows exceptions and stack traces. |
+| `UnchainedPlugin::unchained::tools::hook_globals` | Integration initialization and TRACE state dumps. |
+| `UnchainedPlugin::unchained::tools::pdb_scan` | Symbol lookups in `with_pdb` builds. |
+| `blueprint_log` | Blueprint print records; see [Blueprint Logging](#blueprint-logging). |
 
 Chat metadata and routing are listed under [Chat Logging](#chat-logging).
 
@@ -367,7 +366,7 @@ from other diagnostics. Review and redact logs before sharing them.
 Use `sinfo!`, `swarn!`, `serror!`, `sdebug!`, and `strace!`.
 The logging module brings these macros into scope before callers.
 Declarative macros use `$crate::sinfo!` and corresponding severities;
-external binaries import them from `UnchainedPlugin`.
+external binaries import them from `unchained_log4rs`.
 
 Each macro captures the enclosing function for `{fn}` and the JSON attribute
 `enclosing_function`. Add structured values before the semicolon:

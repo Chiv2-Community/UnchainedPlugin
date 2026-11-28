@@ -23,7 +23,7 @@ resolver for discovery; both forms share native calls, signature metadata, and h
 - `NativeTarget<F, E, X, R>` holds one typed callback slot for the function.
 - `DetourRegistration<T>` pairs a `SupportsDetour` target with its exact replacement type and owns callback initialization.
 - `ListenerRegistration` references the actual callback slot and owns initialization.
-- `PatchRegistration<R>` references its resolver and names the patch factory/static.
+- `PatchRegistration<R>` references its resolver and immutable `Patch` static.
 
 Discover typed registrations:
 

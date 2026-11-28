@@ -3,7 +3,7 @@
 #![allow(c_void_returns)]
 
 use crate::Chivalry2::Engine::{APlayerController, FGuid, FString};
-use crate::tools::hook_globals::globals;
+use crate::unchained::tools::hook_globals::globals;
 use std::ffi::c_void;
 
 #[unchained_macros_core::bind_func_detour(APlayerController::ClientTravelInternal)]

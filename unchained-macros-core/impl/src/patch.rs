@@ -8,6 +8,7 @@ use syn::{
 struct Arguments {
     resolver: Path,
     selection: Option<Path>,
+    condition: Option<syn::ExprClosure>,
 }
 
 impl Parse for Arguments {
@@ -25,76 +26,47 @@ impl Parse for Arguments {
             ));
         }
 
-        let selection = if input.is_empty() {
-            None
-        } else {
+        let mut selection = None;
+        let mut condition = None;
+        if !input.is_empty() {
             input.parse::<Token![,]>()?;
-
-            if input.is_empty() {
-                None
-            } else {
-                let selection = input.parse()?;
-
-                if input.peek(Token![,]) {
+            if !input.is_empty() && !input.peek(Token![|]) {
+                selection = Some(input.parse()?);
+                if !input.is_empty() {
                     input.parse::<Token![,]>()?;
                 }
-
-                Some(selection)
             }
-        };
+            if !input.is_empty() {
+                condition = Some(input.parse()?);
+                input.parse::<Option<Token![,]>>()?;
+            }
+        }
 
-        Ok(Self { resolver, selection })
+        Ok(Self {
+            resolver,
+            selection,
+            condition,
+        })
     }
 }
 
 pub(super) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    let Arguments { resolver, selection } = syn::parse2(args)?;
+    let Arguments {
+        resolver,
+        selection,
+        condition,
+    } = syn::parse2(args)?;
+    let condition = condition.map_or_else(|| quote!(|| true), |closure| quote!(#closure));
 
-    let declaration: syn::Item = syn::parse2(item)?;
-
-    let (name, attributes, factory) = match &declaration {
-        syn::Item::Fn(function) => {
-            let signature = &function.sig;
-
-            if signature.asyncness.is_some()
-                || signature.constness.is_some()
-                || signature.unsafety.is_some()
-                || signature.abi.is_some()
-                || !signature.generics.params.is_empty()
-                || signature.generics.where_clause.is_some()
-                || signature.variadic.is_some()
-                || signature.inputs.len() != 1
-                || matches!(signature.inputs.first(), Some(syn::FnArg::Receiver(_)))
-            {
-                return Err(syn::Error::new_spanned(signature,
-                    "patch factories must be safe, non-generic Rust functions taking one u64 address and returning Patch"));
-            }
-
-            let name = &signature.ident;
-
-            (name, &function.attrs, quote!(#name))
-        }
-
-        syn::Item::Static(value) => {
-            if matches!(value.mutability, syn::StaticMutability::Mut(_)) {
-                return Err(syn::Error::new_spanned(
-                    value,
-                    "registered patches must be immutable statics",
-                ));
-            }
-
-            let name = &value.ident;
-
-            (name, &value.attrs, quote!(|_| #name.clone()))
-        }
-
-        _ => {
-            return Err(syn::Error::new_spanned(
-                declaration,
-                "register_patch requires a function or immutable Patch static",
-            ))
-        }
-    };
+    let declaration: syn::ItemStatic = syn::parse2(item)?;
+    if matches!(declaration.mutability, syn::StaticMutability::Mut(_)) {
+        return Err(syn::Error::new_spanned(
+            &declaration,
+            "registered patches must be immutable statics",
+        ));
+    }
+    let name = &declaration.ident;
+    let attributes = &declaration.attrs;
 
     if attributes.iter().any(|attribute| {
         attribute
@@ -151,7 +123,8 @@ pub(super) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenS
             &::unchained_macros_core::PatchRegistration {
                 name: stringify!(#name),
                 resolver: <#resolver as ::unchained_macros_core::ResolverDeclaration>::DESCRIPTOR,
-                factory: #factory,
+                patch: &#name,
+                condition: #condition,
                 selector: #selector,
                 applies_to: #applicability,
                 validate_group: #coverage,
@@ -165,7 +138,7 @@ mod tests {
 
     use super::*;
 
-    #[test_case::test_case(quote!(Target), quote!(pub fn patch(address: u64) -> Patch { make(address) }); "factory")]
+    #[test_case::test_case(quote!(Target), quote!(static PATCH: Patch = Patch::nop(0, 1);); "static")]
     #[test_case::test_case(quote!(Target, Key::First), quote!(static PATCH: Patch = Patch::nop(0, 1);); "selected static")]
 
     fn accepts_patch_items(args: TokenStream, item: TokenStream) {
@@ -175,11 +148,8 @@ mod tests {
     #[test_case::test_case(quote!(Target<u8>), quote!(static PATCH: Patch = value();); "generic resolver")]
     #[test_case::test_case(quote!(Target, Key::First, Key::Second), quote!(static PATCH: Patch = value();); "multiple selections")]
     #[test_case::test_case(quote!(Target), quote!(static mut PATCH: Patch = value();); "mutable static")]
-    #[test_case::test_case(quote!(Target), quote!(fn patch() -> Patch {}); "no address")]
-    #[test_case::test_case(quote!(Target), quote!(async fn patch(address: u64) -> Patch {}); "async")]
-    #[test_case::test_case(quote!(Target), quote!(unsafe fn patch(address: u64) -> Patch {}); "unsafe")]
-    #[test_case::test_case(quote!(Target), quote!(fn patch<T>(address: u64) -> Patch {}); "generic")]
-    #[test_case::test_case(quote!(Target), quote!(#[register_patch(Other)] fn patch(address: u64) -> Patch {}); "duplicate attribute")]
+    #[test_case::test_case(quote!(Target), quote!(fn patch(address: u64) -> Patch { make(address) }); "function")]
+    #[test_case::test_case(quote!(Target), quote!(#[register_patch(Other)] static PATCH: Patch = value();); "duplicate attribute")]
 
     fn rejects_invalid_patches(args: TokenStream, item: TokenStream) {
         assert!(expand(args, item).is_err());

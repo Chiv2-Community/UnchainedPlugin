@@ -1,10 +1,10 @@
 //! Profile-specific configuration loading.
 
 use crate::Chivalry2::Engine::{EClassFlags, FString, UClass, UObject, TCHAR};
-use crate::features::config_overrides::{
+use crate::unchained::features::config_overrides::{
     resolve_profile_override_paths_for_config, LOAD_CONFIG_REENTRY,
 };
-use crate::tools::hook_globals::{cli_args, globals_initialized};
+use crate::unchained::tools::hook_globals::{cli_args, globals_initialized};
 use std::ffi::c_void;
 
 #[unchained_macros_core::bind_func_detour(UObject::LoadConfig, || cli_args().unchained_profile_location.is_some())]

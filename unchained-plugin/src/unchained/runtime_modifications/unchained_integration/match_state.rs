@@ -7,7 +7,7 @@ use crate::Chivalry2::Engine::FName;
 pub(crate) unsafe fn set_match_state_detour(this: *mut AGameMode, state: FName) {
     let name = state.to_string();
     sinfo!("Match state: {}", name);
-    crate::features::motd::set_match_active(name == "InProgress");
+    crate::unchained::features::motd::set_match_active(name == "InProgress");
     unsafe {
         this.SetMatchState(state);
     }

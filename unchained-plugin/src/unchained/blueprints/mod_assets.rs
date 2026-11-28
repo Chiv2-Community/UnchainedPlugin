@@ -132,7 +132,7 @@ impl V2MarkerOffsets {
         let (offset, note) =
             V2MarkerOffsets::pick_v2_offset(&field, found.as_ref(), properties_size, dump_size)?;
         if let Some(note) = note {
-            crate::swarn!("{}: {}", marker_name, note);
+            unchained_log4rs::swarn!("{}: {}", marker_name, note);
         }
         Ok(offset)
     }

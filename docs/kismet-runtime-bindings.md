@@ -18,7 +18,7 @@ function address.
 
 ## Declare a native binding
 
-Keep native declarations under `unchained-plugin/src/Chivalry2`, following the
+Keep native declarations under `unchained-sdk/src/Chivalry2`, following the
 [native source layout](engine-sources.md). Use the reflected owner path, not a
 short class name.
 
@@ -128,13 +128,14 @@ is Steam-only; other storefronts are skipped pending verification.
 
 ## Initialization and backend integration
 
-The plugin initializes reflection bindings on the game thread at
-`FEngineLoop::Init` entry and retries unresolved work at return. Ordinary
-contributors adding declarations do not need another startup hook.
+The plugin calls `unchained_sdk::blueprints::initialize` on the game thread at
+`FEngineLoop::Init` entry and retries unresolved work at return. The SDK owns
+reflection lookup and listener attachment. It registers both Step hooks in the
+early native pass and attaches dummy listeners on Steam.
 
 For backend work:
 
-- Keep `EngineReflection` under `unchained-plugin/src/unchained/blueprints/reflection.rs`. It copies
+- Keep `EngineReflection` under `unchained-sdk/src/blueprints/reflection.rs`. It copies
   function/property metadata; decoding belongs to `unchained-macros-kismet`.
 - Supply a `KismetContext` with that adapter and an `ExecEnvironment` containing
   the module base, original Step entries, and `FFrame::Code` offset.

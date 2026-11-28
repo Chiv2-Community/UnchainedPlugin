@@ -99,7 +99,7 @@ impl unchained_macros_core::AddressResolver for KismetExecResolver {
             .set(address)
             .map_err(|_| "Exec address already published")?;
 
-        log::info!(
+        unchained_log4rs::sinfo!(
             "Reflected exec {}::{}: thunk {:#x}, {} arguments",
             self.owner,
             self.member,

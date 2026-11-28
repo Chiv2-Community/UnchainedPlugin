@@ -1,4 +1,4 @@
-Register a named patch factory or immutable `Patch` static against a resolver type.
+Register an immutable `Patch` static against a resolver type.
 
 ```rust
 use unchained_macros_core::{register_patch, Patch};
@@ -12,9 +12,7 @@ unchained_macros_patternsleuth::define_pattern_resolver!(Target, {
 });
 
 #[register_patch(Target, Key::First)]
-pub fn first_patch(resolved_address: u64) -> Patch {
-    Patch::owned_bytes(0x4D, resolved_address.to_le_bytes().to_vec())
-}
+static FIRST_PATCH: Patch = Patch::nop(0x4D, 2);
 
 #[register_patch(Target, Key::Second)]
 static SECOND_PATCH: Patch = Patch::bytes(0x4D, &[0x90, 0xE9]);
@@ -28,15 +26,11 @@ fn main() {
   one resolver. Import aliases retain the resolver's original cache key.
   The registration holds the resolver descriptor, including its selection filter,
   rather than looking it up by name.
-- Factories are safe `fn(u64) -> Patch` functions receiving the resolved native
-  address. Statics require an explicit `: Patch` type and are cloned when used.
 - `Patch::bytes(offset, static_bytes)` and `Patch::nop(offset, count)` are const
-  constructors. `owned_bytes` accepts dynamically constructed bytes.
-- `Patch::write(offset, value)` writes a `Copy` value. Const-capable
-  `Patch::write_ref(offset, &STATIC_VALUE)` copies the referenced value, not its address.
-  These retain the old `WRITE` operation; no separate address operation exists.
-- `.when(condition)` disables a descriptor without changing coverage or scan roots.
-  Evaluate runtime conditions inside factories, not static initializers.
+  constructors. `Patch::write_ref(offset, &STATIC_VALUE)` copies the referenced value.
+- Use `#[register_patch(Target, || enabled())]` for a runtime condition. With a selector,
+  use `#[register_patch(Target, Key::First, || enabled())]`. A false condition skips
+  address lookup and writing during application. Coverage and scan roots are unchanged.
 - The host implements `PatchWriter` and calls `apply_patches_for::<PatternsleuthResolver, _>`
   with a `ScanContext` and retained `PatchState`.
   Its existing memory-protection backend remains responsible for writes.
@@ -50,7 +44,7 @@ every selection and therefore requires an unrestricted resolver.
 
 Required coverage is grouped **by resolver**, across all registered patch names.
 Only required keys enabled by that resolver need coverage. Conditions do not
-provide or remove coverage, and factories are not evaluated during validation.
+provide or remove coverage.
 
 ```rust
 # use unchained_macros_core::{register_patch, Patch};
@@ -72,7 +66,7 @@ fn main() {
 
 Separate attributes cannot check aggregate inventory coverage at compile time.
 Missing coverage and duplicate patch IDs fail validation before scanning or
-applying any patches. All applicable addresses are checked before factories run;
+applying any patches. All applicable targets are resolved before the first write;
 writer failures do not roll back earlier writes.
 
 ```rust
@@ -135,13 +129,13 @@ The resolver must exist:
 static INVALID: unchained_macros_core::Patch = unchained_macros_core::Patch::nop(0, 1);
 ```
 
-Factory signatures must match:
+Functions cannot be registered:
 
 ```compile_fail
 # fn main() {}
 unchained_macros_patternsleuth::define_pattern_resolver!(Target, ["AA BB"]);
 #[unchained_macros_core::register_patch(Target)]
-fn invalid(address: u32) -> unchained_macros_core::Patch {
-    unchained_macros_core::Patch::nop(address as u64, 1)
+fn invalid(address: u64) -> unchained_macros_core::Patch {
+    unchained_macros_core::Patch::nop(address, 1)
 }
 ```

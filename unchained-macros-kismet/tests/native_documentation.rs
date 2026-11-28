@@ -62,7 +62,7 @@ unchained-macros-native-docs-generator = {{ path = "{}/unchained-macros-native-d
 fn main() {
     let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     unchained_macros_native_docs_generator::generate(
-        &manifest,
+        &[manifest.join("src/Chivalry2"), manifest.join("src/unchained/runtime_modifications")],
         &manifest,
         &manifest.join("generated"),
     ).unwrap();

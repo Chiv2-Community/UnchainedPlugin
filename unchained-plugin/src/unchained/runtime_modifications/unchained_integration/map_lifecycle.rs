@@ -2,9 +2,9 @@
 
 use crate::Chivalry2::TBL::TBLGameInstance::*;
 use crate::{
-    events::models::{GameEvent, MapChange},
-    features::events::EVENT_SYSTEM,
-    tools::hook_globals::globals,
+    unchained::events::models::{GameEvent, MapChange},
+    unchained::features::events::EVENT_SYSTEM,
+    unchained::tools::hook_globals::globals,
     ENGINE_READY,
 };
 use std::sync::atomic::Ordering;
@@ -14,7 +14,7 @@ pub(crate) unsafe fn on_pre_load_map_detour(
     this: *mut UTBLGameInstance,
     url: *mut crate::Chivalry2::Engine::FString,
 ) {
-    crate::features::motd::set_match_active(false);
+    crate::unchained::features::motd::set_match_active(false);
     let name = unsafe {
         (*url)
             .copy_to_string()
@@ -37,7 +37,7 @@ pub(crate) unsafe fn on_post_load_map_detour(
     this: *mut UTBLGameInstance,
     world: *mut crate::Chivalry2::Engine::UWorld,
 ) {
-    crate::features::motd::set_match_active(false);
+    crate::unchained::features::motd::set_match_active(false);
     sdebug!("Triggered");
     match globals().world() {
         Some(current) if current != world => {

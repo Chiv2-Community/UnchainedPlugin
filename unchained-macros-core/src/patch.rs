@@ -51,22 +51,17 @@ enum Operation {
     Write(WriteValue),
 }
 
-/// A relative memory edit. Factories receive the resolved native address.
+/// A memory edit relative to a resolved native address.
 #[derive(Debug, Clone)]
 
 pub struct Patch {
     offset: u64,
     operation: Operation,
-    enabled: bool,
 }
 
 impl Patch {
     const fn new(offset: u64, operation: Operation) -> Self {
-        Self {
-            offset,
-            operation,
-            enabled: true,
-        }
+        Self { offset, operation }
     }
 
     pub const fn bytes(offset: u64, bytes: &'static [u8]) -> Self {
@@ -103,46 +98,27 @@ impl Patch {
         )
     }
 
-    pub const fn when(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-
-        self
-    }
-
     /// Apply through the host's memory-protection/write backend.
     ///
     /// # Safety
-    /// The enabled patch's target range must be valid for its native contract.
-    pub unsafe fn apply<W: PatchWriter>(&self, resolved_address: u64, writer: &mut W) -> Result<bool, String> {
-        if !self.enabled {
-            return Ok(false);
-        }
-
+    /// The target range must be valid for this edit.
+    pub unsafe fn apply<W: PatchWriter>(&self, resolved_address: u64, writer: &mut W) -> Result<(), String> {
         let address = resolved_address
             .checked_add(self.offset)
             .ok_or_else(|| "Patch address overflow".to_string())?;
 
         match &self.operation {
-            Operation::Bytes(bytes) => unsafe {
-                writer.bytes(address, bytes)?;
-            },
-
-            Operation::Nop(count) => unsafe {
-                writer.nop(address, *count)?;
-            },
+            Operation::Bytes(bytes) => unsafe { writer.bytes(address, bytes) },
+            Operation::Nop(count) => unsafe { writer.nop(address, *count) },
 
             Operation::Write(value) => {
                 if address % value.alignment() as u64 != 0 {
                     return Err("Unaligned typed patch address".into());
                 }
 
-                unsafe {
-                    writer.write(address, value)?;
-                }
+                unsafe { writer.write(address, value) }
             }
         }
-
-        Ok(true)
     }
 }
 
@@ -225,7 +201,7 @@ fn validate(patches: &[&dyn PatchInfo]) -> Result<(), String> {
 }
 
 /// Validate unique patch names and required coverage across each resolver's group.
-/// This does not run factories, conditions, or memory writes.
+/// Validation does not evaluate conditions or write memory.
 pub fn validate_patch_registrations() -> Result<(), String> {
     validate(
         &inventory::iter::<&'static dyn PatchInfo>
@@ -235,8 +211,7 @@ pub fn validate_patch_registrations() -> Result<(), String> {
     )
 }
 
-/// Validate and resolve every applicable patch before invoking factories/writers.
-/// Factories must describe edits, not modify native memory themselves.
+/// Validate registrations and resolve every applicable target before the first write.
 ///
 /// # Safety
 /// Each resolved address and resulting edit must satisfy its native contract.
@@ -271,6 +246,9 @@ pub unsafe fn apply_patches_for<R: crate::AddressResolver, W: PatchWriter>(
                 ));
             }
 
+            if !crate::isolate_observer(patch.condition).unwrap_or(false) {
+                return Ok((patch, None));
+            }
             let address = unsafe { patch.resolver.implementation.resolve(context) }
                 .map_err(|error| {
                     format!(
@@ -280,22 +258,24 @@ pub unsafe fn apply_patches_for<R: crate::AddressResolver, W: PatchWriter>(
                 })?
                 .get() as u64;
 
-            Ok((patch, address))
+            Ok((patch, Some(address)))
         })
         .collect::<Result<Vec<_>, String>>()?;
 
     selected
         .into_iter()
         .map(|(patch, address)| {
-            let applied = unsafe { (patch.factory)(address).apply(address, writer) }
-                .map_err(|error| format!("Patch {}: {error}", patch.name))?;
+            if let Some(address) = address {
+                unsafe { patch.patch.apply(address, writer) }
+                    .map_err(|error| format!("Patch {}: {error}", patch.name))?;
+            }
 
             state.completed.insert(patch.name);
 
             Ok(PatchApplication {
                 name: patch.name,
                 resolver: patch.resolver.name,
-                applied,
+                applied: address.is_some(),
             })
         })
         .collect()
@@ -393,9 +373,7 @@ mod tests {
         filter: None,
     };
 
-    fn never_construct(_: u64) -> Patch {
-        panic!("validation must not construct patches")
-    }
+    static EDIT: Patch = Patch::nop(0, 1);
 
     fn first(key: &dyn std::any::Any) -> bool {
         crate::__private::selection_matches(key, Key::First)
@@ -412,7 +390,8 @@ mod tests {
     static FIRST: PatchRegistration = PatchRegistration {
         name: "first",
         resolver: &BOTH,
-        factory: never_construct,
+        condition: || true,
+        patch: &EDIT,
         applies_to: first,
         validate_group: both,
         selector: Some(std::any::TypeId::of::<Key>),
@@ -421,7 +400,8 @@ mod tests {
     static SECOND: PatchRegistration = PatchRegistration {
         name: "second",
         resolver: &BOTH,
-        factory: never_construct,
+        condition: || true,
+        patch: &EDIT,
         applies_to: second,
         validate_group: both,
         selector: Some(std::any::TypeId::of::<Key>),
@@ -430,7 +410,8 @@ mod tests {
     static FIRST_ONLY: PatchRegistration = PatchRegistration {
         name: "only_first",
         resolver: &FIRST_DESCRIPTOR,
-        factory: never_construct,
+        condition: || true,
+        patch: &EDIT,
         applies_to: first,
         selector: Some(std::any::TypeId::of::<Key>),
         validate_group: |group| validate_patch_coverage::<FirstOnly, _>(Key::First, group),
@@ -439,7 +420,8 @@ mod tests {
     static DUPLICATE: PatchRegistration = PatchRegistration {
         name: "first",
         resolver: &BOTH,
-        factory: never_construct,
+        condition: || true,
+        patch: &EDIT,
         applies_to: second,
         validate_group: both,
         selector: Some(std::any::TypeId::of::<Key>),
@@ -448,7 +430,8 @@ mod tests {
     static OTHER_RESOLVER: PatchRegistration = PatchRegistration {
         name: "other",
         resolver: &OTHER,
-        factory: never_construct,
+        condition: || true,
+        patch: &EDIT,
         applies_to: second,
         validate_group: both,
         selector: Some(std::any::TypeId::of::<Key>),
@@ -457,7 +440,8 @@ mod tests {
     static CONFLICTING_DESCRIPTOR: PatchRegistration = PatchRegistration {
         name: "namesake",
         resolver: &NAMESAKE,
-        factory: never_construct,
+        condition: || true,
+        patch: &EDIT,
         applies_to: second,
         selector: Some(std::any::TypeId::of::<Key>),
         validate_group: both,

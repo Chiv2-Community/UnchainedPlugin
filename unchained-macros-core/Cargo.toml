@@ -11,12 +11,13 @@ pre-build-steps = ["format"]
 unchained-build-plan.workspace = true
 
 [dependencies]
+unchained-log4rs.workspace = true
 unchained-macros-core-impl = { workspace = true }
 inventory = { workspace = true }
 serde = { workspace = true }
-log = { workspace = true }
 paste = { workspace = true }
 retour = { workspace = true }
 
 [dev-dependencies]
+log.workspace = true
 test-case = { workspace = true }

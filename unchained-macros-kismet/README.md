@@ -29,12 +29,13 @@ impl UGameplayStatics {
 
 ## Usage setup
 
-Add `unchained-macros-core` as a dependency and pass these two arguments to `KismetContext::new`:
+For Chivalry 2, use [`unchained_sdk::blueprints::initialize`](../unchained-sdk/src/blueprints/mod.rs).
+For another game, pass these two arguments to `KismetContext::new`:
 
 - **`Reflection`:** Implement `find_function(owner, member)` to look up a `UFunction` and return
   its native flag, exec address, parameter count, and return offset. For `#[dummy]` listeners,
   also implement `find_exec_schema` to return that metadata and the parameter layout from the
-  same `UFunction`. See the plugin’s [reflection adapter](../unchained-plugin/src/unchained/blueprints/reflection.rs).
+  same `UFunction`. See the SDK’s [reflection adapter](../unchained-sdk/src/blueprints/reflection.rs).
 - **`ExecEnvironment`:** Supply the module base, the offset of `FFrame::Code`, and the original
   entry addresses of `FFrame::Step` and `FFrame::StepExplicitProperty`. Ordinary native bindings
   use those addresses to decode the exec thunk; they do not require either Step detour.
@@ -44,7 +45,7 @@ the listeners. Each detour forwards the real frame and result slot to `observati
 passing `0` for `Step` or the actual property pointer for `StepExplicitProperty`. Its closure
 calls the original Step method exactly once. This lets the listener borrow the evaluated
 arguments without replaying them. A zero-argument dummy listener needs no Step detours.
-See the [two Step detours](../unchained-plugin/src/unchained/blueprints/exec_listeners.rs).
+See the [two Step detours](../unchained-sdk/src/blueprints/exec_listeners.rs).
 
 On the game thread, once reflection is ready and callers are quiescent, construct the context.
 Call `initialize_bindings_for::<KismetReflectionResolver>` for native methods and

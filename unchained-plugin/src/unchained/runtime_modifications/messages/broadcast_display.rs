@@ -7,7 +7,7 @@ use crate::Chivalry2::Engine::FText;
 use crate::Chivalry2::Engine::InvariantText;
 use crate::Chivalry2::TBL::TBLPlayerController::*;
 use crate::Chivalry2::TBL::{EChatType::EChatType, UTBLGameInstance};
-use crate::events::broadcast_message::game_chat::broadcast_parts;
+use crate::unchained::events::broadcast_message::game_chat::broadcast_parts;
 use std::os::raw::c_void;
 
 #[unchained_macros_core::bind_func_detour(ATBLPlayerController::ClientReceiveLocalizedChat_Implementation)]

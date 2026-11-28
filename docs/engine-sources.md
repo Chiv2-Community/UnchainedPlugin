@@ -13,10 +13,10 @@
 
 Organize native declarations by verified source/header paths.
 
-- `unchained-plugin/src/Chivalry2/Engine/`: UE **4.25-plus** headers and engine plugins.
-- `unchained-plugin/src/Chivalry2/TBL/`: native TBL owners.
-- `unchained-plugin/src/Chivalry2/TBLLoadingScreen/`: the separate loading-screen module.
-- `unchained-plugin/src/Chivalry2/Plugins/`: native game-plugin headers, including private headers.
+- `unchained-sdk/src/Chivalry2/Engine/`: UE **4.25-plus** headers and engine plugins.
+- `unchained-sdk/src/Chivalry2/TBL/`: native TBL owners.
+- `unchained-sdk/src/Chivalry2/TBLLoadingScreen/`: the separate loading-screen module.
+- `unchained-sdk/src/Chivalry2/Plugins/`: native game-plugin headers, including private headers.
 - Identify the owner in the file's opening source comment.
 - Use native source and shipping PDB evidence where available.
 - Link the header that defines a declaration, not one that only references it.
@@ -147,14 +147,14 @@ Engine header:
 
 ```text
 Engine/Source/Runtime/Engine/Classes/Engine/World.h
-→ unchained-plugin/src/Chivalry2/Engine/Runtime/Engine/Engine/World.rs
+→ unchained-sdk/src/Chivalry2/Engine/Runtime/Engine/Engine/World.rs
 ```
 
 Game-plugin header:
 
 ```text
 TBL/Plugins/OnlineSubsystemPlayFab/Source/OpenAPIMerged/Public/OpenAPIClientApi.h
-→ unchained-plugin/src/Chivalry2/Plugins/OnlineSubsystemPlayFab/OpenAPIMerged/OpenAPIClientApi.rs
+→ unchained-sdk/src/Chivalry2/Plugins/OnlineSubsystemPlayFab/OpenAPIMerged/OpenAPIClientApi.rs
 ```
 
 ## Declaration order

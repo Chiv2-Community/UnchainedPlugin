@@ -1,7 +1,9 @@
-#[path = "../../unchained-plugin/src/features/mod_metadata.rs"]
+use crate as unchained;
+
+#[path = "../../unchained-plugin/src/unchained/features/mod_metadata.rs"]
 pub mod features;
 
-#[path = "../../unchained-plugin/src/features/server_browser/server_metadata.rs"]
+#[path = "../../unchained-plugin/src/unchained/features/server_browser/server_metadata.rs"]
 pub mod server_metadata;
 
 use test_case::test_case;

@@ -1,6 +1,6 @@
 # Native bindings
 
-`unchained-plugin/src/Chivalry2/` mirrors our best understanding of the game's
+`unchained-sdk/src/Chivalry2/` mirrors our best understanding of the game's
 C++ source layout, names, and native types. It is not a complete or authoritative
 SDK. Keep plugin behavior under `unchained-plugin/src/unchained/`, not in native
 declarations. See [source layout](engine-sources.md).

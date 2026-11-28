@@ -46,10 +46,12 @@ macro_rules! backend {
                 || panic!("discovery must not evaluate conditions"),
             );
 
+            static EDIT: bindings::Patch = bindings::Patch::nop(0, 1);
             pub static PATCH: bindings::PatchRegistration<Backend> = bindings::PatchRegistration {
                 name: stringify!($module),
                 resolver: &RESOLVER,
-                factory: |_| panic!("discovery must not run factories"),
+                condition: || true,
+                patch: &EDIT,
                 selector: None,
                 applies_to: |_| true,
                 validate_group: |_| Ok(()),

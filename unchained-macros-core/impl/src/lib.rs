@@ -11,7 +11,7 @@ mod selection;
 mod signature;
 mod value;
 
-/// Register a `fn(u64) -> Patch` factory or immutable `Patch` static.
+/// Register an immutable `Patch` static.
 /// An optional enum variant restricts applicability. Required coverage is grouped
 /// by resolver and excludes selections explicitly disabled by that resolver.
 #[proc_macro_attribute]

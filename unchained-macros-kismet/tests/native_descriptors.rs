@@ -14,34 +14,24 @@ enum UKismetSystemLibrary__IsServer {}
 enum UKismetSystemLibrary__IsStandalone {}
 
 #[kismet_runtime_bindings("/Script/Engine.KismetSystemLibrary")]
-
 impl UKismetSystemLibrary {
     const __UNCHAINED_KISMET_RESOLVER_IsServer: () = ();
-
     pub(crate) const AUTHORED: u32 = 42;
-
     pub(crate) unsafe fn IsDedicatedServer(value: *const ()) -> bool {}
-
     pub unsafe fn IsServer(value: *const ()) -> bool {}
-
     unsafe fn IsStandalone(value: *const ()) -> bool {}
 
     #[cfg(any())]
-
     unsafe fn Excluded(value: MissingType) {}
-
     #[dummy]
-
     pub(crate) unsafe fn Observed(value: i32) {}
 
     #[cfg(any())]
     #[dummy]
-
     unsafe fn ExcludedObservation(value: bool) {}
 
     #[cfg_attr(all(), cfg(any()))]
     #[dummy]
-
     unsafe fn ExcludedByAttribute() {}
 }
 

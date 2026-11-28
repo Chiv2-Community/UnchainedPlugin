@@ -55,7 +55,7 @@ pub mod __private {
     };
 
     pub use inventory;
-    pub use log;
     pub use paste;
     pub use retour;
+    pub use unchained_log4rs::serror;
 }

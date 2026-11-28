@@ -40,7 +40,7 @@ Place replacements under `unchained-plugin/src/unchained/runtime_modifications/*
 - Put imports first, then all detour entry points, then instruction patches,
   helpers, state, types, and tests.
 - Gate a whole module when all its contents require the same feature.
-- Keep native resolvers and ABI declarations under `unchained-plugin/src/Chivalry2/*`.
+- Keep native resolvers and ABI declarations under `unchained-sdk/src/Chivalry2/*`.
 
 ## Implement the replacement
 

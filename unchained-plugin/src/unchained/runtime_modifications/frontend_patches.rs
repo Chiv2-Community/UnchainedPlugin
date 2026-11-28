@@ -1,7 +1,7 @@
 //! Frontend startup options, mod asset initialization, and startup messages.
 
 use crate::Chivalry2::TBL::TBLGameInstance::*;
-use crate::tools::hook_globals::cli_args;
+use crate::unchained::tools::hook_globals::cli_args;
 use std::sync::atomic::{AtomicBool, Ordering};
 use unchained_macros_core::{register_patch, Patch};
 
@@ -30,7 +30,7 @@ pub(crate) unsafe fn load_front_end_map_detour(
         // Mounting precedes frontend loading; registration must not unwind
         // through the native callback.
         let result = std::panic::catch_unwind(|| {
-            crate::features::mod_maps::auto_register_all_assets();
+            crate::unchained::features::mod_maps::auto_register_all_assets();
         });
         if result.is_err() {
             serror!("Mod asset registration panicked; continuing without it");

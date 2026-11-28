@@ -55,10 +55,11 @@ dependencies = [
  "tokio-util",
  "tracing",
  "unchained-build-plan",
+ "unchained-log4rs",
  "unchained-macros-core",
- "unchained-macros-kismet",
  "unchained-macros-native-docs-generator",
  "unchained-macros-patternsleuth",
+ "unchained-sdk",
  "unicode-segmentation",
  "widestring",
  "winapi 0.3.9",
@@ -3957,6 +3958,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "unchained-log4rs"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "emojis",
+ "inventory",
+ "itertools 0.14.0",
+ "log",
+ "log4rs",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "test-case",
+ "unicode-segmentation",
+ "windows 0.52.0",
+]
+
+[[package]]
 name = "unchained-macros-core"
 version = "0.1.0"
 dependencies = [
@@ -3967,6 +3987,7 @@ dependencies = [
  "serde",
  "test-case",
  "unchained-build-plan",
+ "unchained-log4rs",
  "unchained-macros-core-impl",
 ]
 
@@ -3989,6 +4010,7 @@ dependencies = [
  "log",
  "test-case",
  "unchained-build-plan",
+ "unchained-log4rs",
  "unchained-macros-core",
  "unchained-macros-kismet-impl",
  "unchained-macros-native-docs-generator",
@@ -4048,6 +4070,28 @@ dependencies = [
  "syn 2.0.117",
  "test-case",
  "unchained-build-plan",
+]
+
+[[package]]
+name = "unchained-sdk"
+version = "0.1.0"
+dependencies = [
+ "binary_bloodhound",
+ "bitflags 2.11.0",
+ "inventory",
+ "patternsleuth",
+ "rust-ctables",
+ "serde",
+ "strum 0.26.3",
+ "test-case",
+ "unchained-build-plan",
+ "unchained-log4rs",
+ "unchained-macros-core",
+ "unchained-macros-kismet",
+ "unchained-macros-native-docs-generator",
+ "unchained-macros-patternsleuth",
+ "widestring",
+ "windows 0.52.0",
 ]
 
 [[package]]

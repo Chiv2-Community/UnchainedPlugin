@@ -1,26 +1,15 @@
 #![cfg_attr(feature = "server_registration", feature(ip))]
 #![feature(arbitrary_self_types_pointers)]
-#[macro_use]
-extern crate unchained_macros_patternsleuth;
 use unchained_macros_core::{SelectorIdentity, SelectorSnapshot};
 
-pub mod platform;
-pub use platform::{PlatformType, PLATFORM, current_platform};
-
 #[macro_use]
-pub mod logging;
-pub mod scan;
-pub mod tools;
-pub mod Chivalry2;
-mod unchained;
-pub mod features;
-pub mod commands;
+extern crate unchained_log4rs;
+pub mod unchained;
+use unchained_sdk::Chivalry2;
+pub use unchained_sdk::{PlatformType, PLATFORM, current_platform};
+use unchained::{features, scan, tools};
 #[cfg(windows)]
-mod seh;
-pub mod events;
-pub mod modules;
-#[cfg(test)]
-pub mod test_utils;
+use unchained::seh;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -35,12 +24,12 @@ use patternsleuth::resolvers::NamedResolver;
 use serde::{Deserialize, Serialize};
 use serde_json::to_writer_pretty;
 #[cfg(feature="cli_commands")]
-use crate::commands::spawn_cli_handler;
+use crate::unchained::commands::spawn_cli_handler;
 #[cfg(feature="rcon_commands")]
-use crate::features::rcon::handle_rcon;
+use crate::unchained::features::rcon::handle_rcon;
 #[cfg(feature="server_registration")]
-use crate::features::server_browser::registration::Registration;
-use crate::tools::hook_globals::{cli_args, globals, init_globals, CLI_ARGS};
+use crate::unchained::features::server_browser::registration::Registration;
+use crate::unchained::tools::hook_globals::{cli_args, globals, init_globals, CLI_ARGS};
 use serenity::all::ChannelId;
 
 
@@ -391,25 +380,24 @@ fn initialize_native_runtime() {
     sinfo!("Applied patches and hooks in preinit");
 }
 
-use crate::events::models::{ChatSource, ChatType, GameChatMessage};
-use crate::events::models::GameEvent::GameChatMessageEvent;
-use crate::features::tokio_runtime::TOKIO_RUNTIME;
-use crate::features::discord::DiscordConfig;
-use crate::features::events::EVENT_SYSTEM;
+use crate::unchained::events::models::{ChatSource, ChatType, GameChatMessage};
+use crate::unchained::events::models::GameEvent::GameChatMessageEvent;
+use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
+use crate::unchained::features::discord::DiscordConfig;
+use crate::unchained::features::events::EVENT_SYSTEM;
 
 fn preinit_rustlib() {
     // Select output before any console allocation, color configuration, or banner.
     let args = tools::cli_args::load_cli().expect("Failed to load CLI ARGS");
     let already_initialized = CLI_ARGS.set(args).is_err();
-    if cli_args().no_spawn_console {
-        logging::console::disable_console_spawning();
-    }
     if cli_args().attach_stdio {
-        logging::console::attach_stdio();
+        unchained_log4rs::console::attach_stdio();
     }
-    logging::console::spawn_console();
+    if !cli_args().no_spawn_console {
+        unchained_log4rs::console::spawn_console();
+    }
 
-    logging::log4rs::init().expect("Failed to initialize logging");
+    unchained::logging::init_logging(cli_args().log4rs_yaml.as_deref(), cli_args().saved_dir_suffix.as_deref()).expect("Failed to initialize logging");
     sdebug!("CLI args: {:?}", cli_args());
     if already_initialized {
         serror!("CLI args already initialized!");
@@ -429,7 +417,7 @@ fn preinit_rustlib() {
 
 // Initialize plugin globals on the worker thread.
 fn init_rustlib() {
-    logging::console::print_banner();
+    unchained::banner::print_banner();
     init_globals();
 }
 
@@ -439,7 +427,7 @@ static ENGINE_READY: AtomicBool = AtomicBool::new(false);
 static NATIVE_READY: OnceLock<bool> = OnceLock::new();
 
 fn postinit_rustlib() {
-    let _ = *crate::features::tokio_runtime::TOKIO_RUNTIME;
+    let _ = *crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
     unsafe { seh::install() };
 
     #[cfg(feature="cli_commands")]
@@ -463,7 +451,7 @@ fn postinit_rustlib() {
                 // markers on demand; nothing is scanned at startup.
                 #[cfg(feature="mod_management")]
                 {
-                    use crate::features::mod_management::ModManager;
+                    use crate::unchained::features::mod_management::ModManager;
                     let mut mod_manager = globals().mod_manager.lock().unwrap();
                     if mod_manager.is_none() {
                         *mod_manager = Some(Arc::new(ModManager::new()));
@@ -473,8 +461,8 @@ fn postinit_rustlib() {
                 // (listmodmaps / mod-list) through the plugin console.
                 // Spawn this before spawn_cli_handler so the commands are
                 // registered by the time the console accepts input.
-                crate::features::tokio_runtime::TOKIO_RUNTIME.spawn(async move {
-                    let _ = crate::features::events::initialize_client_commands().await;
+                crate::unchained::features::tokio_runtime::TOKIO_RUNTIME.spawn(async move {
+                    let _ = crate::unchained::features::events::initialize_client_commands().await;
                 });
             }
             spawn_cli_handler();
@@ -557,7 +545,7 @@ pub fn world_init() {
     #[cfg(feature="mod_management")]
     {
         thread::sleep(Duration::from_millis(200));
-        use crate::features::mod_management::ModManager;
+        use crate::unchained::features::mod_management::ModManager;
 
         let mm = Arc::new(ModManager::new());
         let mut global_mm = globals().mod_manager.lock().unwrap();
@@ -574,7 +562,7 @@ pub fn world_init() {
         // the scan must see the markers this registers.
         use crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread;
         run_on_game_thread(|| {
-            crate::features::mod_maps::auto_register_all_assets();
+            crate::unchained::features::mod_maps::auto_register_all_assets();
         });
 
         run_on_game_thread(move || {
@@ -593,26 +581,7 @@ pub fn world_init() {
 
 /// The base program address of the running application will be used.
 pub fn attach_hooks(snapshot: &SelectorSnapshot) -> Result<(), Box<dyn std::error::Error>> {
-    attach_hooks_for::<unchained_macros_patternsleuth::PatternsleuthResolver>(snapshot)
-}
-
-fn attach_hooks_for<R: unchained_macros_core::AddressResolver>(snapshot: &SelectorSnapshot) -> Result<(), Box<dyn std::error::Error>> {
-    sdebug!("Attaching hooks via auto-discovery:");
-    unchained_macros_core::validate_callback_registrations_for::<R>(snapshot)?;
-
-    for hook in unchained_macros_core::detour_inventory_for::<R>() {
-        if !hook.resolver().supports(snapshot) || hook.is_attached() {
-            continue;
-        }
-        if unsafe { hook.attach()? } { sinfo!("☑ {} attached", hook.name()); }
-    }
-
-    for listener in unchained_macros_core::listener_inventory_for::<R>() {
-        if !listener.resolver().supports(snapshot) || listener.is_attached() { continue; }
-        if unsafe { listener.attach()? } { sinfo!("☑ {} listener attached", listener.name); }
-    }
-
-    Ok(())
+    unsafe { unchained_sdk::attach_hooks_for::<unchained_macros_patternsleuth::PatternsleuthResolver>(snapshot) }
 }
 
 struct NativePatchWriter;

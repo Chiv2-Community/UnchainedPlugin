@@ -91,7 +91,7 @@ impl KismetContext {
 
         let target = unsafe { decode_native(function.exec_thunk, arguments, self.environment) }?;
 
-        log::info!(
+        unchained_log4rs::sinfo!(
             "Reflected {}::{}: thunk {:#x}, native {:#x}",
             owner,
             member,

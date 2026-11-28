@@ -1,7 +1,5 @@
-//! Shared output for opt-in Blueprint print listeners.
+//! Shared output for Blueprint print listeners.
 //!
-//! `blueprint_printstring_log` enables printers; `kismet_diagnostics` also enables
-//! existing `kismet_log` diagnostics. Neither changes default/dev features.
 //! The embedded logger routes `blueprint_log` to the console and `blueprint.log`.
 //! Custom logger configs remain authoritative: add that target and appenders there,
 //! using `"__BLUEPRINT_LOG_PATH__"` for the plugin's default file location.
@@ -37,7 +35,7 @@ fn blueprint_spam_filter() -> Option<&'static HashSet<String>> {
     static FILTER: OnceLock<(std::path::PathBuf, std::io::Result<HashSet<String>>)> = OnceLock::new();
     static REPORTED: AtomicBool = AtomicBool::new(false);
     let (path, loaded) = FILTER.get_or_init(|| {
-        let path = crate::logging::log4rs::plugin_log_dir().join("blueprint_filter.txt");
+        let path = crate::unchained::logging::log_dir_for(crate::unchained::tools::hook_globals::cli_args().saved_dir_suffix.as_deref()).join("blueprint_filter.txt");
         let loaded = load_filter(&path);
         (path, loaded)
     });

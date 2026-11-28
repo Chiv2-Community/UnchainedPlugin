@@ -92,7 +92,7 @@ impl LoadingScreen {
     /// (or its default) names a texture. The row's authored summary supplies the
     /// texts: its map name as the title (falling back to the map's short name)
     /// and its description as the subtitle.
-    fn from_marker(info: &crate::features::map_markers::MapMarkerInfo) -> Option<Self> {
+    fn from_marker(info: &crate::unchained::features::map_markers::MapMarkerInfo) -> Option<Self> {
         let title = if info.title.is_empty() {
             info.map_name.clone()
         } else {
@@ -110,7 +110,7 @@ impl LoadingScreen {
     /// `GetDataForMap`, from the map marker cache.
     fn lookup(raw_map_name: &str) -> Option<Self> {
         let key = normalize_map_key(raw_map_name);
-        crate::features::map_markers::map_marker_cache()
+        crate::unchained::features::map_markers::map_marker_cache()
             .get(key)
             .as_ref()
             .and_then(Self::from_marker)
@@ -124,7 +124,7 @@ fn add_entry_guarded(config: *mut UMapSpecificLoadingScreenConfig, extra: &Loadi
         add_entry(&mut *config, extra)
     })) {
         Ok(()) => {}
-        Err(_) => crate::serror!("Panic while adding extra loading screen for {}", extra.map),
+        Err(_) => unchained_log4rs::serror!("Panic while adding extra loading screen for {}", extra.map),
     }
 }
 
@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn marker_loading_screen_needs_a_texture() {
-        use crate::features::map_markers::MapMarkerInfo;
+        use crate::unchained::features::map_markers::MapMarkerInfo;
         let mut info = MapMarkerInfo {
             marker_path: "/Game/Mods/Quarry/Quarry_MapMarker.Quarry_MapMarker".into(),
             map_name: "TDM_Quarry".into(),
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn marker_loading_screen_uses_the_authored_summary_when_present() {
-        use crate::features::map_markers::MapMarkerInfo;
+        use crate::unchained::features::map_markers::MapMarkerInfo;
         let info = MapMarkerInfo {
             marker_path: "/Game/Mods/Quarry/Quarry_MapMarker.Quarry_MapMarker".into(),
             map_name: "TDM_Quarry".into(),

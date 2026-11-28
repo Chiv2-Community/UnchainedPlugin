@@ -26,7 +26,7 @@ mod Chivalry2 {
     }
 }
 
-#[path = "../../unchained-plugin/src/unchained/blueprints/exec_listeners.rs"]
+#[path = "../../unchained-sdk/src/blueprints/exec_listeners.rs"]
 mod actual_host_adapter;
 
 #[test]

@@ -1,5 +1,17 @@
 //! Plugin behavior layered on the native model.
 
+pub mod logging;
+pub(crate) mod banner;
 pub mod blueprints;
+pub mod commands;
+pub mod events;
+pub mod features;
+pub mod modules;
 pub mod runtime_modifications;
+pub mod scan;
+#[cfg(windows)]
+pub(crate) mod seh;
 pub(crate) mod startup;
+#[cfg(test)]
+pub mod test_utils;
+pub mod tools;

@@ -353,7 +353,7 @@ fn write_document(directory: &Path, key: &str, docs: &str, written: &mut BTreeSe
 }
 
 /// Generate standard Rustdoc includes before the consumer's macros expand.
-pub fn generate(manifest: &Path, workspace: &Path, output: &Path) -> Result<()> {
+pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Result<()> {
     let local_path = workspace.join(".cargo/config.local.toml");
 
     let local: toml::Value = if local_path.exists() {
@@ -375,17 +375,12 @@ pub fn generate(manifest: &Path, workspace: &Path, output: &Path) -> Result<()> 
         ),
     ]);
 
-    let mut watches = BTreeSet::from([
-        workspace.join(".cargo"),
-        manifest.join("src/Chivalry2"),
-        manifest.join("src/unchained/runtime_modifications"),
-    ]);
-
+    let mut watches = BTreeSet::from([workspace.join(".cargo")]);
     let mut files = Vec::new();
-
-    rust_files(&manifest.join("src/Chivalry2"), &mut files)?;
-
-    rust_files(&manifest.join("src/unchained/runtime_modifications"), &mut files)?;
+    for directory in source_dirs {
+        watches.insert(directory.clone());
+        rust_files(directory, &mut files)?;
+    }
 
     let mut types = Vec::new();
 
@@ -840,7 +835,15 @@ mod tests {
 
             fs::write(root.join("src/unchained/runtime_modifications/Test.rs"), &declaration).unwrap();
 
-            generate(&root, &root, &root.join("out")).unwrap();
+            generate(
+                &[
+                    root.join("src/Chivalry2"),
+                    root.join("src/unchained/runtime_modifications"),
+                ],
+                &root,
+                &root.join("out"),
+            )
+            .unwrap();
 
             let docs = fs::read_to_string(root.join("out/native-docs/binding-Native__Call.md")).unwrap();
 
@@ -959,7 +962,15 @@ impl Unannotated {
         )
         .unwrap();
 
-        generate(&root, &root, &root.join("out")).unwrap();
+        generate(
+            &[
+                root.join("src/Chivalry2"),
+                root.join("src/unchained/runtime_modifications"),
+            ],
+            &root,
+            &root.join("out"),
+        )
+        .unwrap();
 
         let directory = root.join("out/native-docs");
 
@@ -1101,7 +1112,15 @@ impl Unannotated {
         )
         .unwrap();
 
-        generate(&root, &root, &root.join("out")).unwrap();
+        generate(
+            &[
+                root.join("src/Chivalry2"),
+                root.join("src/unchained/runtime_modifications"),
+            ],
+            &root,
+            &root.join("out"),
+        )
+        .unwrap();
 
         let rpc = fs::read_to_string(directory.join("binding-Native__Rpc.md")).unwrap();
 
@@ -1126,7 +1145,15 @@ impl Unannotated {
 
         fs::write(&rust, aliased).unwrap();
 
-        generate(&root, &root, &root.join("out")).unwrap();
+        generate(
+            &[
+                root.join("src/Chivalry2"),
+                root.join("src/unchained/runtime_modifications"),
+            ],
+            &root,
+            &root.join("out"),
+        )
+        .unwrap();
 
         let binding = fs::read_to_string(directory.join("binding-Native__Call.md")).unwrap();
 
@@ -1142,7 +1169,15 @@ impl Unannotated {
         )
         .unwrap();
 
-        generate(&root, &root, &root.join("out")).unwrap();
+        generate(
+            &[
+                root.join("src/Chivalry2"),
+                root.join("src/unchained/runtime_modifications"),
+            ],
+            &root,
+            &root.join("out"),
+        )
+        .unwrap();
 
         let binding = fs::read_to_string(directory.join("binding-Native__Call.md")).unwrap();
 
@@ -1162,7 +1197,15 @@ impl Unannotated {
         )
         .unwrap();
 
-        generate(&root, &root, &root.join("out")).unwrap();
+        generate(
+            &[
+                root.join("src/Chivalry2"),
+                root.join("src/unchained/runtime_modifications"),
+            ],
+            &root,
+            &root.join("out"),
+        )
+        .unwrap();
 
         let class = fs::read_to_string(directory.join("type-Native.md")).unwrap();
 
@@ -1170,7 +1213,15 @@ impl Unannotated {
 
         fs::write(root.join("src/unchained/runtime_modifications/Test.rs"), "").unwrap();
 
-        generate(&root, &root, &root.join("out")).unwrap();
+        generate(
+            &[
+                root.join("src/Chivalry2"),
+                root.join("src/unchained/runtime_modifications"),
+            ],
+            &root,
+            &root.join("out"),
+        )
+        .unwrap();
 
         let binding = fs::read_to_string(directory.join("binding-Native__Call.md")).unwrap();
 

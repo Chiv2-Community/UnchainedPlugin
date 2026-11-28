@@ -1,6 +1,6 @@
 # Native resolvers
 
-Resolve a verified target beside its native declaration under `unchained-plugin/src/Chivalry2/*`.
+Resolve a verified target beside its native declaration under `unchained-sdk/src/Chivalry2/*`.
 See [native ownership and paths](../docs/engine-sources.md),
 [binding contracts](../docs/native-bindings.md), and the
 [hook workflow](../CONTRIBUTING.md#creating-game-hooks).

@@ -1,9 +1,9 @@
 //! Damage and kill events.
 
 use crate::Chivalry2::TBL::*;
-use crate::events::combat::{CombatActor, DamageSource};
-use crate::events::models::{Damage, GameEvent, Kill};
-use crate::features::events::EVENT_SYSTEM;
+use crate::unchained::events::combat::{CombatActor, DamageSource};
+use crate::unchained::events::models::{Damage, GameEvent, Kill};
+use crate::unchained::features::events::EVENT_SYSTEM;
 
 #[unchained_macros_core::bind_func_detour(ATBLCharacter::OnKilled)]
 pub(crate) unsafe fn on_killed_detour(
