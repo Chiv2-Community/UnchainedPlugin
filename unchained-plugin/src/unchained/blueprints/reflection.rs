@@ -1,4 +1,6 @@
 //! Rust adapter from the native UObject model to Kismet reflection metadata.
+//! The code in here tells the kismet macros how to locate a given class, object, or function.
+//! These are mandatory for blueprint reflection resolvers.
 
 use crate::Chivalry2::Engine::Runtime::CoreUObject::UObject::UObjectGlobals::StaticFindObject;
 use crate::Chivalry2::Engine::{EFunctionFlags, UClass, UObject};
