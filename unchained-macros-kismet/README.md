@@ -5,7 +5,7 @@ Kismet native-body bindings layered on `unchained-macros-core`.
 Each reflected method becomes a core `bind_resolved_func` binding, which supplies
 its native-source documentation, including for private methods. Reflection lookup
 details supplement the C++ implementation and existing safety notes; they do not replace them.
-The host implements layout-specific UObject access. This crate owns the attribute,
+The plugin implements layout-specific UObject access. This crate owns the attribute,
 native-function validation, parameter handling, thunk decoding, and address caching.
 
 ```rust,ignore
@@ -26,27 +26,38 @@ impl UGameplayStatics {
   `unchained-macros-core::runtime_bindings`.
 - Existing `bind_func_detour(Type::Method)` attributes work unchanged. A binding
   without a detour is initialized too; no passive detour is needed for direct calls.
-- The consumer needs `unchained-macros-core`; generated code accesses its
-  implementation dependencies through hidden core re-exports.
-  It constructs a `KismetContext` with a `Reflection` implementation and an
-  `ExecEnvironment`. The adapter finds a class/member and copies `FunctionMetadata`:
-  native status, raw exec address, parameter count, and return-value offset.
-  It does not decode thunks or select native bodies.
-- Initialize with `initialize_bindings_for::<KismetReflectionResolver>` on the game
-  thread while callers are quiescent. The context is not Send or Sync.
-  Resolve and publish aliases before attaching this backend's hooks.
-- Use `detour_inventory_for::<KismetReflectionResolver>()` and
-  `patch_inventory_for::<KismetReflectionResolver>()` for typed discovery.
-- Successful native addresses are cached for the process; failures remain retryable.
-  These addresses are not scan-cache requirements or persisted UObject pointers.
+
+## Usage setup
+
+Add `unchained-macros-core` as a dependency and pass these two arguments to `KismetContext::new`:
+
+- **`Reflection`:** Implement `find_function(owner, member)` to look up a `UFunction` and return
+  its native flag, exec address, parameter count, and return offset. For `#[dummy]` listeners,
+  also implement `find_exec_schema` to return that metadata and the parameter layout from the
+  same `UFunction`. See the plugin’s [reflection adapter](../unchained-plugin/src/unchained/blueprints/reflection.rs).
+- **`ExecEnvironment`:** Supply the module base, the offset of `FFrame::Code`, and the original
+  entry addresses of `FFrame::Step` and `FFrame::StepExplicitProperty`. Ordinary native bindings
+  use those addresses to decode the exec thunk; they do not require either Step detour.
+
+For **dummy listeners with arguments**, install detours on both Step methods before attaching
+the listeners. Each detour forwards the real frame and result slot to `observation::observe_step`,
+passing `0` for `Step` or the actual property pointer for `StepExplicitProperty`. Its closure
+calls the original Step method exactly once. This lets the listener borrow the evaluated
+arguments without replaying them. A zero-argument dummy listener needs no Step detours.
+See the [two Step detours](../unchained-plugin/src/unchained/blueprints/exec_listeners.rs).
+
+On the game thread, once reflection is ready and callers are quiescent, construct the context.
+Call `initialize_bindings_for::<KismetReflectionResolver>` for native methods and
+`initialize_bindings_for::<KismetExecResolver>` for dummy wrappers. Attach each backend’s
+hooks after its bindings and aliases are published. See the plugin’s
+[startup sequence](../unchained-plugin/src/unchained/runtime_modifications/unchained_integration/runtime_bindings.rs).
 
 ## Decoder limits
 
-The host supplies the module base, original frame-step entry addresses, and
-`FFrame::Code` offset through `ExecEnvironment`. The library validates native
+The library validates native
 status, null exec pointers, and parameter counts before decoding. A return
-parameter is excluded from the argument count. There is no host callback that
-can substitute an arbitrary resolved address for this validation.
+parameter is excluded from the argument count. The reflection adapter cannot
+override the decoded native address.
 
 `native_body(thunk, module_base, frame_step, frame_step_explicit, parameters)` is Windows x64 only.
 It uses unwind metadata to bound the thunk and checks executable mappings.
@@ -54,8 +65,7 @@ It uses unwind metadata to bound the thunk and checks executable mappings.
 recognized frame-step call. For functions with no non-return parameters,
 `NoArguments { frame_code_offset }` requires the supported inline
 `Code += (Code != nullptr)` sequence before selecting the first direct call.
-The host supplies the field offset and selects the mode from reflection metadata;
-hidden native return storage is not a reflected argument.
+Hidden native return storage is not a reflected argument.
 This is candidate discovery, not ABI verification: independently inspect each
 declaration's thunk and native target before use.
 
@@ -79,7 +89,7 @@ only `SupportsEntry`; exit and detour attributes fail to type-check.
 use unchained_macros_kismet::kismet_runtime_bindings;
 use unchained_macros_core::bind_func_entry_listener;
 struct Library;
-struct FString; // The host supplies the real native layout.
+struct FString; // Use the actual native layout in the plugin.
 #[kismet_runtime_bindings("/Script/Fixture.Library")]
 impl Library {
     pub unsafe fn NativePredicate(value: i32) -> bool {}
@@ -102,13 +112,8 @@ unsafe fn warning(message: &FString) {}
   native bodies. The marker rejects native detours; the exec wrapper, native
   cleanup-only body, frame advancement, and all temporary destruction still run.
   Decoder failure is never dummy evidence.
-- Initialize `KismetExecResolver` bindings, then attach its listener inventory
-  on the game thread with callers quiescent. The host must first attach both
-  Step adapters through core's global address owner and alias/trampoline sharing.
-  The supplied environment retains original Step entry addresses for decoding.
-  Each resolver retains the context's constructing/resolving thread identity.
-  Foreign-thread wrapper calls forward the original exactly once without observing.
-  Windows dispatch checks use allocation-free native thread IDs.
+- Only the game thread delivers observations. Calls on other threads forward
+  to the original wrapper exactly once.
 - One entry listener per dummy declaration is supported; exit listeners are
   rejected at compile time. Core owns conditions, activation and attachment.
   Callback/condition panics are isolated;
