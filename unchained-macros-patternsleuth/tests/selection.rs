@@ -93,6 +93,7 @@ fn required_variants_accept_aliases_and_optional_keys_remain_optional() {
 
 #[test]
 fn different_enum_types_do_not_match_equal_discriminants() {
+    assert_eq!(Other::Read as u8, Mode::Read as u8);
     assert_eq!(
         unchained_macros_core::resolver_inventory_for::<PatternsleuthResolver<Other>>().count(),
         0
