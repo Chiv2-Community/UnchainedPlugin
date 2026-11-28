@@ -6,9 +6,8 @@ use unchained_macros_core::{bind_resolved_value, initialize_value_bindings, runt
 
 mod resolvers {
 
-    pub struct Allocator;
-
-    pub struct Inline;
+    unchained_macros_patternsleuth::define_offset_resolver!(Allocator);
+    unchained_macros_patternsleuth::define_offset_resolver!(Inline);
 
     unchained_macros_patternsleuth::define_pattern_resolver!(Probe, ["AA"]);
 }
@@ -53,7 +52,8 @@ impl InlineObject {
     }
 }
 
-#[bind_resolved_value(resolvers::Allocator, Value)]
+use resolvers::Allocator as AllocatorAlias;
+#[bind_resolved_value(AllocatorAlias, Value)]
 
 static Allocator: *mut TestAllocator;
 

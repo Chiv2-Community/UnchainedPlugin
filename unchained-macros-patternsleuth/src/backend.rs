@@ -133,8 +133,11 @@ macro_rules! define_offset_resolver {
 
 #[macro_export]
 macro_rules! require_resolver {
-    ($name:ident) => {
-        $crate::__private::inventory::submit! { $crate::RequiredResolver { name: stringify!($name), backend: ::std::any::TypeId::of::<<$name as ::unchained_macros_core::ResolverDeclaration>::Backend> } }
+    ($resolver:path) => {
+        $crate::__private::inventory::submit! { $crate::RequiredResolver {
+            name: <$resolver as ::unchained_macros_core::ResolverDeclaration>::NAME,
+            backend: ::std::any::TypeId::of::<<$resolver as ::unchained_macros_core::ResolverDeclaration>::Backend>,
+        } }
     };
 }
 

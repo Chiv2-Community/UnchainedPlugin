@@ -35,7 +35,8 @@ define_custom_resolver!(SideEffectFixture, {
     SIDE_EFFECTS.fetch_add(1, Ordering::SeqCst);
     BinaryMatcher::address(0x2000).ensure_one()
 });
-unchained_macros_patternsleuth::require_resolver!(SideEffectFixture);
+use SideEffectFixture as SideEffectAlias;
+unchained_macros_patternsleuth::require_resolver!(SideEffectAlias);
 
 define_pattern_resolver!(ValueFixture, ["AA BB"]);
 

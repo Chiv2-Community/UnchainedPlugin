@@ -1,4 +1,3 @@
-pub type BindingSelector = Mode;
 use std::collections::HashMap;
 use unchained_macros_core::{
     bind_resolved_func, bind_resolved_value, function_is_bound_for, initialize_bindings_for,
@@ -36,7 +35,8 @@ unsafe fn enabled() -> u32 {}
 #[bind_resolved_func(Disabled)]
 unsafe fn disabled() -> u32 {}
 
-#[bind_resolved_value(EnabledValue, Value)]
+use EnabledValue as ValueAlias;
+#[bind_resolved_value(ValueAlias, Value)]
 unsafe fn enabled_value() -> u32 {}
 
 #[bind_resolved_value(DisabledValue, Value)]
@@ -71,7 +71,7 @@ fn disabled_bindings_are_not_initialized(cached: bool) {
     unsafe {
         initialize_bindings_for::<PatternsleuthResolver<Mode>>(&ScanContext::new(1, &offsets), selector).unwrap();
 
-        initialize_value_bindings_where::<BindingSelector>(1, &offsets, applicable);
+        initialize_value_bindings_where::<Mode>(1, &offsets, applicable);
 
         assert_eq!(enabled(), 42);
 

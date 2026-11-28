@@ -40,12 +40,12 @@ Specify whether the resolver finds a pointer slot or an inline object:
 
 ```rust,ignore
 #[unchained_macros_core::bind_resolved_value(
-    patternsleuth::resolvers::unreal::gmalloc::GMalloc, Value
+    GMallocAddress, Value
 )]
 pub static GMalloc: *mut FMalloc;
 
 #[unchained_macros_core::bind_resolved_value(
-    patternsleuth::resolvers::unreal::guobject_array::GUObjectArray, Address
+    GUObjectArrayAddress, Address
 )]
 pub static GUObjectArray: *mut FUObjectArray;
 ```

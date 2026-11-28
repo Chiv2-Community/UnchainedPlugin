@@ -35,7 +35,17 @@ pub(crate) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         ));
     }
 
-    let resolver_name = resolver.segments.last().unwrap().ident.to_string();
+    let declaration = quote!(<#resolver as ::unchained_macros_core::ResolverDeclaration>);
+    let binding = syn::Ident::new("__UNCHAINED_VALUE_BINDING", Span::mixed_site());
+    let registration = quote! {
+        static #binding: ::unchained_macros_core::ValueBinding =
+            ::unchained_macros_core::ValueBinding::new(#declaration::NAME);
+        ::unchained_macros_core::__private::inventory::submit! {
+            ::unchained_macros_core::ValueRegistration::new::<
+                <#declaration::Backend as ::unchained_macros_core::AddressResolver>::Selector
+            >(&#binding)
+        }
+    };
 
     if let Ok(declaration) = syn::parse2::<syn::ForeignItemStatic>(item.clone()) {
         if !matches!(declaration.mutability, syn::StaticMutability::None) {
@@ -73,14 +83,8 @@ pub(crate) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
             #(#attributes)*
             #[allow(non_upper_case_globals)]
             #vis static #name: ::unchained_macros_core::NativeGlobal<#target> = {
-                let _: ::core::marker::PhantomData<#resolver> = ::core::marker::PhantomData;
-                static BINDING: ::unchained_macros_core::ValueBinding =
-                    ::unchained_macros_core::ValueBinding::new(#resolver_name);
-                ::unchained_macros_core::__private::inventory::submit! {
-                    ::unchained_macros_core::ValueRegistration::new::<crate::BindingSelector>(&BINDING)
-                }
-
-                ::unchained_macros_core::NativeGlobal::#constructor(&BINDING)
+                #registration
+                ::unchained_macros_core::NativeGlobal::#constructor(&#binding)
             };
         });
     }
@@ -140,12 +144,10 @@ pub(crate) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         ));
     }
 
-    let binding = syn::Ident::new("__UNCHAINED_VALUE_BINDING", Span::mixed_site());
-
     let value = syn::Ident::new("__unchained_value", Span::mixed_site());
 
     let check_pointer = matches!(ty.as_ref(), Type::Ptr(_)).then(|| quote! {
-        assert!(!#value.is_null(), concat!("Required native value ", #resolver_name, " is null; the engine must initialize it before access"));
+        assert!(!#value.is_null(), "Required native value {} is null; the engine must initialize it before access", #declaration::NAME);
     });
 
     let read = if address {
@@ -155,12 +157,7 @@ pub(crate) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
     };
 
     *function.block = syn::parse2(quote!({
-        let _: ::core::marker::PhantomData<#resolver> = ::core::marker::PhantomData;
-        static #binding: ::unchained_macros_core::ValueBinding =
-            ::unchained_macros_core::ValueBinding::new(#resolver_name);
-        ::unchained_macros_core::__private::inventory::submit! {
-            ::unchained_macros_core::ValueRegistration::new::<crate::BindingSelector>(&#binding)
-        }
+        #registration
 
         fn __require_copy<T: ::core::marker::Copy>() {}
         __require_copy::<#ty>();

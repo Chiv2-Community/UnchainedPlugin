@@ -2,12 +2,35 @@ use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 use unchained_macros_core::{bind_resolved_value, initialize_value_bindings, ValueBinding};
 
 mod resolvers {
+    use unchained_macros_core::{AddressResolver, Resolver, ResolverDeclaration};
 
-    pub struct Count;
+    pub struct Backend;
+    impl AddressResolver for Backend {
+        type Context = ();
+        type Selector = ();
+        unsafe fn resolve(&self, _: &()) -> Result<std::num::NonZeroUsize, String> {
+            unreachable!("value tests supply cached offsets")
+        }
+    }
 
-    pub struct Allocator;
-
-    pub struct Objects;
+    macro_rules! declare {
+        ($name:ident) => {
+            pub struct $name;
+            impl ResolverDeclaration for $name {
+                type Backend = Backend;
+                const NAME: &'static str = stringify!($name);
+                const UNRESTRICTED: bool = true;
+                const DESCRIPTOR: &'static Resolver<Backend> = &Resolver {
+                    name: Self::NAME,
+                    implementation: Backend,
+                    filter: None,
+                };
+            }
+        };
+    }
+    declare!(Count);
+    declare!(Allocator);
+    declare!(Objects);
 }
 
 static COUNT: AtomicI32 = AtomicI32::new(0);
