@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use unchained_macros_core::{
-    bind_resolved_func, bind_resolved_value, function_is_bound_for, initialize_bindings_for,
-    initialize_value_bindings_where,
+    bind_resolved_func, bind_resolved_value, function_is_bound_for, initialize_bindings_for, initialize_value_bindings,
 };
 
 use unchained_macros_patternsleuth::{define_pattern_resolver, PatternsleuthResolver, ScanContext};
@@ -65,13 +64,10 @@ fn disabled_bindings_are_not_initialized(cached: bool) {
 
     let selector = Mode::Allow;
 
-    let applicable =
-        |name: &str| unchained_macros_core::supports_resolver_for::<PatternsleuthResolver<Mode>>(selector, name);
-
     unsafe {
         initialize_bindings_for::<PatternsleuthResolver<Mode>>(&ScanContext::new(1, &offsets), selector).unwrap();
 
-        initialize_value_bindings_where::<Mode>(1, &offsets, applicable);
+        initialize_value_bindings::<PatternsleuthResolver<Mode>>(1, &offsets, selector);
 
         assert_eq!(enabled(), 42);
 

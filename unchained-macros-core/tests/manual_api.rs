@@ -163,15 +163,25 @@ static SKIPPED: ValueBinding = ValueBinding::new("skipped required value");
 
 static GLOBAL: NativeGlobal<usize> = NativeGlobal::pointer_slot(&VALUE);
 
-inventory::submit! { ValueRegistration::new::<BindingSelector>(&VALUE) }
+static SLOT: Resolver<Backend> = Resolver {
+    name: VALUE.name(),
+    implementation: Backend,
+    filter: None,
+};
+inventory::submit! { &ValueRegistration { binding: &VALUE, resolver: &SLOT } as &dyn __private::ValueInfo }
 
-inventory::submit! { ValueRegistration::new::<BindingSelector>(&SKIPPED) }
+static DISABLED: Resolver<Backend> = Resolver {
+    name: SKIPPED.name(),
+    implementation: Backend,
+    filter: Some(|_| false),
+};
+inventory::submit! { &ValueRegistration { binding: &SKIPPED, resolver: &DISABLED } as &dyn __private::ValueInfo }
 
 #[test]
 fn required_inventory_references_accessor_storage_and_reads_current_slot() {
-    assert!(value_inventory_for::<BindingSelector>().any(|value| std::ptr::eq(value, &VALUE)));
+    assert!(value_inventory_for::<Backend>().any(|value| std::ptr::eq(value.binding, &VALUE)));
 
-    assert!(has_value_binding::<BindingSelector>(VALUE.name()));
+    assert!(has_value_binding::<Backend>(VALUE.name()));
 
     let first = Box::into_raw(Box::new(1_usize));
 
@@ -182,9 +192,7 @@ fn required_inventory_references_accessor_storage_and_reads_current_slot() {
     let offsets = [(VALUE.name().to_string(), 0)].into_iter().collect();
 
     unsafe {
-        initialize_value_bindings_where::<BindingSelector>((slot as *mut *mut usize) as usize, &offsets, |name| {
-            name == VALUE.name()
-        });
+        initialize_value_bindings::<Backend>((slot as *mut *mut usize) as usize, &offsets, ());
 
         assert!(SKIPPED.get().is_none());
 
@@ -195,5 +203,3 @@ fn required_inventory_references_accessor_storage_and_reads_current_slot() {
         assert_eq!(GLOBAL.read(), second);
     }
 }
-
-pub type BindingSelector = ();

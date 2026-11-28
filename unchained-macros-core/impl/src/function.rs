@@ -34,7 +34,7 @@ impl syn::parse::Parse for BindingResolver {
         let path: Path = input.parse()?;
 
         if input.is_empty() {
-            let path = resolver_path(quote!(#path))?;
+            let path = resolver_path(path)?;
 
             Ok(Self {
                 backend: quote!(<#path as ::unchained_macros_core::ResolverDeclaration>::Backend),

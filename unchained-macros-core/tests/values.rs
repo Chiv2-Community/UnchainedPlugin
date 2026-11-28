@@ -57,7 +57,7 @@ fn required_values_bind_slots_read_current_contents_and_fail_loudly() {
     assert!(panic_message(failure).contains("Required native value Objects is not bound"));
 
     let failure = std::panic::catch_unwind(|| unsafe {
-        initialize_value_bindings::<BindingSelector>(1, &std::collections::HashMap::new());
+        initialize_value_bindings::<resolvers::Backend>(1, &std::collections::HashMap::new(), ());
     })
     .unwrap_err();
 
@@ -70,9 +70,9 @@ fn required_values_bind_slots_read_current_contents_and_fail_loudly() {
 
     unsafe {
         // Binding a slot before the engine populates it is permitted.
-        initialize_value_bindings::<BindingSelector>(1, &offsets);
+        initialize_value_bindings::<resolvers::Backend>(1, &offsets, ());
 
-        initialize_value_bindings::<BindingSelector>(1, &offsets);
+        initialize_value_bindings::<resolvers::Backend>(1, &offsets, ());
 
         assert_eq!(Objects.read().cast_const(), &raw const OBJECTS);
 
@@ -128,5 +128,3 @@ fn required_binding_rejects_rebinding() {
         binding.initialize((&raw const SECOND) as usize, 0);
     }
 }
-
-pub type BindingSelector = ();

@@ -101,9 +101,8 @@ fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
         return;
     }
     let offsets = info.offsets();
-    let enabled = |name: &str| unchained_macros_core::supports_resolver_for::<PatternsleuthResolver<PlatformType>>(platform, name);
     let context = unchained_macros_patternsleuth::ScanContext::new(*unchained::startup::BASE_ADDR, offsets);
-    unsafe { unchained_macros_core::initialize_value_bindings_where::<PlatformType>(*unchained::startup::BASE_ADDR, offsets, enabled); }
+    unsafe { unchained_macros_core::initialize_value_bindings::<PatternsleuthResolver<PlatformType>>(*unchained::startup::BASE_ADDR, offsets, platform); }
     if let Err(error) = unsafe { unchained_macros_core::initialize_bindings_for::<PatternsleuthResolver<PlatformType>>(&context, platform) } {
         serror!("Failed to bind native functions: {}", error);
         std::process::exit(-67);

@@ -18,8 +18,8 @@ pub use target::{NativeTarget, SupportsDetour};
 
 pub use binding::{
     binding_inventory_for, function_is_bound_for, has_value_binding, initialize_bindings_for,
-    initialize_value_bindings, initialize_value_bindings_where, require_function_bindings_for, value_inventory_for,
-    FunctionBinding, NativeGlobal, NativeSignature, ResolvedAddress, ValueBinding, ValueRegistration,
+    initialize_value_bindings, require_function_bindings_for, value_inventory_for, FunctionBinding, NativeGlobal,
+    NativeSignature, ResolvedAddress, ValueBinding, ValueRegistration,
 };
 
 pub use detour::{detour_is_attached, NativeHook};
@@ -42,7 +42,7 @@ pub mod __private {
 
     pub use crate::target::detour_signature;
 
-    pub use crate::binding::FunctionInfo;
+    pub use crate::binding::{FunctionInfo, ValueInfo};
     pub use crate::detour::claim_detour_address;
     pub use crate::patch::validate_patch_coverage;
     pub use crate::registry::PatchInfo;

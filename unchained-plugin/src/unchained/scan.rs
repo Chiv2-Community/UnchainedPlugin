@@ -37,7 +37,7 @@ pub fn scan(platform: PlatformType, resolvers_to_scan: Vec<&'static ScanRoot>) -
     for (resolver, result) in resolvers_to_scan.iter().zip(resolution) {
         let address = match result {
             Ok(address) => address,
-            Err(error) if unchained_macros_core::has_value_binding::<PlatformType>(resolver.name) => {
+            Err(error) if unchained_macros_core::has_value_binding::<unchained_macros_patternsleuth::PatternsleuthResolver<PlatformType>>(resolver.name) => {
                 anyhow::bail!("Required native value {} could not be resolved: {error}", resolver.name);
             }
             Err(error) => { swarn!("Could not resolve {}: {error}", resolver.name); continue; }

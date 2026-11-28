@@ -14,11 +14,11 @@ pub(crate) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         .next()
         .ok_or_else(|| syn::Error::new(Span::call_site(), "expected resolver path"))?;
 
-    let resolver = resolver_path(quote!(#resolver))?;
+    let resolver = resolver_path(resolver)?;
 
-    let address = match args.next() {
-        Some(mode) if mode.is_ident("Value") => false,
-        Some(mode) if mode.is_ident("Address") => true,
+    let constructor = match args.next() {
+        Some(mode) if mode.is_ident("Value") => quote!(pointer_slot),
+        Some(mode) if mode.is_ident("Address") => quote!(inline),
         Some(mode) => return Err(syn::Error::new_spanned(mode, "expected Value or Address binding mode")),
         None => {
             return Err(syn::Error::new(
@@ -34,18 +34,6 @@ pub(crate) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
             "unexpected native value binding arguments",
         ));
     }
-
-    let declaration = quote!(<#resolver as ::unchained_macros_core::ResolverDeclaration>);
-    let binding = syn::Ident::new("__UNCHAINED_VALUE_BINDING", Span::mixed_site());
-    let registration = quote! {
-        static #binding: ::unchained_macros_core::ValueBinding =
-            ::unchained_macros_core::ValueBinding::new(#declaration::NAME);
-        ::unchained_macros_core::__private::inventory::submit! {
-            ::unchained_macros_core::ValueRegistration::new::<
-                <#declaration::Backend as ::unchained_macros_core::AddressResolver>::Selector
-            >(&#binding)
-        }
-    };
 
     let declaration: ForeignItemStatic = syn::parse2(item).map_err(|e| {
         syn::Error::new(
@@ -79,14 +67,17 @@ pub(crate) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
 
     let attributes = &declaration.attrs;
 
-    let constructor = if address { quote!(inline) } else { quote!(pointer_slot) };
+    let descriptor = quote!(<#resolver as ::unchained_macros_core::ResolverDeclaration>::DESCRIPTOR);
 
     Ok(quote! {
         #(#attributes)*
         #[allow(non_upper_case_globals)]
         #vis static #name: ::unchained_macros_core::NativeGlobal<#target> = {
-            #registration
-            ::unchained_macros_core::NativeGlobal::#constructor(&#binding)
+            static BINDING: ::unchained_macros_core::ValueBinding = ::unchained_macros_core::ValueBinding::new(#descriptor.name);
+            ::unchained_macros_core::__private::inventory::submit! {
+                &::unchained_macros_core::ValueRegistration { binding: &BINDING, resolver: #descriptor } as &dyn ::unchained_macros_core::__private::ValueInfo
+            }
+            ::unchained_macros_core::NativeGlobal::#constructor(&BINDING)
         };
     })
 }

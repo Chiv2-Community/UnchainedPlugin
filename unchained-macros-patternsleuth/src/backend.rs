@@ -6,10 +6,7 @@ pub struct ScanRoot {
     pub resolve: for<'ctx> fn(&'ctx AsyncContext<'_>) -> BoxFuture<'ctx, patternsleuth::resolvers::Result<u64>>,
 }
 
-use std::{
-    collections::{BTreeSet, HashMap},
-    num::NonZeroUsize,
-};
+use std::{collections::HashMap, num::NonZeroUsize};
 
 use unchained_macros_core::*;
 
@@ -68,8 +65,7 @@ impl<S: Selector> AddressResolver for PatternsleuthResolver<S> {
 }
 
 pub struct RequiredResolver {
-    pub backend: fn() -> std::any::TypeId,
-    pub name: &'static str,
+    pub resolver: &'static dyn unchained_macros_core::__private::ResolverInfo,
 }
 
 pub struct OffsetProvider {
@@ -135,8 +131,7 @@ macro_rules! define_offset_resolver {
 macro_rules! require_resolver {
     ($resolver:path) => {
         $crate::__private::inventory::submit! { $crate::RequiredResolver {
-            name: <$resolver as ::unchained_macros_core::ResolverDeclaration>::NAME,
-            backend: ::std::any::TypeId::of::<<$resolver as ::unchained_macros_core::ResolverDeclaration>::Backend>,
+            resolver: <$resolver as ::unchained_macros_core::ResolverDeclaration>::DESCRIPTOR,
         } }
     };
 }
@@ -144,32 +139,25 @@ macro_rules! require_resolver {
 pub fn startup_resolvers<S: Selector>(selector: S) -> Result<Vec<&'static ScanRoot>, String> {
     validate_patch_registrations::<PatternsleuthResolver<S>>()?;
 
-    let declared: Vec<_> = resolver_inventory_for::<PatternsleuthResolver<S>>()
-        .filter_map(|resolver| resolver.implementation.named.as_ref())
-        .collect();
-
-    let names = inventory::iter::<RequiredResolver>
+    let entries = inventory::iter::<RequiredResolver>
         .into_iter()
-        .filter(|root| (root.backend)() == std::any::TypeId::of::<PatternsleuthResolver<S>>())
-        .map(|root| root.name)
-        .chain(value_inventory_for::<S>().map(|v| v.name()));
+        .filter_map(|entry| (entry.resolver as &dyn std::any::Any).downcast_ref::<Resolver<PatternsleuthResolver<S>>>())
+        .chain(value_inventory_for::<PatternsleuthResolver<S>>().map(|entry| entry.resolver))
+        .chain(binding_inventory_for::<PatternsleuthResolver<S>>().map(|entry| entry.resolver))
+        .chain(
+            patch_inventory_for::<PatternsleuthResolver<S>>()
+                .filter(|entry| entry.supports(selector))
+                .map(|entry| entry.resolver),
+        );
+    unique_roots(
+        entries
+            .filter(|r| r.supports(selector))
+            .filter_map(|r| r.implementation.named.as_ref())
+            .collect(),
+    )
+}
 
-    let mut roots = select(names, &declared)?;
-
-    roots.retain(|resolver| supports_resolver_for::<PatternsleuthResolver<S>>(selector, resolver.name));
-
-    roots.extend(
-        binding_inventory_for::<PatternsleuthResolver<S>>()
-            .filter(|entry| entry.supports(selector))
-            .filter_map(|entry| entry.resolver.implementation.named.as_ref()),
-    );
-
-    roots.extend(
-        patch_inventory_for::<PatternsleuthResolver<S>>()
-            .filter(|entry| entry.supports(selector) && entry.resolver.supports(selector))
-            .filter_map(|entry| entry.resolver.implementation.named.as_ref()),
-    );
-
+fn unique_roots(mut roots: Vec<&'static ScanRoot>) -> Result<Vec<&'static ScanRoot>, String> {
     roots.sort_by_key(|resolver| resolver.name);
 
     for pair in roots.windows(2) {
@@ -181,25 +169,6 @@ pub fn startup_resolvers<S: Selector>(selector: S) -> Result<Vec<&'static ScanRo
     roots.dedup_by_key(|resolver| resolver.name);
 
     Ok(roots)
-}
-
-fn select<'a>(
-    names: impl IntoIterator<Item = &'a str>,
-    declared: &[&'static ScanRoot],
-) -> Result<Vec<&'static ScanRoot>, String> {
-    names
-        .into_iter()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|name| {
-            let mut matches = declared.iter().copied().filter(|resolver| resolver.name == name);
-            match (matches.next(), matches.next()) {
-                (Some(resolver), None) => Ok(resolver),
-                (None, _) => Err(format!("Required startup resolver {name} is not registered")),
-                _ => Err(format!("Required startup resolver {name} is ambiguous")),
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -224,23 +193,18 @@ mod tests {
 
     #[test]
     fn selects_only_consumed_roots_once_in_stable_order() {
-        let roots = select(["Second", "First", "First"], &[&FIRST, &SECOND]).unwrap();
+        let roots = unique_roots(vec![&SECOND, &FIRST, &FIRST]).unwrap();
 
         assert_eq!(
             roots.iter().map(|root| root.name).collect::<Vec<_>>(),
             ["First", "Second"]
         );
 
-        assert!(select([], &[&FIRST]).unwrap().is_empty());
+        assert!(unique_roots(vec![]).unwrap().is_empty());
     }
 
     #[test]
-    fn missing_and_ambiguous_roots_are_errors() {
-        assert!(select(["Missing"], &[&FIRST]).err().unwrap().contains("Missing"));
-
-        assert!(select(["First"], &[&FIRST, &SHADOW])
-            .err()
-            .unwrap()
-            .contains("ambiguous"));
+    fn ambiguous_roots_are_errors() {
+        assert!(unique_roots(vec![&FIRST, &SHADOW]).err().unwrap().contains("ambiguous"));
     }
 }

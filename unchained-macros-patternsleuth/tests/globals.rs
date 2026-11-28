@@ -84,7 +84,7 @@ fn static_globals_reload_pointer_slots_and_preserve_inline_storage() {
 
     // The registry does not dereference the slot during binding.
     unsafe {
-        initialize_value_bindings::<BindingSelector>(1, &offsets);
+        initialize_value_bindings::<unchained_macros_patternsleuth::PatternsleuthResolver>(1, &offsets, ());
     }
 
     unsafe extern "C" fn probe(allocator: *const TestAllocator) -> usize {

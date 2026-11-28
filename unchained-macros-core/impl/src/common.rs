@@ -1,4 +1,4 @@
-use proc_macro2::{Span, TokenStream as Tokens};
+use proc_macro2::Span;
 use syn::parse::{Parse, ParseStream};
 use syn::Path;
 
@@ -67,9 +67,7 @@ pub(crate) fn is_binding_attribute(attribute: &syn::Attribute) -> bool {
         .is_some_and(|segment| segment.ident == "bind_resolved_func")
 }
 
-pub(crate) fn resolver_path(args: Tokens) -> syn::Result<Path> {
-    let resolver: Path = syn::parse2(args)?;
-
+pub(crate) fn resolver_path(resolver: Path) -> syn::Result<Path> {
     if resolver.segments.iter().any(|segment| !segment.arguments.is_empty()) {
         return Err(syn::Error::new_spanned(
             &resolver,
