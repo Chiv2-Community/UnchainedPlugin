@@ -9,19 +9,6 @@ use crate::inline::{ColorChange, COLORS_KEY};
 
 pub(crate) const DEFAULT_PATTERN: &str = "{d(%H:%M:%S)}{palette(trace)} | {palette({l})}{l:<5}{palette(trace)} | {palette()}{fn:<16} - {palette({l}_body)}{m}{n}";
 
-// Built-in chat patterns select these names from structured channel/faction fields.
-inventory::submit! { crate::inline::PaletteReference("team_agatha") }
-inventory::submit! { crate::inline::PaletteReference("team_mason") }
-inventory::submit! { crate::inline::PaletteReference("team_tenosia") }
-inventory::submit! { crate::inline::PaletteReference("team_ffa") }
-inventory::submit! { crate::inline::PaletteReference("team_none") }
-inventory::submit! { crate::inline::PaletteReference("team_system") }
-inventory::submit! { crate::inline::PaletteReference("team_discord") }
-inventory::submit! { crate::inline::PaletteReference("team_unknown") }
-inventory::submit! { crate::inline::PaletteReference("team_max") }
-inventory::submit! { crate::inline::PaletteReference("team_all") }
-inventory::submit! { crate::inline::PaletteReference("team_spectator") }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Channel {
     Rgb([u8; 3]),

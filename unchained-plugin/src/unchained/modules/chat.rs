@@ -7,6 +7,22 @@ use futures::future::join_all;
 use serenity::all::CreateMessage;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+use unchained_log4rs::inline::PaletteReference;
+
+// Chat patterns select palette names at runtime from the label and faction
+// fields. This helps the system warn when a log4rs config is provided that
+// does not define these colors.
+inventory::submit! { PaletteReference("team_agatha") }
+inventory::submit! { PaletteReference("team_mason") }
+inventory::submit! { PaletteReference("team_tenosia") }
+inventory::submit! { PaletteReference("team_ffa") }
+inventory::submit! { PaletteReference("team_none") }
+inventory::submit! { PaletteReference("team_system") }
+inventory::submit! { PaletteReference("team_discord") }
+inventory::submit! { PaletteReference("team_unknown") }
+inventory::submit! { PaletteReference("team_max") }
+inventory::submit! { PaletteReference("team_all") }
+inventory::submit! { PaletteReference("team_spectator") }
 
 #[async_trait]
 pub trait ChatSink: Send + Sync {
