@@ -299,7 +299,6 @@ mod tests {
     }
 
     #[test]
-
     fn original_real_frame_evaluation_body_and_cleanup_run_once() {
         EVENTS.with(|events| events.borrow_mut().clear());
 
@@ -341,7 +340,6 @@ mod tests {
     }
 
     #[test]
-
     fn recursive_same_frame_step_does_not_capture_nested_result() {
         EVENTS.with(|events| events.borrow_mut().clear());
 
@@ -391,7 +389,6 @@ mod tests {
     }
 
     #[test]
-
     fn listener_reentry_uses_independent_scope() {
         ENTRIES.with(|entries| entries.set(0));
 
@@ -413,7 +410,6 @@ mod tests {
     }
 
     #[test]
-
     fn wrong_compiled_in_property_suppresses_callbacks_not_original() {
         EVENTS.with(|events| events.borrow_mut().clear());
 
@@ -449,7 +445,6 @@ mod tests {
     }
 
     #[test]
-
     fn no_arguments_need_no_step_and_keep_original() {
         EVENTS.with(|events| events.borrow_mut().clear());
 
@@ -461,7 +456,6 @@ mod tests {
     }
 
     #[test]
-
     fn scope_cleanup_on_unwind() {
         let mut frame = 0u8;
 
@@ -497,7 +491,6 @@ mod tests {
     }
 
     #[test]
-
     fn borrowed_owner_is_destroyed_only_by_original_after_panicking_listener() {
         EVENTS.with(|events| events.borrow_mut().clear());
 
@@ -524,7 +517,6 @@ mod tests {
     }
 
     #[test]
-
     fn nested_exec_with_same_frame_has_its_own_argument_depth() {
         EVENTS.with(|events| events.borrow_mut().clear());
 
@@ -552,7 +544,6 @@ mod tests {
     }
 
     #[test]
-
     fn misaligned_argument_suppresses_callback_before_typed_borrow() {
         #[repr(align(4))]
         struct Buffer([u8; 8]);

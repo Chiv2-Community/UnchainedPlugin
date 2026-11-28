@@ -24,19 +24,15 @@ struct InlineObject(AtomicI32);
 static OBJECTS: InlineObject = InlineObject(AtomicI32::new(0));
 
 #[bind_resolved_value(resolvers::Objects, Address)]
-
 unsafe fn objects() -> *const InlineObject {}
 
 #[bind_resolved_value(resolvers::Count, Value)]
-
 unsafe fn count() -> i32 {}
 
 #[bind_resolved_value(resolvers::Allocator, Value)]
-
 unsafe fn pointer() -> *const i32 {}
 
 #[test]
-
 fn required_values_bind_slots_read_current_contents_and_fail_loudly() {
     // No invocation may silently succeed before startup binds its slot.
     let failure = std::panic::catch_unwind(|| unsafe { count() }).unwrap_err();
@@ -106,7 +102,6 @@ fn panic_message(error: Box<dyn std::any::Any + Send>) -> String {
 #[test_case::test_case(0, 1; "zero module base")]
 #[test_case::test_case(usize::MAX, 1; "address overflow")]
 #[should_panic(expected = "Failed to bind required native value Invalid")]
-
 fn invalid_required_binding_panics(base: usize, offset: u64) {
     unsafe {
         ValueBinding::new("Invalid").initialize(base, offset);

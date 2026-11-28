@@ -249,7 +249,6 @@ mod tests {
     #[test_case::test_case(quote!(require = [First, Second]), quote!(enum Key { First, Second }); "required variants")]
     #[test_case::test_case(quote!(require = []), quote!(enum Key { First }); "no required variants")]
     #[test_case::test_case(quote!(require = [First], fallback = Second), quote!(enum Key { First, Second }); "default fallback")]
-
     fn accepts_fieldless_enums(args: TokenStream, item: TokenStream) {
         syn::parse2::<syn::File>(expand(args, item).unwrap()).unwrap();
     }
@@ -263,7 +262,6 @@ mod tests {
     #[test_case::test_case(quote!(enum Key<T> { Value(T) }); "type generic")]
     #[test_case::test_case(quote!(enum Key<const N: usize> { Value }); "const generic")]
     #[test_case::test_case(quote!(enum Key<'a> { Value(&'a u8) }); "lifetime generic")]
-
     fn rejects_non_fieldless_or_generic_keys(item: TokenStream) {
         assert!(expand(quote!(), item).is_err());
     }
@@ -275,7 +273,6 @@ mod tests {
     #[test_case::test_case(quote!(require = First); "not an array")]
     #[test_case::test_case(quote!(fallback = Missing); "unknown fallback")]
     #[test_case::test_case(quote!(fallback = First, fallback = First); "duplicate fallback")]
-
     fn rejects_invalid_required_selections(args: TokenStream) {
         assert!(expand(
             args,

@@ -45,7 +45,6 @@ impl Borrowed {
     unsafe fn receiver(&self) -> &Self {}
 
     #[dummy]
-
     unsafe fn Observed(value: i32) {}
 }
 
@@ -57,7 +56,6 @@ impl OtherLibrary {
     unsafe fn IsServer(value: *const ()) -> bool {}
 
     #[dummy]
-
     unsafe fn Observed(value: i32) {}
 }
 
@@ -73,7 +71,6 @@ unsafe extern "C" fn identity(value: &i32) -> &i32 {
 }
 
 #[test]
-
 fn reflection_descriptors_preserve_names_backend_signatures_and_lifetimes() {
     let mut names: Vec<_> = core::resolver_inventory_for::<KismetReflectionResolver>()
         .map(|resolver| resolver.name)

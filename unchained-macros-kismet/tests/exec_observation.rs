@@ -16,19 +16,15 @@ include!("fixtures/exec_access.rs");
 
 impl Library {
     #[dummy]
-
     pub unsafe fn PrintWarning(message: &FString) {}
 
     #[dummy]
-
     pub unsafe fn PrintText(message: &FText) {}
 
     #[dummy]
-
     pub unsafe fn Predicate(context: *mut UObject, flag: std::primitive::bool) -> bool {}
 
     #[dummy]
-
     pub unsafe fn NoArgs() {}
 
     exec_access!(
@@ -45,11 +41,9 @@ impl Library {
 }
 
 #[unchained_macros_core::bind_func_entry_listener(Library::PrintWarning)]
-
 unsafe fn warning(_message: &FString) {}
 
 #[unchained_macros_core::bind_func_entry_listener(Library::Predicate)]
-
 unsafe fn predicate(_context: &*mut UObject, _flag: &bool) {}
 
 struct Fixture {
@@ -89,7 +83,6 @@ unsafe impl Reflection for Fixture {
 }
 
 #[test]
-
 fn exec_resolver_uses_unique_wrapper_not_shared_dummy_body() {
     let context = unsafe {
         KismetContext::new(
@@ -119,7 +112,6 @@ fn exec_resolver_uses_unique_wrapper_not_shared_dummy_body() {
 }
 
 #[test]
-
 fn ambiguous_exec_wrapper_is_rejected_before_attachment() {
     let context = unsafe {
         KismetContext::new(
@@ -287,7 +279,6 @@ unsafe impl Reflection for RuntimeReflection {
 }
 
 #[test]
-
 fn generated_typed_dispatch_preserves_vm_bool_result_original_and_cleanup() {
     let context = unsafe {
         KismetContext::new(
@@ -431,7 +422,6 @@ unsafe impl Reflection for NoArgsReflection {
 }
 
 #[test]
-
 fn noargs_entry_observes_bounded_callback_reentry() {
     let context = unsafe {
         KismetContext::new(

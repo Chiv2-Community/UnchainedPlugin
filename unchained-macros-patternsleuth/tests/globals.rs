@@ -32,11 +32,9 @@ impl TestAllocator {
     }
 
     #[unchained_macros_core::bind_resolved_func(resolvers::Probe)]
-
     pub unsafe fn probe(self: *const Self) -> usize {}
 
     #[cfg(any())]
-
     pub unsafe fn unavailable(&self, missing: MissingType) {}
 }
 
@@ -69,7 +67,6 @@ static Inline: *mut InlineObject;
 static Disabled: *mut MissingType;
 
 #[test]
-
 fn static_globals_reload_pointer_slots_and_preserve_inline_storage() {
     assert!(std::panic::catch_unwind(|| unsafe { Allocator.read() }).is_err());
 

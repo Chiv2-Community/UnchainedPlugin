@@ -207,7 +207,6 @@ mod tests {
     inventory::submit! { &RejectingAlias as &dyn crate::binding::FunctionInfo }
 
     #[test]
-
     fn partial_publication_never_enables_the_hook_on_retry() {
         static OWNER: FunctionBinding<Backend> = FunctionBinding::new("publication failure", &RESOLVER);
 
@@ -243,7 +242,6 @@ mod tests {
     }
 
     #[test]
-
     fn stored_detour_retries_failed_physical_activation_before_reporting_success() {
         unsafe {
             BINDING

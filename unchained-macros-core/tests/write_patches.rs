@@ -58,7 +58,6 @@ static STATIC_WRITE: Patch = Patch::write_ref(0, &PADDED);
 
 #[test_case::test_case(false; "owned representation")]
 #[test_case::test_case(true; "borrowed static representation")]
-
 fn typed_writes_preserve_fields_without_reading_uninitialized_padding(borrowed: bool) {
     let patch = if borrowed {
         STATIC_WRITE.clone()
@@ -92,7 +91,6 @@ struct PointerValue {
 }
 
 #[test]
-
 fn owned_writes_preserve_raw_pointer_values_and_padding() {
     static VALUE: u64 = 42;
 
@@ -121,7 +119,6 @@ fn owned_writes_preserve_raw_pointer_values_and_padding() {
 }
 
 #[test]
-
 fn unaligned_values_fail_before_the_writer() {
     let patch = Patch::write(0, 7u32);
 

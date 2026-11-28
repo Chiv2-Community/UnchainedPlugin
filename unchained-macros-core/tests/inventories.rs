@@ -75,7 +75,6 @@ backend!(first, ());
 backend!(second, std::rc::Rc<()>);
 
 #[test]
-
 fn all_inventories_downcast_to_the_original_registration_for_each_backend() {
     macro_rules! check {
         ($module:ident) => {
@@ -129,7 +128,6 @@ fn all_inventories_downcast_to_the_original_registration_for_each_backend() {
 }
 
 #[test]
-
 fn erased_queries_preserve_concrete_identity_and_do_not_invoke_native_work() {
     assert_eq!(
         bindings::__private::inventory::iter::<&dyn ResolverInfo>

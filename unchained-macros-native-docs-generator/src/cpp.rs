@@ -723,7 +723,6 @@ mod tests {
     use super::*;
 
     #[test]
-
     fn nested_pointer_qualifiers_select_the_correct_implementation() {
         let fixture = Fixture::new();
 
@@ -789,7 +788,6 @@ mod tests {
     }
 
     #[test]
-
     fn source_index_reuses_files_and_trees_within_one_generation() {
         let fixture = Fixture::new();
 
@@ -873,7 +871,6 @@ mod tests {
     }
 
     #[test]
-
     fn shared_method_names_keep_planned_and_late_owners_independent() {
         let fixture = Fixture::new();
 
@@ -928,7 +925,6 @@ mod tests {
     }
 
     #[test]
-
     fn shared_method_errors_only_affect_candidate_owners() {
         let fixture = Fixture::new();
 
@@ -955,7 +951,6 @@ mod tests {
     }
 
     #[test]
-
     fn planned_destructors_and_template_owners_keep_native_matches() {
         let fixture = Fixture::new();
 
@@ -995,7 +990,6 @@ mod tests {
     }
 
     #[test]
-
     fn owner_prefilter_falls_back_for_non_identifier_spellings() {
         assert!(may_contain_implementation(b"Call", "Box< int >::Call"));
 
@@ -1015,7 +1009,6 @@ mod tests {
     }
 
     #[test]
-
     fn unplanned_methods_extend_the_index_without_losing_matches() {
         let fixture = Fixture::new();
 
@@ -1043,7 +1036,6 @@ mod tests {
     }
 
     #[test]
-
     fn planned_method_errors_do_not_hide_other_methods() {
         let fixture = Fixture::new();
 
@@ -1070,7 +1062,6 @@ mod tests {
     }
 
     #[test]
-
     fn unrelated_non_utf8_sources_are_not_parsed() {
         let fixture = Fixture::new();
 
@@ -1084,7 +1075,6 @@ mod tests {
     }
 
     #[test]
-
     fn extracts_complete_body_without_matching_calls_comments_or_strings() {
         let fixture = Fixture::new();
 
@@ -1116,7 +1106,6 @@ int Native::Call() {
     }
 
     #[test]
-
     fn handles_inline_namespaces_and_pointer_returns() {
         let fixture = Fixture::new();
 
@@ -1135,7 +1124,6 @@ struct Native { int* Call() const { return nullptr; } };
     }
 
     #[test]
-
     fn handles_const_reference_return_declarators() {
         let fixture = Fixture::new();
 
@@ -1157,7 +1145,6 @@ struct Native { int* Call() const { return nullptr; } };
     }
 
     #[test]
-
     fn binding_parameters_select_callback_overload_without_manual_selector() {
         let fixture = Fixture::new();
 
@@ -1205,7 +1192,6 @@ struct Native { int* Call() const { return nullptr; } };
     }
 
     #[test]
-
     fn pointer_and_reference_lowering_does_not_choose_an_ambiguous_overload() {
         let fixture = Fixture::new();
 
@@ -1233,7 +1219,6 @@ struct Native { int* Call() const { return nullptr; } };
     }
 
     #[test]
-
     fn extracts_native_typedefs_and_using_aliases() {
         let fixture = Fixture::new();
 
@@ -1260,7 +1245,6 @@ struct Native { int* Call() const { return nullptr; } };
     }
 
     #[test]
-
     fn selects_callback_overload_in_cpp_instead_of_inline_delegate_wrapper() {
         let fixture = Fixture::new();
 
@@ -1290,7 +1274,6 @@ struct Native { int* Call() const { return nullptr; } };
     }
 
     #[test]
-
     fn selects_overloads_by_cpp_parameter_types() {
         let fixture = Fixture::new();
 
@@ -1331,7 +1314,6 @@ Text Native::Call(int Count, ...) { return variadic(Count); }
     }
 
     #[test]
-
     fn selects_cv_ref_overloads_but_rejects_duplicate_definitions() {
         let fixture = Fixture::new();
 
@@ -1364,7 +1346,6 @@ Text Native::Call(int Count, ...) { return variadic(Count); }
     }
 
     #[test]
-
     fn does_not_treat_declarations_as_implementations() {
         let fixture = Fixture::new();
 
@@ -1374,7 +1355,6 @@ Text Native::Call(int Count, ...) { return variadic(Count); }
     }
 
     #[test]
-
     fn preserves_template_declarations() {
         let fixture = Fixture::new();
 
@@ -1396,7 +1376,6 @@ Text Native::Call(int Count, ...) { return variadic(Count); }
     }
 
     #[test]
-
     fn refuses_alternative_preprocessor_definitions_and_malformed_bodies() {
         let fixture = Fixture::new();
 
@@ -1415,7 +1394,6 @@ Text Native::Call(int Count, ...) { return variadic(Count); }
     }
 
     #[test]
-
     fn supports_destructor_binding_names() {
         let fixture = Fixture::new();
 
@@ -1425,7 +1403,6 @@ Text Native::Call(int Count, ...) { return variadic(Count); }
     }
 
     #[test]
-
     fn refuses_headers_outside_the_root() {
         let fixture = Fixture::new();
 
@@ -1433,7 +1410,6 @@ Text Native::Call(int Count, ...) { return variadic(Count); }
     }
 
     #[test]
-
     fn does_not_search_outside_a_public_directory_root() {
         let fixture = Fixture::new();
 
@@ -1451,7 +1427,6 @@ Text Native::Call(int Count, ...) { return variadic(Count); }
     }
 
     #[test]
-
     fn extracts_complete_exported_class_with_bases_and_members() {
         let fixture = Fixture::new();
 
@@ -1481,7 +1456,6 @@ private:
     }
 
     #[test]
-
     fn class_lookup_supports_qualified_names_and_templates() {
         let fixture = Fixture::new();
 
@@ -1498,7 +1472,6 @@ private:
     }
 
     #[test]
-
     fn type_lookup_supports_complete_enums_and_unions() {
         let fixture = Fixture::new();
 
@@ -1517,7 +1490,6 @@ private:
     }
 
     #[test]
-
     fn class_lookup_refuses_forward_incomplete_and_ambiguous_definitions() {
         let fixture = Fixture::new();
 

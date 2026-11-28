@@ -32,7 +32,6 @@ static REGISTRATION: DetourRegistration<Target> =
 inventory::submit! { &REGISTRATION as &dyn DetourInfo }
 
 #[test]
-
 fn attachment_status_changes_only_after_installation() {
     assert!(!detour_is_attached("Unknown"));
 

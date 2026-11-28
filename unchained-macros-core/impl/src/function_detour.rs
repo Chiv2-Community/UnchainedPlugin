@@ -199,7 +199,6 @@ mod tests {
     use crate::docs::documentation;
 
     #[test]
-
     fn attachment_delegates_to_core_without_consumer_dependency_paths() {
         let expanded = expand(
             quote!(Native::Call),
@@ -234,7 +233,6 @@ mod tests {
     }
 
     #[test]
-
     fn mutability_override_checks_only_the_annotated_raw_pointer() {
         let expanded = expand(
             quote!(Native::Call),
@@ -300,7 +298,6 @@ mod tests {
     #[test_case::test_case(quote!(*mut u32); "mutable pointer")]
     #[test_case::test_case(quote!(&u32); "shared reference")]
     #[test_case::test_case(quote!(&mut u32); "mutable reference")]
-
     fn multiple_overrides_accept_both_pointer_and_reference_spellings(ty: Tokens) {
         let expanded = expand(
             quote!(Native::Call),
@@ -325,7 +322,6 @@ mod tests {
     #[test_case::test_case(quote!(unsafe fn replacement(#[mutability_override] value: u32) {}); "value")]
     #[test_case::test_case(quote!(unsafe fn replacement(#[mutability_override()] value: *mut u32) {}); "arguments")]
     #[test_case::test_case(quote!(unsafe fn replacement(#[mutability_override] #[mutability_override] value: *mut u32) {}); "duplicate")]
-
     fn mutability_override_rejects_values_and_invalid_annotations(function: Tokens) {
         assert!(expand(quote!(Native::Call), function).is_err());
     }
@@ -336,7 +332,6 @@ mod tests {
     #[test_case::test_case(quote!(Native::call, || false), quote!(|| false); "disabled")]
     #[test_case::test_case(quote!(Native::call, || enabled()), quote!(|| enabled()); "closure")]
     #[test_case::test_case(quote!(Native::call, enabled), quote!(|| (enabled)()); "function")]
-
     fn conditions_default_to_enabled_and_preserve_explicit_predicates(args: Tokens, expected: Tokens) {
         let expanded = expand(
             args,
@@ -356,7 +351,6 @@ mod tests {
     }
 
     #[test]
-
     fn detour_hover_keeps_existing_docs_and_links_to_the_native_binding() {
         let expanded = expand(
             quote!(model::Native::Call),
@@ -398,7 +392,6 @@ mod tests {
     #[test_case::test_case(quote!(Resolver); "non method")]
     #[test_case::test_case(quote!(Type::<u8>::call); "generic type")]
     #[test_case::test_case(quote!(Type::call::<u8>); "generic method")]
-
     fn rejects_non_method_targets(target: Tokens) {
         assert!(expand(
             target,
@@ -415,7 +408,6 @@ mod tests {
     #[test_case::test_case(quote!(unsafe extern "C" fn replacement() {}); "explicit ABI")]
     #[test_case::test_case(quote!(unsafe fn replacement(&self) {}); "receiver")]
     #[test_case::test_case(quote!(unsafe fn replacement<'a: 'static>(value: &'a i32) {}); "lifetime bound")]
-
     fn rejects_invalid_replacement_declarations(declaration: Tokens) {
         assert!(expand(quote!(Type::call), declaration).is_err());
     }

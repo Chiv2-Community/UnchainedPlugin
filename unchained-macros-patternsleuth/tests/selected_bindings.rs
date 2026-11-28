@@ -36,19 +36,15 @@ define_pattern_resolver!(DisabledValue, {
 });
 
 #[bind_resolved_func(Enabled)]
-
 unsafe fn enabled() -> u32 {}
 
 #[bind_resolved_func(Disabled)]
-
 unsafe fn disabled() -> u32 {}
 
 #[bind_resolved_value(EnabledValue, Value)]
-
 unsafe fn enabled_value() -> u32 {}
 
 #[bind_resolved_value(DisabledValue, Value)]
-
 unsafe fn disabled_value() -> u32 {}
 
 unsafe extern "C" fn fixture() -> u32 {
@@ -59,7 +55,6 @@ static VALUE: u32 = 7;
 
 #[test_case::test_case(false; "missing disabled offsets")]
 #[test_case::test_case(true; "stale disabled offsets")]
-
 fn disabled_bindings_are_not_initialized(cached: bool) {
     // Tests share one-time bindings, but always publish identical native addresses.
     let mut offsets = HashMap::from([

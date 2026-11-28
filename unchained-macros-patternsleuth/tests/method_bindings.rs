@@ -19,24 +19,19 @@ struct Native {
 
 impl Native {
     #[bind_resolved_func(Add)]
-
     unsafe fn add(native: i32) -> i32 {}
 
     #[bind_resolved_func(Borrow)]
-
     unsafe fn borrow(&self) -> &i32 {}
 
     #[bind_resolved_func(Storage)]
-
     unsafe fn storage<'a>(self: *const Self, output: &'a mut i32) -> &'a mut i32 {}
 
     #[bind_resolved_func(Missing)]
-
     unsafe fn missing() {}
 
     #[cfg(any())]
     #[bind_resolved_func(DoesNotExist)]
-
     unsafe fn excluded() {}
 }
 
@@ -50,7 +45,6 @@ unsafe extern "C" fn original_trampoline(value: i32) -> i32 {
 }
 
 #[test]
-
 fn metadata_preserves_signatures_and_binding_identity() {
     let _: &NativeTarget<
         unsafe extern "C" fn(i32) -> i32,
@@ -89,7 +83,6 @@ fn metadata_preserves_signatures_and_binding_identity() {
 }
 
 #[test]
-
 fn wrappers_use_the_entry_then_the_published_trampoline() {
     let binding = Native::__UNCHAINED_TARGET_add.binding();
 
@@ -131,7 +124,6 @@ fn wrappers_use_the_entry_then_the_published_trampoline() {
 }
 
 #[test]
-
 fn uninitialized_binding_rejects_detour_publication() {
     let binding = Native::__UNCHAINED_TARGET_missing.binding();
 
@@ -148,7 +140,6 @@ fn uninitialized_binding_rejects_detour_publication() {
 }
 
 #[test]
-
 fn duplicate_native_addresses_are_rejected_and_failed_claims_roll_back() {
     let claim = unchained_macros_core::__private::claim_detour_address(0x12345).unwrap();
 

@@ -185,7 +185,6 @@ mod tests {
     #[test_case::test_case(quote!(Target, ["AA BB"]); "list")]
     #[test_case::test_case(quote!(Target, Call, { Key::First: ["AA BB"], Key::Second: None }); "dictionary")]
     #[test_case::test_case(quote!(Target, { module::Key::First: ["AA"] }, |ctx, patterns| { Ok(1) }); "inline dictionary")]
-
     fn accepts_resolvers(input: TokenStream) {
         syn::parse2::<syn::File>(expand(input).unwrap()).unwrap();
     }
@@ -194,7 +193,6 @@ mod tests {
     #[test_case::test_case(quote!(Target, { Key::First: false }); "invalid entry")]
     #[test_case::test_case(quote!(Target, {}); "empty dictionary")]
     #[test_case::test_case(quote!(Target, { Key::First: [] }); "empty entry")]
-
     fn rejects_invalid_resolvers(input: TokenStream) {
         assert!(expand(input).is_err());
     }

@@ -38,7 +38,6 @@ unsafe fn entry(_: Inputs<'_>) {
 }
 
 #[test]
-
 fn panicking_entry_and_logger_keep_original_execution_and_scope() {
     log::set_logger(&LOGGER).unwrap();
 

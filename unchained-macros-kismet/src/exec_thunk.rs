@@ -272,7 +272,6 @@ mod tests {
     }
 
     #[test]
-
     fn direct_body_precedes_cleanup_after_the_final_step() {
         let mut bytes = Vec::new();
 
@@ -336,7 +335,6 @@ mod tests {
 
     #[test_case::test_case(ADVANCE; "static return storage")]
     #[test_case::test_case(ALTERNATE_ADVANCE; "instance return storage")]
-
     fn no_arguments_selects_body_before_conditional_cleanup(advance: &[u8]) {
         let mut bytes = advance.to_vec();
 
@@ -373,7 +371,6 @@ mod tests {
     }
 
     #[test]
-
     fn no_arguments_does_not_accept_an_arbitrary_first_call() {
         let mut bytes = Vec::new();
 
@@ -407,7 +404,6 @@ mod tests {
     #[test_case::test_case(0x1100; "unexpected frame step")]
     #[test_case::test_case(0x1200; "unexpected explicit step")]
     #[test_case::test_case(0x3000; "outside module")]
-
     fn no_arguments_rejects_invalid_callees(target: usize) {
         let mut bytes = ADVANCE.to_vec();
 
@@ -422,7 +418,6 @@ mod tests {
     #[test_case::test_case(&[0xff, 0xd0]; "indirect call")]
     #[test_case::test_case(&[0xc3]; "inlined body")]
     #[test_case::test_case(&[0xe8, 0, 0]; "invalid instruction")]
-
     fn no_arguments_rejects_unsupported_bodies(body: &[u8]) {
         let mut bytes = ADVANCE.to_vec();
 
@@ -432,7 +427,6 @@ mod tests {
     }
 
     #[test]
-
     fn no_arguments_rejects_changed_advancement_semantics() {
         for (offset, replacement) in [
             (5, 0xc0),  // Zero a different counter.
@@ -458,7 +452,6 @@ mod tests {
     #[test_case::test_case(&[0xff, 0xe0]; "indirect tail")]
     #[test_case::test_case(&[0xe9, 0, 1, 0, 0]; "external tail")]
     #[test_case::test_case(&[0xc3]; "inlined or shared leaf")]
-
     fn unsupported_shapes_do_not_become_callable_addresses(bytes: &[u8]) {
         for parameters in [
             ExecThunkParameters::Stepped,

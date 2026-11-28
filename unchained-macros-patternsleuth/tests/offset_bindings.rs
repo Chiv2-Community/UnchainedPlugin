@@ -14,7 +14,6 @@ struct OpenAPIClientAPI {
 
 impl OpenAPIClientAPI {
     #[bind_resolved_func(GetPost_GetMotd)]
-
     pub unsafe fn get_post_get_motd(
         self: *mut Self,
         result: *mut i32,
@@ -24,7 +23,6 @@ impl OpenAPIClientAPI {
     }
 
     #[bind_resolved_func(GetPost_Borrow)]
-
     unsafe fn borrow<'a>(&self, result: &'a mut i32) -> &'a mut i32 {}
 }
 
@@ -50,7 +48,6 @@ unsafe extern "C" fn borrow<'a>(this: &OpenAPIClientAPI, result: &'a mut i32) ->
 }
 
 #[test]
-
 fn provider_offsets_use_ordinary_typed_resolver_bindings() {
     for registration in
         unchained_macros_core::binding_inventory_for::<unchained_macros_patternsleuth::PatternsleuthResolver>()

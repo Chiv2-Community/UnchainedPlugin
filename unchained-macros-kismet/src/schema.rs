@@ -181,7 +181,6 @@ mod tests {
     };
 
     #[test]
-
     fn return_is_not_stepped_and_bool_input_uses_separate_vm_layout() {
         let (function, schema) = fixture();
 
@@ -189,7 +188,6 @@ mod tests {
     }
 
     #[test]
-
     fn mismatched_counts_results_types_and_layouts_fail_closed() {
         let (function, schema) = fixture();
 
@@ -217,7 +215,6 @@ mod tests {
     }
 
     #[test]
-
     fn mutable_references_out_parameters_and_arrays_are_rejected() {
         let (function, schema) = fixture();
 
@@ -243,7 +240,6 @@ mod tests {
     }
 
     #[test]
-
     fn owned_results_require_exact_native_storage_size_and_kind() {
         for (kind, name, size) in [
             (PropertyKind::String, "StrProperty", 16),

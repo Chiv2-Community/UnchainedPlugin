@@ -32,7 +32,6 @@ impl Drop for Payload {
 }
 
 #[test]
-
 fn panic_isolation_does_not_call_a_throwing_logger_or_escape_payload_destructors() {
     log::set_logger(&LOGGER).unwrap();
 

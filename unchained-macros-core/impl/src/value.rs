@@ -190,7 +190,6 @@ mod tests {
     #[test_case::test_case(quote!(Objects, Address, Address), quote!(unsafe fn objects() -> *const u32 {}), "unexpected native value binding arguments"; "extra mode")]
     #[test_case::test_case(quote!(Objects), quote!(unsafe fn objects() -> *const u32 {}), "explicit Value or Address"; "missing mode")]
     #[test_case::test_case(quote!(Objects, address), quote!(unsafe fn objects() -> *const u32 {}), "expected Value or Address"; "lowercase mode")]
-
     fn rejects_invalid_value_binding_modes(args: Tokens, item: Tokens, message: &str) {
         let error = expand(args, item).unwrap_err();
 
@@ -210,7 +209,6 @@ mod tests {
     #[test_case::test_case(quote!(unsafe fn value() -> &'static u32 {}), "not a reference"; "reference")]
     #[test_case::test_case(quote!(unsafe fn value() -> Option<u32> {}), "Option or Result"; "optional value")]
     #[test_case::test_case(quote!(unsafe fn value() -> Result<u32, ()> {}), "Option or Result"; "fallible value")]
-
     fn rejects_unsupported_native_value_declarations(item: Tokens, message: &str) {
         assert!(expand(quote!(NativeValue, Value), item)
             .unwrap_err()

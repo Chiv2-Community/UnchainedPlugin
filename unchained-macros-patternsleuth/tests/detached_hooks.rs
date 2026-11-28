@@ -27,36 +27,28 @@ mod model {
 
     impl Native {
         #[bind_resolved_func(DetachedAdd)]
-
         pub unsafe fn add(value: i32) -> i32 {}
 
         #[bind_resolved_func(DetachedAlias)]
-
         pub unsafe fn alias(value: i32) -> i32 {}
 
         #[bind_resolved_func(DetachedBorrow)]
-
         pub unsafe fn borrow(&self) -> &Self {}
 
         #[bind_resolved_func(DetachedStorage)]
-
         pub unsafe fn storage<'a>(self: *const Self, out: &'a mut i32) -> &'a mut i32 {}
 
         #[bind_resolved_func(DetachedGlobalOff)]
-
         pub unsafe fn global_off(value: i32) -> i32 {}
 
         #[bind_resolved_func(DetachedZero)]
-
         pub unsafe fn zero() -> i32 {}
 
         #[bind_resolved_func(GetPost_Detached)]
-
         pub unsafe fn request(value: i32) -> i32 {}
 
         #[cfg(any())]
         #[bind_resolved_func(DoesNotExist)]
-
         pub unsafe fn excluded() {}
     }
 }
@@ -87,7 +79,6 @@ fn global_off_condition() -> bool {
 }
 
 #[unchained_macros_core::bind_func_detour(model::Native::add, || CONDITION.load(Ordering::SeqCst))]
-
 unsafe fn plugin_add(value: i32) -> i32 {
     ADD_CALLS.fetch_add(1, Ordering::SeqCst);
 
@@ -95,19 +86,16 @@ unsafe fn plugin_add(value: i32) -> i32 {
 }
 
 #[unchained_macros_core::bind_func_detour(Native::add)]
-
 unsafe fn duplicate(value: i32) -> i32 {
     unsafe { Native::add(value) + 200 }
 }
 
 #[unchained_macros_core::bind_func_detour(Native::alias)]
-
 unsafe fn aliased(value: i32) -> i32 {
     unsafe { Native::alias(value) + 300 }
 }
 
 #[unchained_macros_core::bind_func_detour(Native::borrow, borrow_condition)]
-
 unsafe fn plugin_borrow(this: &Native) -> &Native {
     BORROW_CALLS.fetch_add(1, Ordering::SeqCst);
 
@@ -115,7 +103,6 @@ unsafe fn plugin_borrow(this: &Native) -> &Native {
 }
 
 #[unchained_macros_core::bind_func_detour(Native::storage)]
-
 unsafe fn plugin_storage(this: *const Native, out: &mut i32) -> &mut i32 {
     let result = unsafe { this.storage(out) };
 
@@ -125,26 +112,22 @@ unsafe fn plugin_storage(this: *const Native, out: &mut i32) -> &mut i32 {
 }
 
 #[unchained_macros_core::bind_func_detour(Native::global_off, global_off_condition)]
-
 unsafe fn plugin_global_off(value: i32) -> i32 {
     unsafe { Native::global_off(value) + 400 }
 }
 
 #[unchained_macros_core::bind_func_detour(Native::zero)]
-
 unsafe fn plugin_zero() -> i32 {
     unsafe { Native::zero() + 1 }
 }
 
 #[unchained_macros_core::bind_func_detour(Native::request)]
-
 unsafe fn plugin_request(value: i32) -> i32 {
     unsafe { Native::request(value) + 600 }
 }
 
 #[cfg(any())]
 #[unchained_macros_core::bind_func_detour(DoesNotExist::excluded)]
-
 unsafe fn excluded() {}
 
 #[inline(never)]
@@ -180,7 +163,6 @@ unsafe extern "C" fn request_target(value: i32) -> i32 {
 }
 
 #[test]
-
 fn detached_replacements_patch_native_entries_but_model_calls_always_use_originals() {
     assert!(std::panic::catch_unwind(|| unsafe { Native::add(1) }).is_err());
 

@@ -8,7 +8,6 @@ use unchained_macros_patternsleuth::{OffsetProvider, PatternsleuthResolver, Scan
 unchained_macros_patternsleuth::define_pattern_resolver!(FixtureRead, ["AA"]);
 
 #[bind_resolved_func(FixtureRead)]
-
 unsafe fn read() -> i32 {}
 
 unsafe extern "C" fn fixture() -> i32 {
@@ -23,7 +22,6 @@ inventory::submit! {
 }
 
 #[test]
-
 fn functions_initialize_with_the_host_supplied_base() {
     let snapshot = SelectorSnapshot::capture_registered().unwrap();
 
@@ -64,7 +62,6 @@ fn functions_initialize_with_the_host_supplied_base() {
 }
 
 #[test]
-
 fn offset_providers_use_the_shared_inventory() {
     let registration = inventory::iter::<OffsetProvider>
         .into_iter()

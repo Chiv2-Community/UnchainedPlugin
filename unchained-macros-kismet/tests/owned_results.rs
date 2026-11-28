@@ -89,28 +89,22 @@ impl Library {
     );
 
     #[dummy]
-
     unsafe fn StringResult() -> FString {}
 
     #[dummy]
-
     unsafe fn TextResult() -> FText {}
 
     #[dummy]
-
     unsafe fn ColorResult() -> FLinearColor {}
 
     #[dummy]
-
     unsafe fn NullStringResult() -> FString {}
 
     #[dummy]
-
     unsafe fn MisalignedColorResult() -> FLinearColor {}
 }
 
 #[unchained_macros_core::bind_func_entry_listener(Library::StringResult)]
-
 unsafe fn string_result() {
     assert_eq!(STRING_DROPS.load(Ordering::SeqCst), 0);
 
@@ -118,7 +112,6 @@ unsafe fn string_result() {
 }
 
 #[unchained_macros_core::bind_func_entry_listener(Library::TextResult)]
-
 unsafe fn text_result() {
     assert_eq!(TEXT_DROPS.load(Ordering::SeqCst), 0);
 
@@ -126,19 +119,16 @@ unsafe fn text_result() {
 }
 
 #[unchained_macros_core::bind_func_entry_listener(Library::ColorResult)]
-
 unsafe fn color_result() {
     OBSERVED.fetch_add(1, Ordering::SeqCst);
 }
 
 #[unchained_macros_core::bind_func_entry_listener(Library::NullStringResult)]
-
 unsafe fn null_result() {
     NULL_OBSERVED.fetch_add(1, Ordering::SeqCst);
 }
 
 #[unchained_macros_core::bind_func_entry_listener(Library::MisalignedColorResult)]
-
 unsafe fn misaligned_result() {
     MISALIGNED_OBSERVED.fetch_add(1, Ordering::SeqCst);
 }
@@ -265,7 +255,6 @@ fn context() -> KismetContext {
 }
 
 #[test]
-
 fn caller_keeps_string_text_and_color_results_unchanged_and_owns_cleanup() {
     let context = context();
 
@@ -361,7 +350,6 @@ fn caller_keeps_string_text_and_color_results_unchanged_and_owns_cleanup() {
 }
 
 #[test]
-
 fn null_result_is_forwarded_without_forming_native_owner_reference() {
     let context = context();
 
@@ -395,7 +383,6 @@ fn null_result_is_forwarded_without_forming_native_owner_reference() {
 }
 
 #[test]
-
 fn misaligned_result_is_forwarded_without_typed_borrow() {
     #[repr(align(16))]
     struct Buffer([u8; 32]);

@@ -140,7 +140,6 @@ mod tests {
 
     #[test_case::test_case(quote!(Target), quote!(static PATCH: Patch = Patch::nop(0, 1);); "static")]
     #[test_case::test_case(quote!(Target, Key::First), quote!(static PATCH: Patch = Patch::nop(0, 1);); "selected static")]
-
     fn accepts_patch_items(args: TokenStream, item: TokenStream) {
         syn::parse2::<syn::File>(expand(args, item).unwrap()).unwrap();
     }
@@ -150,7 +149,6 @@ mod tests {
     #[test_case::test_case(quote!(Target), quote!(static mut PATCH: Patch = value();); "mutable static")]
     #[test_case::test_case(quote!(Target), quote!(fn patch(address: u64) -> Patch { make(address) }); "function")]
     #[test_case::test_case(quote!(Target), quote!(#[register_patch(Other)] static PATCH: Patch = value();); "duplicate attribute")]
-
     fn rejects_invalid_patches(args: TokenStream, item: TokenStream) {
         assert!(expand(args, item).is_err());
     }

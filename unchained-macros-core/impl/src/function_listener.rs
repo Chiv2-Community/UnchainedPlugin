@@ -93,7 +93,6 @@ mod tests {
     #[test_case::test_case(quote!(unsafe fn observe() {}), true, "only the borrowed result"; "missing result")]
     #[test_case::test_case(quote!(unsafe fn observe(value: &&u32, result: &u32) {}), true, "only the borrowed result"; "exit with inputs")]
     #[test_case::test_case(quote!(fn observe(value: &u32) {}), false, "unsafe fn"; "safe observer")]
-
     fn rejects_invalid_observers(item: Tokens, exit: bool, message: &str) {
         let error = expand(quote!(Native::Call), item, exit).unwrap_err();
 
@@ -101,7 +100,6 @@ mod tests {
     }
 
     #[test]
-
     fn exit_registers_void_result_callback_directly() {
         let expanded = expand(
             quote!(Native::Call, || enabled()),
@@ -124,7 +122,6 @@ mod tests {
     }
 
     #[test]
-
     fn entry_does_not_require_a_callable_native_binding_or_owned_copy() {
         let expanded = expand(
             quote!(VmOnly::Call),

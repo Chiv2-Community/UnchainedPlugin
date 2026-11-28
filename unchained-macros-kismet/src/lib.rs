@@ -205,13 +205,11 @@ mod tests {
     #[test_case::test_case(1, 0, 0; "return only")]
     #[test_case::test_case(3, 16, 2; "two arguments and return")]
     #[test_case::test_case(2, u16::MAX, 2; "two arguments without return")]
-
     fn return_storage_is_not_an_argument(num_parms: u8, return_offset: u16, arguments: u8) {
         assert_eq!(function(num_parms, return_offset).arguments().unwrap(), arguments);
     }
 
     #[test]
-
     fn invalid_function_metadata_is_rejected() {
         let mut info = function(1, 0);
 
@@ -256,7 +254,6 @@ mod tests {
     }
 
     #[test]
-
     fn failed_lookup_and_metadata_validation_remain_retryable() {
         let reads = Rc::new(Cell::new(0));
 
@@ -296,7 +293,6 @@ mod tests {
     }
 
     #[test]
-
     fn null_environment_addresses_fail_before_native_access() {
         let environment = ExecEnvironment {
             module_base: 1,

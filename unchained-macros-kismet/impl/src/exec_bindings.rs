@@ -232,7 +232,6 @@ mod tests {
     use crate::expand;
 
     #[test]
-
     fn dummy_marker_keeps_exec_dispatch() {
         let output = expand(
             quote!("/Script/Fixture.Library"),
@@ -258,7 +257,6 @@ mod tests {
     }
 
     #[test]
-
     fn dummy_rejects_parameters_and_duplicates() {
         for attributes in [
             quote!(#[dummy()]),
@@ -278,7 +276,6 @@ mod tests {
     }
 
     #[test]
-
     fn unsupported_results_and_mutable_borrows_are_rejected() {
         for declaration in [
             quote!(impl Library { #[dummy] unsafe fn Call(value: &mut FString) {} }),
@@ -292,7 +289,6 @@ mod tests {
     }
 
     #[test]
-
     fn cfgs_cover_resolver_descriptor_dispatch_and_inventory() {
         let output = expand(
             quote!("/Script/Fixture.Library"),
@@ -369,7 +365,6 @@ mod tests {
     }
 
     #[test]
-
     fn qualified_bool_inputs_always_decode_vm_bool32() {
         let output = expand(
             quote!("/Script/Fixture.Library"),

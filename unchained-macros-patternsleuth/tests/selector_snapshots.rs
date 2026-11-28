@@ -95,16 +95,13 @@ struct Native;
 
 impl Native {
     #[bind_resolved_func(AlphaResolver)]
-
     unsafe fn alpha() {}
 
     #[bind_resolved_func(BetaResolver)]
-
     unsafe fn beta() {}
 }
 
 #[unchained_macros_core::bind_func_detour(Native::alpha)]
-
 unsafe fn alpha_detour() {
     unsafe {
         Native::alpha();
@@ -112,7 +109,6 @@ unsafe fn alpha_detour() {
 }
 
 #[unchained_macros_core::bind_func_detour(Native::beta)]
-
 unsafe fn beta_detour() {
     unsafe {
         Native::beta();
@@ -144,7 +140,6 @@ fn reset() {
 }
 
 #[test]
-
 fn independent_selectors_freeze_values_and_fallbacks_once_per_session() {
     let _guard = LOCK.lock().unwrap();
 
@@ -284,7 +279,6 @@ fn independent_selectors_freeze_values_and_fallbacks_once_per_session() {
 }
 
 #[test]
-
 fn fallback_policy_changes_partition_caches_without_changing_current_values() {
     let _guard = LOCK.lock().unwrap();
 
@@ -352,7 +346,6 @@ impl PatchWriter for Writer {
 }
 
 #[test]
-
 fn missing_provider_is_an_error_not_a_silently_filtered_consumer() {
     let snapshot = SelectorSnapshot::from_selection(Alpha::First).unwrap();
 
@@ -396,7 +389,6 @@ impl ResolverSelector for Cycle {
 }
 
 #[test]
-
 fn fallback_cycles_are_rejected_before_resolution() {
     assert!(SelectorSnapshot::from_selection(Cycle::First)
         .unwrap_err()

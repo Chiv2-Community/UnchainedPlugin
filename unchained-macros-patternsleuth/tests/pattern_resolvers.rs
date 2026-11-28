@@ -103,7 +103,6 @@ mod nested {
 }
 
 #[test]
-
 fn all_none_dictionaries_compile_and_cannot_resolve() {
     if !initialize_selection(Flavor::First) {
         return;
@@ -132,7 +131,6 @@ fn all_none_dictionaries_compile_and_cannot_resolve() {
 
 #[test_case::test_case(Flavor::First, false; "none overrides fallback patterns")]
 #[test_case::test_case(Flavor::Second, true; "explicit list stays enabled")]
-
 fn disabled_keys_skip_pattern_construction_and_inline_bodies(flavor: Flavor, enabled: bool) {
     if !initialize_selection(flavor) {
         return;
@@ -172,7 +170,6 @@ fn disabled_keys_skip_pattern_construction_and_inline_bodies(flavor: Flavor, ena
 }
 
 #[test]
-
 fn simple_requires_uniqueness_while_first_preserves_pattern_order() {
     let image = image(&[0x10]);
 
@@ -182,7 +179,6 @@ fn simple_requires_uniqueness_while_first_preserves_pattern_order() {
 }
 
 #[test]
-
 fn call_follows_the_marked_displacement() {
     let mut text = vec![0x90; 0x80];
 
@@ -226,7 +222,6 @@ fn references_image(references: bool) -> Image<'static> {
 }
 
 #[test]
-
 fn xref_modes_select_root_functions_from_only_the_first_pattern() {
     let image = references_image(true);
 
@@ -244,7 +239,6 @@ fn xref_modes_select_root_functions_from_only_the_first_pattern() {
 #[test_case::test_case(Flavor::First, Some(TEXT + 0x10); "first only")]
 #[test_case::test_case(Flavor::Second, None; "failed scan does not fall back")]
 #[test_case::test_case(Flavor::Shared, Some(TEXT); "explicit fallback key")]
-
 fn selection_dictionary_uses_first_declared_key(flavor: Flavor, expected: Option<u64>) {
     if !initialize_selection(flavor) {
         return;

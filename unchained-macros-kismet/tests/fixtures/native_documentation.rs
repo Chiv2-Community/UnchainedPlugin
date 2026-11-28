@@ -17,7 +17,6 @@ impl crate::qualified::Explicit {
     /// # Safety
     /// Explicit descriptor safety note.
     #[bind_resolved_func(KismetReflectionResolver, &FREE_DESCRIPTOR)]
-
     pub unsafe fn Direct(value: i32) -> i32 {}
 }
 
@@ -35,7 +34,6 @@ impl crate::qualified::Reflected {
 
     /// Dummy entry safety note.
     #[dummy]
-
     pub unsafe fn Observed() {}
 }
 
@@ -77,11 +75,9 @@ pub struct Named;
 
 impl Named {
     #[bind_resolved_func(ScanKey)]
-
     pub unsafe fn Scan() {}
 
     #[bind_resolved_func(ProviderKey)]
-
     pub unsafe fn Provided() {}
 }
 
@@ -93,5 +89,4 @@ static FREE_DESCRIPTOR: Resolver<KismetReflectionResolver> = Resolver {
 
 /// Free-function safety note.
 #[bind_resolved_func(KismetReflectionResolver, &FREE_DESCRIPTOR)]
-
 pub unsafe fn free_descriptor() {}

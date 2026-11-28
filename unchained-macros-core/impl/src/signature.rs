@@ -286,7 +286,6 @@ mod tests {
     use quote::ToTokens;
 
     #[test]
-
     fn indirect_by_value_metadata_is_checked_and_consumed() {
         let mut signature: syn::Signature = syn::parse_quote! {
             unsafe fn Call(#[native_by_value] callback: *mut Callback)
@@ -307,13 +306,11 @@ mod tests {
     #[test_case::test_case(syn::parse_quote!(unsafe fn Call(#[native_by_value] value: &mut Callback)); "reference")]
     #[test_case::test_case(syn::parse_quote!(unsafe fn Call(#[native_by_value()] value: *mut Callback)); "arguments")]
     #[test_case::test_case(syn::parse_quote!(unsafe fn Call(#[native_by_value] #[native_by_value] value: *mut Callback)); "duplicate")]
-
     fn indirect_by_value_metadata_rejects_invalid_annotations(mut signature: syn::Signature) {
         assert!(super::consume_native_parameter_metadata(&mut signature).is_err());
     }
 
     #[test]
-
     fn normalization_preserves_nested_mutability_lifetimes_and_returns() {
         let signature = syn::parse_quote! {
             unsafe fn replacement<'a>(
@@ -340,7 +337,6 @@ mod tests {
     }
 
     #[test]
-
     fn preserves_receiver_lifetimes_and_nested_callable_elision() {
         let signature = concrete_signature(
             &syn::parse_quote! {

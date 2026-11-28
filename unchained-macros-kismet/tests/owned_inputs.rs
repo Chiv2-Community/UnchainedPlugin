@@ -51,12 +51,10 @@ impl Library {
     );
 
     #[dummy]
-
     unsafe fn Owners(string: &FString, text: &FText) {}
 }
 
 #[unchained_macros_core::bind_func_entry_listener(Library::Owners)]
-
 unsafe fn owners_entry(string: &FString, text: &FText) {
     assert_eq!(string.0, "entry-string");
 
@@ -132,7 +130,6 @@ unsafe impl Reflection for Fixture {
 }
 
 #[test]
-
 fn entry_borrows_do_not_steal_retain_or_double_drop_vm_owners() {
     let context = unsafe {
         KismetContext::new(

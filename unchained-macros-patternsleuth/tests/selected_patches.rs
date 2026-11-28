@@ -106,7 +106,6 @@ fn registration(name: &str) -> &'static PatchRegistration<PatternsleuthResolver>
 }
 
 #[test]
-
 fn patch_names_are_independent_of_resolver_names() {
     assert_eq!(registration("ALIAS").resolver.name, "Universal");
 
@@ -138,7 +137,6 @@ fn patch_names_are_independent_of_resolver_names() {
 #[test_case::test_case(Key::First, true; "first")]
 #[test_case::test_case(Key::Second, true; "second")]
 #[test_case::test_case(Key::Optional, false; "optional has no patch consumer")]
-
 fn scan_roots_follow_selectors_even_for_disabled_patches(key: Key, root_required: bool) {
     validate_patch_registrations().unwrap();
 
@@ -161,7 +159,6 @@ fn scan_roots_follow_selectors_even_for_disabled_patches(key: Key, root_required
 #[test_case::test_case(Key::First; "first")]
 #[test_case::test_case(Key::Second; "second")]
 #[test_case::test_case(Key::Optional; "optional")]
-
 fn registered_application_selects_named_patches_and_preserves_conditions(key: Key) {
     let offsets = HashMap::from([
         ("Universal".into(), 10),
@@ -206,7 +203,6 @@ fn registered_application_selects_named_patches_and_preserves_conditions(key: Ke
 }
 
 #[test]
-
 fn missing_addresses_fail_before_writes() {
     let mut writer = Writer::default();
 

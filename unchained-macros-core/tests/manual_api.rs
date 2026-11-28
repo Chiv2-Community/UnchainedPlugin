@@ -100,7 +100,6 @@ inventory::submit! { &DUPLICATE }
 // Direct attachment does not require submitting the detour registration.
 
 #[test]
-
 fn handwritten_registration_owns_controls_and_preserves_original_bypass() {
     assert!(binding_inventory_for::<Backend>().any(|binding| std::ptr::eq(binding, &BINDING)));
 
@@ -168,7 +167,6 @@ inventory::submit! { &VALUE }
 inventory::submit! { &SKIPPED }
 
 #[test]
-
 fn required_inventory_references_accessor_storage_and_reads_current_slot() {
     assert!(inventory::iter::<&ValueBinding>
         .into_iter()

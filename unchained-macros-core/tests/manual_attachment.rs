@@ -35,7 +35,6 @@ unsafe extern "C" fn replacement(n: usize) -> usize {
 }
 
 #[test]
-
 fn unlisted_owner_and_late_alias_receive_original_trampoline() {
     let entry = black_box(original as Call);
 

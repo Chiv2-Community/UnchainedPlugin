@@ -56,33 +56,26 @@ struct MethodFixture;
 
 impl MethodFixture {
     #[bind_resolved_func(MethodResolver)]
-
     pub unsafe fn call() {}
 
     #[bind_resolved_func(GetPost_MethodFixture)]
-
     pub unsafe fn request() {}
 
     #[cfg(any())]
     #[bind_resolved_func(MissingDisabledMethod)]
-
     pub unsafe fn disabled() {}
 }
 
 #[bind_resolved_func(BoundFixture)]
-
 unsafe fn bound() {}
 
 #[bind_resolved_func(BoundFixture)]
-
 unsafe fn alias() {}
 
 #[bind_resolved_value(ValueFixture, Address)]
-
 unsafe fn value() -> *mut u64 {}
 
 #[bind_resolved_func(GetPost_Fixture)]
-
 unsafe fn request() {}
 
 #[unchained_macros_core::register_patch(PatchFixture)]
@@ -110,16 +103,13 @@ mod upstream {
 define_custom_resolver!(ExternalFixture, delegate upstream::ExternalFixture);
 
 #[bind_resolved_func(ExternalFixture)]
-
 unsafe fn external() {}
 
 #[cfg(any())]
 #[bind_resolved_func(MissingDisabledFixture)]
-
 unsafe fn disabled() {}
 
 #[test]
-
 fn only_consumers_and_explicit_roots_run_with_shared_transitive_dependencies() {
     let roots =
         unchained_macros_patternsleuth::startup_resolvers(&unchained_macros_core::SelectorSnapshot::default()).unwrap();

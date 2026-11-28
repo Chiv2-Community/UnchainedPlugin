@@ -158,7 +158,6 @@ mod tests {
     use super::*;
 
     #[test]
-
     fn runtime_bindings_emit_typed_descriptors_not_resolver_declarations() {
         let expanded = expand(
             quote!("/Script/Engine.KismetSystemLibrary"),
@@ -211,7 +210,6 @@ mod tests {
     }
 
     #[test]
-
     fn runtime_bindings_reject_a_second_address_source() {
         assert!(expand(
             quote!("/Script/Fixture.Native"),
@@ -238,7 +236,6 @@ mod tests {
     }
 
     #[test]
-
     fn dummy_metadata_cannot_collide_with_authored_items() {
         assert!(expand(
             quote!("/Script/Fixture.Native"),
@@ -256,7 +253,6 @@ mod tests {
     }
 
     #[test]
-
     fn mixed_impl_preserves_constants_visibility_and_native_lifetimes() {
         let output = expand(
             quote!("/Script/Fixture.Native"),

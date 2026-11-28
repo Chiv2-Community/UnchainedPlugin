@@ -28,35 +28,27 @@ struct Native {
 
 impl Native {
     #[bind_resolved_func(resolvers::Read)]
-
     unsafe fn read(&self, extra: i32) -> i32 {}
 
     #[bind_resolved_func(resolvers::Write)]
-
     unsafe fn write(&mut self, value: i32) {}
 
     #[bind_resolved_func(resolvers::RawRead)]
-
     unsafe fn raw_read(self: *const Self, extra: i32) -> i32 {}
 
     #[bind_resolved_func(resolvers::RawWrite)]
-
     unsafe fn raw_write(self: *mut Self, value: i32) {}
 
     #[bind_resolved_func(resolvers::Add)]
-
     unsafe fn add(left: i32, right: i32) -> i32 {}
 
     #[bind_resolved_func(resolvers::Missing)]
-
     unsafe fn missing(&self) {}
 
     #[bind_resolved_func(resolvers::Borrow)]
-
     unsafe fn borrow<'a>(&'a self) -> &'a i32 {}
 
     #[bind_resolved_func(resolvers::ReturnStorage)]
-
     unsafe fn return_storage<'a>(self: *const Self, output: &'a mut i32) -> &'a mut i32 {}
 }
 
@@ -107,7 +99,6 @@ fn initialize() {
 }
 
 #[test]
-
 fn generated_bindings_forward_receivers_arguments_and_returns() {
     let value = -100;
     initialize();
@@ -140,7 +131,6 @@ fn uninitialized_binding_fails_before_native_call() {
 }
 
 #[test]
-
 fn binding_initialization_is_idempotent_but_not_rebindable() {
     let binding = unchained_macros_core::FunctionBinding::new(
         "example",
@@ -170,7 +160,6 @@ fn binding_initialization_is_idempotent_but_not_rebindable() {
 }
 
 #[test]
-
 fn generated_bindings_preserve_receiver_and_return_storage_lifetimes() {
     initialize();
 
@@ -193,7 +182,6 @@ fn generated_bindings_preserve_receiver_and_return_storage_lifetimes() {
 
 #[test_case::test_case(0, 1; "missing module")]
 #[test_case::test_case(usize::MAX, 1; "address overflow")]
-
 fn invalid_initialization_leaves_binding_uninitialized(base: usize, offset: u64) {
     let binding = unchained_macros_core::FunctionBinding::new(
         "invalid",
@@ -213,7 +201,6 @@ fn invalid_initialization_leaves_binding_uninitialized(base: usize, offset: u64)
 }
 
 #[test]
-
 fn one_time_address_publication_supports_cross_thread_readers() {
     static VALUE: usize = 42;
 

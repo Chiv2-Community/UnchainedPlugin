@@ -4,7 +4,6 @@
 use std::{fs, path::Path, process::Command};
 
 #[test]
-
 fn generated_native_documents_reach_method_hovers() {
     let root = std::env::temp_dir().join(format!("kismet-native-docs-{}", std::process::id()));
 

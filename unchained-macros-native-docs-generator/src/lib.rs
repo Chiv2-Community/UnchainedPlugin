@@ -761,7 +761,6 @@ mod tests {
     use super::*;
 
     #[test]
-
     fn binding_resolver_accepts_named_keys_and_backend_expressions() {
         for attribute in [
             syn::parse_quote!(#[bind_resolved_func(crate::NamedKey)]),
@@ -782,7 +781,6 @@ mod tests {
     }
 
     #[test]
-
     fn resolver_previews_are_at_most_eighty_characters() {
         let text = preview(&"λ".repeat(120));
 
@@ -796,7 +794,6 @@ mod tests {
     }
 
     #[test]
-
     fn detour_targets_keep_only_the_native_owner_and_method() {
         for path in [
             syn::parse_quote!(Native::Call),
@@ -808,13 +805,11 @@ mod tests {
     }
 
     #[test]
-
     fn code_fences_preserve_embedded_backticks() {
         assert!(block("cpp", "const char* value = \"```\";").starts_with("````cpp"));
     }
 
     #[test]
-
     fn generated_detours_preserve_unicode_source_spans() {
         let root = std::env::temp_dir().join(format!("native-doc-unicode-{}", std::process::id()));
 
@@ -854,7 +849,6 @@ mod tests {
     }
 
     #[test]
-
     fn missing_source_links_do_not_request_local_configuration() {
         let mut docs = String::new();
 
@@ -866,7 +860,6 @@ mod tests {
     }
 
     #[test]
-
     fn generates_native_type_binding_and_detour_docs_without_an_editor() {
         let root = std::env::temp_dir().join(format!("native-doc-generation-{}", std::process::id()));
 

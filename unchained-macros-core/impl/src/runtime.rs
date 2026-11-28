@@ -150,7 +150,6 @@ mod tests {
     use quote::ToTokens;
 
     #[test]
-
     fn unbound_methods_keep_only_authored_docs_and_unchanged_code() {
         let original: syn::ItemImpl = syn::parse_quote! {
             impl Native {
@@ -202,7 +201,6 @@ mod tests {
     #[test_case::test_case(quote!(), quote!(impl<T> Native<T> {}); "generic impl")]
     #[test_case::test_case(quote!(), quote!(impl Trait for Native {}); "trait impl")]
     #[test_case::test_case(quote!(unexpected), quote!(impl Native {}); "arguments")]
-
     fn rejects_invalid_binding_impls(args: Tokens, implementation: Tokens) {
         assert!(expand(args, implementation).is_err());
     }
@@ -211,7 +209,6 @@ mod tests {
     #[test_case::test_case(quote!(#[repr(u8)] pub enum Native { First, Second }); "enum")]
     #[test_case::test_case(quote!(#[repr(C)] pub union Native<T: Copy> { value: T, raw: usize }); "union")]
     #[test_case::test_case(quote!(pub type Native<T> = *mut T;); "alias")]
-
     fn runtime_type_markers_preserve_declarations_and_generate_no_registration(tokens: Tokens) {
         use quote::ToTokens;
 
@@ -247,14 +244,12 @@ mod tests {
     #[test_case::test_case(quote!(global), quote!(struct Native;); "removed global forwarding")]
     #[test_case::test_case(quote!(), quote!(fn helper() {}); "function")]
     #[test_case::test_case(quote!(), quote!(trait Native {}); "trait")]
-
     fn runtime_type_markers_reject_arguments_and_non_type_items(args: Tokens, item: Tokens) {
         assert!(expand(args, item).is_err());
     }
 
     #[test_case::test_case(quote!(Resolver); "named declaration")]
     #[test_case::test_case(quote!(Backend, &DESCRIPTOR); "typed descriptor")]
-
     fn runtime_binding_descriptors_carry_visibility_and_cfg_restrictions(args: Tokens) {
         let expanded = expand(
             quote!(),
@@ -280,7 +275,6 @@ mod tests {
     }
 
     #[test]
-
     fn all_signature_metadata_shares_the_original_impl() {
         let expanded = expand(
             quote!(),

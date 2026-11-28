@@ -387,7 +387,6 @@ mod tests {
     }
 
     #[test]
-
     fn rejects_generic_resolver_paths() {
         assert!(expand(
             quote!(Release<u8>),
@@ -407,7 +406,6 @@ mod tests {
     }
 
     #[test]
-
     fn binding_hover_identifies_native_method_and_resolver_without_assuming_a_detour() {
         let function = syn::parse_quote! {
             /// Existing native safety note.
@@ -442,7 +440,6 @@ mod tests {
     }
 
     #[test]
-
     fn binding_hover_links_an_arbitrary_resolver_declaration() {
         let function = syn::parse_quote! {
             pub unsafe fn Call(value: i32) -> i32 {}
@@ -456,7 +453,6 @@ mod tests {
     }
 
     #[test]
-
     fn descriptor_binding_shares_typed_generation_without_resolver_hover_links() {
         let function = syn::parse_quote! {
             /// Keep the native safety contract.

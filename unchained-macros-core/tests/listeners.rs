@@ -91,11 +91,9 @@ struct Native;
 
 impl Native {
     #[bind_resolved_func(Target)]
-
     unsafe fn call(value: i32, output: *mut i32) -> i32 {}
 
     #[bind_resolved_func(Backend, &RESOLVER)]
-
     unsafe fn descriptor_alias(value: i32, output: *mut i32) -> i32 {}
 }
 
@@ -178,7 +176,6 @@ fn entry_owner_rejects_other_kinds_and_preserves_bypass() {
 }
 
 #[test]
-
 fn callback_panics_are_isolated() {
     assert!(isolate_observer(|| panic!("observer failure")).is_none());
 
@@ -192,7 +189,6 @@ fn callback_panics_are_isolated() {
 }
 
 #[test]
-
 fn same_target_reentry_is_observed_and_panics_remain_isolated() {
     type Descriptor = ObservationTarget<unsafe fn(&u32), (), Backend>;
 
@@ -292,13 +288,11 @@ mod backend_specific {
     }
 
     #[bind_func_entry_listener(VmOnly::call)]
-
     unsafe fn entry(value: &u32) {
         CALLS.fetch_add(*value as usize, Ordering::SeqCst);
     }
 
     #[bind_func_exit_listener(VmOnly::other)]
-
     unsafe fn exit(result: &bool) {
         assert!(*result);
 
@@ -306,7 +300,6 @@ mod backend_specific {
     }
 
     #[test]
-
     fn observation_only_target_does_not_need_native_function_or_callable_method() {
         validate_callback_registrations_for::<Backend>(&SelectorSnapshot::default()).unwrap();
 
@@ -360,19 +353,15 @@ mod duplicate_discovery {
 
     // Identical bodies may be linker-folded; identity must come from slot storage.
     #[bind_func_entry_listener(VmOnly::call)]
-
     unsafe fn first_entry(_value: &u32) {}
 
     #[bind_func_entry_listener(VmOnly::call)]
-
     unsafe fn second_entry(_value: &u32) {}
 
     #[bind_func_exit_listener(VmOnly::call)]
-
     unsafe fn first_exit(_result: &u32) {}
 
     #[bind_func_exit_listener(VmOnly::call)]
-
     unsafe fn second_exit(_result: &u32) {}
 
     unsafe fn host_loop(snapshot: &SelectorSnapshot, preflight: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -394,7 +383,6 @@ mod duplicate_discovery {
     }
 
     #[test]
-
     fn host_discovery_rejects_duplicates_before_attachment_and_never_steals_status() {
         let snapshot = SelectorSnapshot::default();
 
@@ -457,11 +445,9 @@ mod activation {
 
     impl Native {
         #[bind_resolved_func(Backend, &RESOLVER)]
-
         unsafe fn off() -> usize {}
 
         #[bind_resolved_func(Target)]
-
         unsafe fn gated() -> usize {}
     }
 
@@ -476,25 +462,21 @@ mod activation {
     }
 
     #[bind_func_detour(Native::off, disabled)]
-
     unsafe fn off() -> usize {
         99
     }
 
     #[bind_func_detour(Native::gated, disabled)]
-
     unsafe fn gated() -> usize {
         98
     }
 
     #[bind_func_entry_listener(Native::off)]
-
     unsafe fn entry() {
         ENTRIES.fetch_add(1, Ordering::SeqCst);
     }
 
     #[test]
-
     fn false_conditions_leave_original_entries_unpatched() {
         unsafe {
             Native::__UNCHAINED_TARGET_off
@@ -547,7 +529,6 @@ mod condition_reentry {
 
     impl Native {
         #[bind_resolved_func(Target)]
-
         unsafe fn call(value: usize) -> usize {}
     }
 
@@ -567,25 +548,21 @@ mod condition_reentry {
     }
 
     #[bind_func_entry_listener(Native::call)]
-
     unsafe fn entry(_value: &usize) {
         ENTRIES.fetch_add(1, Ordering::SeqCst);
     }
 
     #[bind_func_exit_listener(Native::call, condition)]
-
     unsafe fn exit(_result: &usize) {
         EXITS.fetch_add(1, Ordering::SeqCst);
     }
 
     #[bind_func_detour(Native::call, condition)]
-
     unsafe fn detour(value: usize) -> usize {
         unsafe { Native::call(value) + 10 }
     }
 
     #[test]
-
     fn enabled_conflicting_callbacks_do_not_replace_the_owner() {
         unsafe {
             Native::__UNCHAINED_TARGET_call
@@ -630,7 +607,6 @@ mod local_hygiene {
 
     impl Native {
         #[bind_resolved_func(Target)]
-
         unsafe fn call(
             __unchained_callback: usize,
             __unchained_result: usize,
@@ -646,14 +622,12 @@ mod local_hygiene {
     }
 
     #[bind_func_exit_listener(Native::call)]
-
     unsafe fn observe_result(return_value: &usize) {
         EXIT.store(*return_value, Ordering::SeqCst);
         OBSERVATIONS.fetch_add(1, Ordering::SeqCst);
     }
 
     #[test]
-
     fn user_parameter_names_do_not_alias_generated_locals() {
         unsafe {
             Native::__UNCHAINED_TARGET_call
@@ -708,11 +682,9 @@ mod ownership {
 
     impl Native {
         #[bind_resolved_func(Target)]
-
         unsafe fn echo(value: Owned) -> Owned {}
 
         #[bind_resolved_func(Target)]
-
         unsafe fn make(value: usize) -> Owned {}
     }
 
@@ -730,13 +702,11 @@ mod ownership {
     }
 
     #[bind_func_entry_listener(Native::echo)]
-
     unsafe fn entry(value: &Owned) {
         SEEN.store(value.value, Ordering::SeqCst);
     }
 
     #[bind_func_exit_listener(Native::make)]
-
     unsafe fn exit(result: &Owned) {
         assert_eq!(DROPS.load(Ordering::SeqCst), 1);
 
@@ -744,7 +714,6 @@ mod ownership {
     }
 
     #[test]
-
     fn owned_input_and_aggregate_return_are_borrowed_without_extra_drops() {
         unsafe {
             Native::__UNCHAINED_TARGET_echo
@@ -808,19 +777,15 @@ mod references {
 
     impl Native {
         #[bind_resolved_func(Target)]
-
         unsafe fn read<'a>(value: &'a mut i32) -> &'a mut i32 {}
 
         #[bind_resolved_func(Target)]
-
         unsafe fn reference() -> &'static i32 {}
 
         #[bind_resolved_func(Target)]
-
         unsafe fn pointer(value: *mut i32) -> *mut i32 {}
 
         #[bind_resolved_func(Target)]
-
         unsafe fn nothing(value: usize) {}
     }
 
@@ -847,31 +812,26 @@ mod references {
     }
 
     #[bind_func_entry_listener(Native::read)]
-
     unsafe fn read_entry(value: &&mut i32) {
         SEEN.store(**value as usize, Ordering::SeqCst);
     }
 
     #[bind_func_exit_listener(Native::reference)]
-
     unsafe fn reference_exit(result: &&i32) {
         assert_eq!(**result, 42);
     }
 
     #[bind_func_exit_listener(Native::pointer)]
-
     unsafe fn pointer_exit(result: &*mut i32) {
         assert!(!result.is_null());
     }
 
     #[bind_func_exit_listener(Native::nothing)]
-
     unsafe fn void_exit(result: &()) {
         assert_eq!(*result, ());
     }
 
     #[test]
-
     fn reference_inputs_and_void_pointer_reference_results_preserve_storage() {
         unsafe {
             for (binding, address) in [

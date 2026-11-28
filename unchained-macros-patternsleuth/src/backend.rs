@@ -212,7 +212,6 @@ mod tests {
     };
 
     #[test]
-
     fn selects_only_consumed_roots_once_in_stable_order() {
         let roots = select(["Second", "First", "First"], &[], &[&FIRST, &SECOND]).unwrap();
 
@@ -225,7 +224,6 @@ mod tests {
     }
 
     #[test]
-
     fn local_declarations_win_over_upstream_namesakes() {
         let roots = select(["First"], &[&FIRST], &[&SHADOW, &FIRST]).unwrap();
 
@@ -233,7 +231,6 @@ mod tests {
     }
 
     #[test]
-
     fn missing_and_ambiguous_roots_are_errors() {
         assert!(select(["Missing"], &[], &[&FIRST]).err().unwrap().contains("Missing"));
 

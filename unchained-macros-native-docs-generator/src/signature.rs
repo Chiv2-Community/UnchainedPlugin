@@ -260,7 +260,6 @@ mod tests {
     }
 
     #[test]
-
     fn callback_and_constness_select_the_native_overload() {
         let signature = BindingSignature::from_rust(&syn::parse_quote! {
             unsafe fn UDPEcho(endpoint: *const FString, timeout: f32, #[native_by_value] callback: *mut FIcmpEchoResultCallback)
@@ -276,7 +275,6 @@ mod tests {
     }
 
     #[test]
-
     fn hidden_storage_is_not_silently_removed() {
         let signature = BindingSignature::from_rust(
             &syn::parse_quote! {
@@ -290,7 +288,6 @@ mod tests {
     }
 
     #[test]
-
     fn ordinary_pointers_are_not_guessed_to_be_indirect_values() {
         let signature = BindingSignature::from_rust(
             &syn::parse_quote! {
@@ -306,7 +303,6 @@ mod tests {
     }
 
     #[test]
-
     fn nested_pointers_keep_constness_at_the_correct_level() {
         let signature = BindingSignature::from_rust(
             &syn::parse_quote! {
@@ -334,7 +330,6 @@ mod tests {
     }
 
     #[test]
-
     fn receiver_constness_and_generic_parameter_types_are_preserved() {
         let signature = BindingSignature::from_rust(
             &syn::parse_quote! {

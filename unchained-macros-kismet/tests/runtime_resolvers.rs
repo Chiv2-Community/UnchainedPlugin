@@ -122,7 +122,6 @@ impl Native {
     unsafe fn alias(value: i32) -> i32 {}
 
     #[cfg(any())]
-
     unsafe fn excluded() {}
 }
 
@@ -130,12 +129,10 @@ impl Native {
 
 impl Native {
     #[bind_resolved_func(PlainPatch)]
-
     unsafe fn plain(value: i32) -> i32 {}
 }
 
 #[bindings::bind_func_detour(Native::add)]
-
 unsafe fn replacement(value: i32) -> i32 {
     unsafe { Native::add(value) + 10 }
 }
@@ -288,7 +285,6 @@ impl PatchWriter for Writer {
 }
 
 #[test]
-
 fn typed_discovery_keeps_backend_lifecycles_separate_but_shares_native_address_ownership() {
     let snapshot = SelectorSnapshot::from_selection(Mode::Disabled).unwrap();
 
