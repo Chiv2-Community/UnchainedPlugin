@@ -64,7 +64,7 @@ Use an empty unsafe method under `runtime_bindings`.
 - Use the declared resolver type path, not a renamed import.
 - `self::ResolverName` selects the current module's resolver; it is optional when
   unambiguous and is distinct from the type-relative `Self::`.
-- Choose accessible visibility, usually `pub(crate)`.
+- Use `pub` for SDK methods the plugin calls or hooks; `pub(crate)` is SDK-only.
 - Preserve exact native argument order, widths, returns, and lifetimes.
 - Keep static calls receiver-free. For instance calls, use a verified receiver
   such as `self: *mut Self`.
@@ -88,7 +88,7 @@ registering a second copy:
 #[unchained_macros_core::runtime_bindings]
 impl FUDPPing {
     #[unchained_macros_core::bind_resolved_func(FUDPPing__UDPEcho)]
-    pub(crate) unsafe fn UDPEcho(
+    pub unsafe fn UDPEcho(
         endpoint: *const FString,
         timeout: f32,
         #[native_by_value] callback: *mut FIcmpEchoResultCallback,

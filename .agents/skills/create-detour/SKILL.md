@@ -35,7 +35,7 @@ Place replacements under `unchained-plugin/src/unchained/runtime_modifications/*
 
 - Reuse the relevant hosting, backend, networking, message, or other feature module.
 - Put hooks that only log in `diagnostics.rs`.
-- Do not mirror native classes or header directories in the patches tree.
+- Do not mirror native classes or header directories under `runtime_modifications/`.
 - Register new modules in their parent `mod.rs`.
 - Put imports first, then all detour entry points, then instruction patches,
   helpers, state, types, and tests.
@@ -66,15 +66,14 @@ Use `bind_func_detour` on an unsafe free function.
 - Hooks default to enabled. Add a noncapturing condition only when needed.
 - Conditions run before attachment. False skips hook creation.
   Put per-call decisions in the body.
-- Only one detour may own a native address; extend an existing replacement
-  rather than installing a duplicate.
+- Only one callback (replacement, entry listener, or exit listener) may own a native address.
 - Call the native binding for original-call bypass; do not generate a second binding.
 
-Alternative to the existing UDP replacement; do not install both:
+Example UDP replacement:
 
 ```rust
-use crate::Chivalry2::Engine::{FString, FUDPPing, FIcmpEchoResultCallback};
-use crate::tools::hook_globals::cli_args;
+use unchained_sdk::Chivalry2::Engine::{FString, FUDPPing, FIcmpEchoResultCallback};
+use crate::unchained::tools::hook_globals::cli_args;
 
 #[unchained_macros_core::bind_func_detour(FUDPPing::UDPEcho, || !cli_args().is_server())]
 unsafe fn log_udp_echo(
@@ -91,8 +90,8 @@ unsafe fn log_udp_echo(
 
 Make original-call and lifetime decisions explicit.
 
-- Call the native binding for the original implementation; attached bindings
-  use the trampoline even when the detour is disabled.
+- Call the native binding for the original implementation. An attached detour
+  uses the trampoline; a false startup condition leaves the original entry untouched.
 - Do not call the detour recursively or dispatch through a vtable to reach
   the original; virtual dispatch may re-enter the replacement.
 - Preserve return values unless changing them is the requested policy.
