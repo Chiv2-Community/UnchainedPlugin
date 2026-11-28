@@ -1,7 +1,7 @@
 //! Track match state for plugin lifecycle behavior.
 
-use crate::Chivalry2::Engine::Runtime::Engine::GameFramework::GameMode::*;
-use crate::Chivalry2::Engine::FName;
+use unchained_sdk::Chivalry2::Engine::Runtime::Engine::GameFramework::GameMode::*;
+use unchained_sdk::Chivalry2::Engine::FName;
 
 #[unchained_macros_core::bind_func_detour(AGameMode::SetMatchState)]
 pub(crate) unsafe fn set_match_state_detour(this: *mut AGameMode, state: FName) {

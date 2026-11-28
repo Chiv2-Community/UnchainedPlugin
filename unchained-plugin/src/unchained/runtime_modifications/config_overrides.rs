@@ -1,6 +1,6 @@
 //! Profile-specific configuration loading.
 
-use crate::Chivalry2::Engine::{EClassFlags, FString, UClass, UObject, TCHAR};
+use unchained_sdk::Chivalry2::Engine::{EClassFlags, FString, UClass, UObject, TCHAR};
 use crate::unchained::features::config_overrides::{
     resolve_profile_override_paths_for_config, LOAD_CONFIG_REENTRY,
 };

@@ -1,10 +1,10 @@
 //! Permit customization and loadouts on custom servers.
 
-use crate::Chivalry2::Engine::{
+use unchained_sdk::Chivalry2::Engine::{
     FPrimaryAssetId, TSubclassOfAInventoryItem, TSubclassOfATBLCharacter,
     TSubclassOfULoadoutSelection,
 };
-use crate::Chivalry2::TBL::{ATBLPlayerController, ATBLPlayerState, FOwnershipResponse};
+use unchained_sdk::Chivalry2::TBL::{ATBLPlayerController, ATBLPlayerState, FOwnershipResponse};
 use std::os::raw::c_void;
 
 #[unchained_macros_core::bind_func_detour(

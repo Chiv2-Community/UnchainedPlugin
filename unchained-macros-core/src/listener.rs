@@ -291,3 +291,33 @@ pub fn validate_callback_registrations_for<R: AddressResolver>(
     }
     Ok(())
 }
+
+/// Attach selected detours and listeners for this resolver backend.
+/// # Safety
+/// Install hooks only after resolving bindings while native callers are quiescent.
+pub unsafe fn attach_hooks_for<R: AddressResolver>(
+    snapshot: &crate::SelectorSnapshot,
+) -> Result<(), Box<dyn std::error::Error>> {
+    unchained_log4rs::sdebug!("Attaching hooks via auto-discovery:");
+    validate_callback_registrations_for::<R>(snapshot)?;
+
+    for hook in crate::detour_inventory_for::<R>() {
+        if !hook.resolver().supports(snapshot) || hook.is_attached() {
+            continue;
+        }
+        if unsafe { hook.attach()? } {
+            unchained_log4rs::sinfo!("☑ {} attached", hook.name());
+        }
+    }
+
+    for listener in listener_inventory_for::<R>() {
+        if !listener.resolver().supports(snapshot) || listener.is_attached() {
+            continue;
+        }
+        if unsafe { listener.attach()? } {
+            unchained_log4rs::sinfo!("☑ {} listener attached", listener.name);
+        }
+    }
+
+    Ok(())
+}

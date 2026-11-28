@@ -34,6 +34,7 @@ Extend the plugin through native hooks, commands, votes, and event subscribers.
   Cargo compiles the crate after these steps, even if the list is empty or omitted.
   Rustfmt settings live in the root `rustfmt.toml`.
 - Keep native declarations separate from plugin behavior.
+- In plugin code, import SDK types directly from `unchained_sdk`; reserve `crate::` for plugin modules.
 - Use the [build instructions](README.md#building-the-windows-dll-on-linux) for Linux cross-builds.
 
 ## Creating game hooks
@@ -342,7 +343,7 @@ immutable `Patch` static. An unqualified patch requires an unrestricted
 resolver; an explicit storefront cannot be disabled by the resolver:
 
 ```rust
-#[register_patch(AllowAlternateBackend, crate::PlatformType::STEAM)]
+#[register_patch(AllowAlternateBackend, unchained_sdk::PlatformType::STEAM)]
 static ALTERNATE_BACKEND_STEAM: Patch = Patch::bytes(0x4D, &[0x90, 0xE9]);
 ```
 
@@ -355,7 +356,7 @@ Use `#[register_patch(Resolver, || condition)]` for a runtime gate.
 Alternative replacement for the existing UDP hook:
 
 ```rust
-use crate::Chivalry2::Engine::{FString, FUDPPing, FIcmpEchoResultCallback};
+use unchained_sdk::Chivalry2::Engine::{FString, FUDPPing, FIcmpEchoResultCallback};
 use crate::unchained::tools::hook_globals::cli_args;
 
 #[unchained_macros_core::bind_func_detour(FUDPPing::UDPEcho, || !cli_args().is_server())]

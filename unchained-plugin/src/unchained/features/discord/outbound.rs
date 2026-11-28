@@ -400,7 +400,7 @@ where
 mod tests {
     use super::*;
     use crate::unchained::events::models::Join;
-    use crate::Chivalry2::TBL::EChatType::EChatType;
+    use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
 
     fn event(name: impl Into<String>) -> GameEvent {
         GameEvent::JoinEvent(Join { name: name.into() })
@@ -906,7 +906,7 @@ mod tests {
             relay
                 .on_event(&GameEvent::GameChatMessageEvent(GameChatMessage {
                     chat_source: ChatSource::Native(crate::unchained::events::models::NativeChat::Player {
-                        channel: crate::Chivalry2::TBL::EChatType::EChatType::AllSay, faction: None,
+                        channel: unchained_sdk::Chivalry2::TBL::EChatType::EChatType::AllSay, faction: None,
                     }),
                     sender: "Player".into(),
                     message: "chat".into(),

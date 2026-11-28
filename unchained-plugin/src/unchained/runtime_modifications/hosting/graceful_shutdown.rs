@@ -1,7 +1,7 @@
 //! Unregister the server before engine shutdown.
 
 #[cfg(feature = "server_registration")]
-use crate::Chivalry2::TBL::TBLEngine::UTBLEngine;
+use unchained_sdk::Chivalry2::TBL::TBLEngine::UTBLEngine;
 
 #[cfg(feature = "server_registration")]
 #[unchained_macros_core::bind_func_detour(UTBLEngine::PreExit)]

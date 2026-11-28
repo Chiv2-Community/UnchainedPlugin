@@ -1,7 +1,7 @@
 //! Administrative console-command permission patches.
 
-use crate::Chivalry2::TBL::TBLLocalPlayer::UTBLLocalPlayer__Exec;
-use crate::Chivalry2::Engine::Runtime::Engine::GameFramework::PlayerController::AuthenticateConsoleCommandCaller;
+use unchained_sdk::Chivalry2::TBL::TBLLocalPlayer::UTBLLocalPlayer__Exec;
+use unchained_sdk::Chivalry2::Engine::Runtime::Engine::GameFramework::PlayerController::AuthenticateConsoleCommandCaller;
 use unchained_macros_core::{register_patch, Patch};
 
 // Console-command permission bypass in UTBLLocalPlayer::Exec.

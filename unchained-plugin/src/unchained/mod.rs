@@ -7,6 +7,7 @@ pub mod commands;
 pub mod events;
 pub mod features;
 pub mod modules;
+pub mod resolver_cache;
 pub mod runtime_modifications;
 pub mod scan;
 #[cfg(windows)]

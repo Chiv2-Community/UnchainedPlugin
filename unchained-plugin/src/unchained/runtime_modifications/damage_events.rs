@@ -1,6 +1,6 @@
 //! Damage and kill events.
 
-use crate::Chivalry2::TBL::*;
+use unchained_sdk::Chivalry2::TBL::*;
 use crate::unchained::events::combat::{CombatActor, DamageSource};
 use crate::unchained::events::models::{Damage, GameEvent, Kill};
 use crate::unchained::features::events::EVENT_SYSTEM;

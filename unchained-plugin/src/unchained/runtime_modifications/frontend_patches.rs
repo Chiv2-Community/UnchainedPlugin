@@ -1,6 +1,6 @@
 //! Frontend startup options, mod asset initialization, and startup messages.
 
-use crate::Chivalry2::TBL::TBLGameInstance::*;
+use unchained_sdk::Chivalry2::TBL::TBLGameInstance::*;
 use crate::unchained::tools::hook_globals::cli_args;
 use std::sync::atomic::{AtomicBool, Ordering};
 use unchained_macros_core::{register_patch, Patch};
@@ -8,7 +8,7 @@ use unchained_macros_core::{register_patch, Patch};
 #[unchained_macros_core::bind_func_detour(UTBLGameInstance::LoadFrontEndMap)]
 pub(crate) unsafe fn load_front_end_map_detour(
     this: *mut UTBLGameInstance,
-    _url: *mut crate::Chivalry2::Engine::FString,
+    _url: *mut unchained_sdk::Chivalry2::Engine::FString,
 ) -> bool {
     static INITIALIZED: AtomicBool = AtomicBool::new(false);
     let args = cli_args();
@@ -39,7 +39,7 @@ pub(crate) unsafe fn load_front_end_map_detour(
     let map_url = format!("Frontend{password}{rcon}{startup}");
     #[cfg(feature = "verbose_hooks")]
     sinfo!("{}", map_url);
-    let mut map_url = crate::Chivalry2::Engine::FString::from(map_url.as_str());
+    let mut map_url = unchained_sdk::Chivalry2::Engine::FString::from(map_url.as_str());
     unsafe { this.LoadFrontEndMap(&mut map_url) }
 }
 

@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 #[cfg(feature="mod_management")]
 use std::sync::Arc;
-use crate::Chivalry2::Engine::UWorld;
+use unchained_sdk::Chivalry2::Engine::UWorld;
 
 #[cfg(feature="mod_management")]
 use crate::unchained::features::mod_management::ModManager;
@@ -79,7 +79,7 @@ impl Globals {
 pub fn init_globals() {
     sinfo!(
         "Platform: {} base_addr: '0x{:x?}'",
-        crate::current_platform(), *crate::unchained::startup::BASE_ADDR
+        unchained_sdk::current_platform(), *crate::unchained::startup::BASE_ADDR
     );
 
     let globals_instance = Globals {

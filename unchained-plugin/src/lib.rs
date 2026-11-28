@@ -1,28 +1,19 @@
 #![cfg_attr(feature = "server_registration", feature(ip))]
 #![feature(arbitrary_self_types_pointers)]
-use unchained_macros_core::{SelectorIdentity, SelectorSnapshot};
+use unchained_macros_core::SelectorSnapshot;
 
 #[macro_use]
 extern crate unchained_log4rs;
 pub mod unchained;
-use unchained_sdk::Chivalry2;
-pub use unchained_sdk::{PlatformType, PLATFORM, current_platform};
-use unchained::{features, scan, tools};
+use unchained_sdk::{PlatformType, PLATFORM};
+use unchained::{features, resolver_cache::{self, BuildInfo}, tools};
 #[cfg(windows)]
 use unchained::seh;
 
-use std::collections::HashMap;
 use std::time::Duration;
 use std::{env, thread};
-use std::fs::{create_dir_all, File};
-use std::io::{BufReader, BufWriter, Write};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use anyhow::{Context, Result};
-use patternsleuth::resolvers::NamedResolver;
-use serde::{Deserialize, Serialize};
-use serde_json::to_writer_pretty;
+use std::sync::{Arc, OnceLock};
 #[cfg(feature="cli_commands")]
 use crate::unchained::commands::spawn_cli_handler;
 #[cfg(feature="rcon_commands")]
@@ -34,227 +25,11 @@ use serenity::all::ChannelId;
 
 
 
-fn crc32_from_file(path: &str) -> std::io::Result<u32> {
-    let file = File::open(path)?;
-    let mmap = unsafe { memmap2::Mmap::map(&file)? };
-    Ok(crc32c::crc32c(&mmap))
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "PascalCase")]
-pub struct BuildInfo {
-    plugin_version: String,
-    build: u32,
-    file_hash: u32,
-    name: String,
-    platform: PlatformType,
-    #[serde(default)]
-    selectors: Vec<SelectorIdentity>,
-    path: String,
-    offsets: HashMap<String, u64>,
-}
-
-static CURRENT_BUILD_INFO: Mutex<Option<BuildInfo>> = Mutex::new(None);
 static CURRENT_SELECTORS: OnceLock<SelectorSnapshot> = OnceLock::new();
 
 fn selectors() -> &'static SelectorSnapshot {
     CURRENT_SELECTORS.get().expect("Selectors must be captured before startup")
 }
-
-/// Offset (relative to the game image base) resolved for `name` in the current
-/// build info, if any.
-pub fn current_build_offset(name: &str) -> Option<u64> {
-    CURRENT_BUILD_INFO.lock().unwrap().as_ref()?.get_offset(name).copied()
-}
-
-fn expand_env_path(path: &str) -> Option<PathBuf> {
-    if let Some(stripped) = path.strip_prefix("%LOCALAPPDATA%") {
-        if let Ok(base) = env::var("LOCALAPPDATA") {
-            return Some(PathBuf::from(base).join(stripped.trim_start_matches(['\\', '/'])));
-        }
-    }
-    None
-}
-
-fn get_build_path(crc: u32, platform_type: PlatformType, selectors: &[SelectorIdentity]) -> Option<PathBuf> {
-    let platform_str = platform_type.to_string();
-    let selector_crc = crc32c::crc32c(&serde_json::to_vec(selectors).expect("selector identities serialize"));
-    expand_env_path(&format!(
-        r"%LOCALAPPDATA%\Chivalry 2\Saved\Config\{}-{:08x}-{:08x}.build.json",
-        platform_str, crc, selector_crc,
-    ))
-}
-
-fn resolvers(snapshot: &SelectorSnapshot) -> std::vec::IntoIter<&'static NamedResolver> {
-    unchained_macros_patternsleuth::startup_resolvers(snapshot)
-        .unwrap_or_else(|error| panic!("Invalid startup resolver registration: {error}"))
-        .into_iter()
-}
-
-impl BuildInfo {
-    pub fn load_or_create(crc: u32, snapshot: &SelectorSnapshot) -> Self {
-        let platform_type = snapshot.get::<PlatformType>().expect("Platform selector is captured");
-        let load_result =
-            get_build_path(crc, platform_type, snapshot.cache_key())
-                .context("Failed to expand path")
-                .and_then(|path| File::open(path).context("Failed to open build info file"))
-                .map(BufReader::new)
-                .and_then(|reader| serde_json::from_reader(reader).context("Failed to deserialize build info"))
-                .and_then(|result: BuildInfo|
-                    if result.plugin_version == env!("CARGO_PKG_VERSION")
-                        && result.file_hash == crc && result.platform == platform_type
-                        && result.selectors == snapshot.cache_key()
-                    { Ok(result) } else { Err(anyhow::anyhow!("Build info identity mismatch")) }
-                )
-                .map_err(|e| anyhow::anyhow!("Failed to load build info: {}", e));
-
-
-        match load_result {
-            Ok(bi) => bi,
-            Err(e) => {
-                swarn!("Failed to load build info: {}", e);
-                swarn!("Initializing new build info.");
-                BuildInfo {
-                    plugin_version: env!("CARGO_PKG_VERSION").to_string(),
-                    build: 0,
-                    file_hash: crc,
-                    name: "".to_string(),
-                    platform: platform_type,
-                    selectors: snapshot.cache_key().to_vec(),
-                    path: "".to_string(),
-                    offsets: HashMap::new(),
-                }
-            }
-        }
-    }
-
-
-    pub fn save(&self) -> Result<Self> {
-        let path = get_build_path(self.file_hash, self.platform, &self.selectors)
-            .ok_or_else(|| anyhow::anyhow!("Failed to expand path"))?;
-        sinfo!("Saving build info to {}", path.to_string_lossy());
-
-        if let Some(parent) = path.parent() {
-            create_dir_all(parent).context("Failed to create build info directory")?;
-        }
-
-        let self_with_path = self.with_path(path.to_string_lossy().into_owned());
-
-        let file = File::create(path)?;
-        let mut writer = BufWriter::new(file);
-        to_writer_pretty(&mut writer, &self_with_path)?;
-        writer.flush()?;
-
-        Ok(self_with_path)
-    }
-
-    pub fn get_file_hash(&self) -> u32 {
-        self.file_hash
-    }
-
-    pub fn get_offset(&self, name: &str) -> Option<&u64> {
-        self.offsets.get(name)
-    }
-
-    pub fn get_unresolved(&self, snapshot: &SelectorSnapshot, resolvers_in: Vec<&'static NamedResolver>) -> Vec<&'static NamedResolver> {
-        resolvers_in
-            .into_iter()
-            .filter(|resolver| snapshot.supports_resolver_for::<unchained_macros_patternsleuth::PatternsleuthResolver>(resolver.name))
-            .filter(|resolver| self.selectors != snapshot.cache_key() || !self.offsets.contains_key(resolver.name))
-            .map(|resolver| resolver)
-            .collect()
-    }
-
-    pub fn with_scan(&self, snapshot: &SelectorSnapshot, all_resolvers: Vec<&'static NamedResolver>) -> Result<Self> {
-        anyhow::ensure!(self.selectors == snapshot.cache_key(), "Cannot mix selector snapshots in one address cache");
-        scan::scan(snapshot, self.get_unresolved(snapshot, all_resolvers))
-            .map(|new_offsets| self.with_additional_offsets(new_offsets))
-    }
-
-    pub fn with_offsets(&self, offsets: HashMap<String, u64>) -> Self {
-        let mut cloned = self.clone();
-        cloned.offsets = offsets;
-        cloned
-    }
-
-    pub fn with_additional_offsets(&self, offsets: HashMap<String, u64>) -> Self {
-        let mut cloned = self.clone();
-        cloned.offsets.extend(offsets);
-        cloned
-    }
-
-    pub fn with_path(&self, path: String) -> Self {
-        let mut cloned = self.clone();
-        cloned.path = path;
-        cloned
-    }
-}
-
-#[cfg(test)]
-mod build_info_tests {
-    use super::*;
-
-    fn unused_getter() -> &'static patternsleuth::resolvers::DynResolverFactory {
-        panic!("cache identity checks must not scan");
-    }
-    static SYNTHETIC: NamedResolver = NamedResolver { name: "Synthetic", getter: unused_getter };
-
-    #[test_case::test_case(false; "different selector values")]
-    #[test_case::test_case(true; "legacy cache without selector identity")]
-    fn incompatible_selector_caches_require_a_fresh_scan(legacy: bool) {
-        let original = SelectorSnapshot::from_selection(PlatformType::STEAM).unwrap();
-        let snapshot = SelectorSnapshot::from_selection(PlatformType::EGS).unwrap();
-        let mut info = BuildInfo {
-            plugin_version: env!("CARGO_PKG_VERSION").into(), build: 0, file_hash: 1,
-            name: String::new(), platform: PlatformType::STEAM, path: String::new(),
-            offsets: HashMap::from([("Synthetic".into(), 123)]),
-            selectors: original.cache_key().to_vec(),
-        };
-        if legacy {
-            let mut serialized = serde_json::to_value(&info).unwrap();
-            serialized.as_object_mut().unwrap().remove("Selectors");
-            info = serde_json::from_value(serialized).unwrap();
-            assert!(info.selectors.is_empty());
-        }
-        assert_eq!(info.get_unresolved(&snapshot, vec![&SYNTHETIC]).len(), 1);
-        assert!(info.with_scan(&snapshot, vec![&SYNTHETIC]).is_err());
-    }
-
-    #[test]
-    fn unrelated_cache_entries_do_not_require_scanning() {
-        let snapshot = SelectorSnapshot::from_selection(PlatformType::STEAM).unwrap();
-        let info = BuildInfo {
-            plugin_version: String::new(), build: 0, file_hash: 0,
-            name: String::new(), platform: PlatformType::STEAM, path: String::new(),
-            offsets: HashMap::from([("Unrelated".into(), 123)]),
-            selectors: snapshot.cache_key().to_vec(),
-        };
-        assert!(info.get_unresolved(&snapshot, Vec::new()).is_empty());
-    }
-
-    #[test]
-    fn incomplete_cache_requires_normal_rescan() {
-        let snapshot = SelectorSnapshot::from_selection(PlatformType::STEAM).unwrap();
-        let required: Vec<_> = resolvers(&snapshot).collect();
-        let mut info = BuildInfo {
-            plugin_version: String::new(), build: 0, file_hash: 0,
-            name: String::new(), platform: PlatformType::STEAM, path: String::new(),
-            offsets: required.iter().map(|resolver| (resolver.name.to_string(), 1)).collect(),
-            selectors: snapshot.cache_key().to_vec(),
-        };
-        assert!(info.get_unresolved(&snapshot, required.clone()).is_empty());
-        for resolver in &required {
-            info.offsets.remove(resolver.name);
-            let missing = info.get_unresolved(&snapshot, required.clone());
-            assert!(!missing.is_empty());
-            assert!(missing.iter().all(|missing| missing.name == resolver.name));
-            info.offsets.insert(resolver.name.to_string(), 1);
-        }
-    }
-
-}
-
-
 
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
@@ -270,17 +45,24 @@ pub unsafe extern "system" fn DllMain(
     match ul_reason_for_call {
         DLL_PROCESS_ATTACH => {
             // preinit needs to happen very early, before the new thread starts
-            preinit_rustlib();
+            let info = Box::into_raw(Box::new(preinit_rustlib()));
 
             // We can't do much in DllMain due to loader lock, so we spawn a thread
-            let _ = CreateThread(
+            match CreateThread(
                 None,
                 0,
                 Some(main_thread_adapter),
-                None,
+                Some(info.cast()),
                 THREAD_CREATION_FLAGS(0),
                 None,
-            );
+            ) {
+                Ok(handle) => { let _ = windows::Win32::Foundation::CloseHandle(handle); }
+                Err(error) => {
+                    drop(Box::from_raw(info));
+                    serror!("Failed to start plugin worker: {error}");
+                    return 0;
+                }
+            }
         }
         DLL_PROCESS_DETACH => {
             // Cleanup if needed
@@ -290,9 +72,10 @@ pub unsafe extern "system" fn DllMain(
     1
 }
 
-unsafe extern "system" fn main_thread_adapter(_: *mut std::ffi::c_void) -> u32 {
+unsafe extern "system" fn main_thread_adapter(info: *mut std::ffi::c_void) -> u32 {
     let result = std::panic::catch_unwind(|| {
-        rust_main();
+        // CreateThread transfers ownership of the preinit cache to this worker.
+        rust_main(*unsafe { Box::from_raw(info.cast::<BuildInfo>()) });
     });
     if let Err(e) = result {
         serror!("Rust main thread panicked: {:?}", e);
@@ -300,32 +83,17 @@ unsafe extern "system" fn main_thread_adapter(_: *mut std::ffi::c_void) -> u32 {
     0
 }
 
-fn rust_main() {
-    let need_rescan = {
-        let current = CURRENT_BUILD_INFO.lock().unwrap();
-        current.as_ref().is_none_or(|info| !info.get_unresolved(selectors(), resolvers(selectors()).collect()).is_empty())
-    };
-
-    if need_rescan {
-        sinfo!("Missing signatures detected, scanning...");
-        load_current_build_info();
-        let mut current = CURRENT_BUILD_INFO.lock().unwrap();
-        if let Some(bi) = current.as_ref() {
-            match bi.with_scan(selectors(), resolvers(selectors()).collect()) {
-                Ok(scanned) => *current = Some(scanned),
-                Err(error) => serror!("Failed to scan for missing signatures: {}", error),
-            }
+fn rust_main(input: BuildInfo) {
+    match resolver_cache::rescan_if_needed(selectors(), Some(&input)) {
+        Ok(info) if info != input => {
+            sinfo!("Build info saved. Please restart the application.");
+            std::process::exit(-67);
         }
-        if let Some(bi) = current.as_ref() {
-            if let Err(e) = bi.save() {
-                serror!("Failed to save build info: {}", e);
-            } else {
-                sinfo!("Build info saved. Please restart the application.");
-            }
+        Err(error) => {
+            serror!("Failed to refresh resolver cache: {error}");
+            std::process::exit(-67);
         }
-
-        // Exit with code -67
-        std::process::exit(-67);
+        Ok(_) => (),
     }
 
     init_rustlib();
@@ -333,37 +101,22 @@ fn rust_main() {
     sinfo!("Unchained Sleuth initialized.");
 }
 
-fn load_current_build_info() {
-    let mut current = CURRENT_BUILD_INFO.lock().unwrap();
-    if current.is_none() {
-        let file_path = env::current_exe()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default();
-
-        let crc32 = crc32_from_file(&file_path).expect("Failed to compute CRC");
-        *current = Some(BuildInfo::load_or_create(crc32, selectors()));
-    }
-}
-
-fn initialize_native_runtime() {
+fn initialize_native_runtime(info: &BuildInfo) {
     static APPLIED: AtomicBool = AtomicBool::new(false);
     if APPLIED.load(Ordering::Relaxed) {
         swarn!("Patches already applied");
         return;
     }
 
-    let current = CURRENT_BUILD_INFO.lock().unwrap();
-    let bi = current.as_ref().expect("Build info must be loaded before native initialization");
-    // Scan incomplete caches on the worker thread, outside DllMain's loader lock.
     let snapshot = selectors();
-    if !bi.get_unresolved(snapshot, resolvers(snapshot).collect()).is_empty() {
+    if info.needs_scan(snapshot) {
         sinfo!("Missing signatures; deferring initialization until scan and restart");
         return;
     }
-
+    let offsets = info.offsets();
     let enabled = |name: &str| snapshot.supports_resolver_for::<unchained_macros_patternsleuth::PatternsleuthResolver>(name);
-    let context = unchained_macros_patternsleuth::ScanContext::new(*unchained::startup::BASE_ADDR, &bi.offsets);
-    unsafe { unchained_macros_core::initialize_value_bindings_where(*unchained::startup::BASE_ADDR, &bi.offsets, enabled); }
+    let context = unchained_macros_patternsleuth::ScanContext::new(*unchained::startup::BASE_ADDR, offsets);
+    unsafe { unchained_macros_core::initialize_value_bindings_where(*unchained::startup::BASE_ADDR, offsets, enabled); }
     if let Err(error) = unsafe { unchained_macros_core::initialize_bindings_for::<unchained_macros_patternsleuth::PatternsleuthResolver>(&context, snapshot) } {
         serror!("Failed to bind native functions: {}", error);
         std::process::exit(-67);
@@ -372,7 +125,7 @@ fn initialize_native_runtime() {
         serror!("Failed to apply patches: {}", error);
         std::process::exit(-67);
     }
-    if let Err(error) = attach_hooks(snapshot) {
+    if let Err(error) = unsafe { unchained_macros_core::attach_hooks_for::<unchained_macros_patternsleuth::PatternsleuthResolver>(snapshot) } {
         serror!("Failed to attach hooks: {}", error);
         std::process::exit(-67);
     }
@@ -386,7 +139,7 @@ use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
 use crate::unchained::features::discord::DiscordConfig;
 use crate::unchained::features::events::EVENT_SYSTEM;
 
-fn preinit_rustlib() {
+fn preinit_rustlib() -> BuildInfo {
     // Select output before any console allocation, color configuration, or banner.
     let args = tools::cli_args::load_cli().expect("Failed to load CLI ARGS");
     let already_initialized = CLI_ARGS.set(args).is_err();
@@ -411,8 +164,9 @@ fn preinit_rustlib() {
     PLATFORM.set(platform).expect("Platform already set");
     CURRENT_SELECTORS.set(SelectorSnapshot::capture_registered().expect("Failed to capture selector providers"))
         .expect("Selectors already captured");
-    load_current_build_info();
-    initialize_native_runtime();
+    let info = resolver_cache::load_current(selectors());
+    initialize_native_runtime(&info);
+    info
 }
 
 // Initialize plugin globals on the worker thread.
@@ -577,11 +331,6 @@ pub fn world_init() {
             );
         });
     }
-}
-
-/// The base program address of the running application will be used.
-pub fn attach_hooks(snapshot: &SelectorSnapshot) -> Result<(), Box<dyn std::error::Error>> {
-    unsafe { unchained_sdk::attach_hooks_for::<unchained_macros_patternsleuth::PatternsleuthResolver>(snapshot) }
 }
 
 struct NativePatchWriter;

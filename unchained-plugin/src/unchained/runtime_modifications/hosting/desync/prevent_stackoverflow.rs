@@ -1,8 +1,8 @@
 //! Filter problematic Blueprint events and bound recursion.
 
-use crate::Chivalry2::Engine::UFunction;
-use crate::Chivalry2::Engine::UStruct;
-use crate::Chivalry2::Engine::*;
+use unchained_sdk::Chivalry2::Engine::UFunction;
+use unchained_sdk::Chivalry2::Engine::UStruct;
+use unchained_sdk::Chivalry2::Engine::*;
 use crate::unchained::tools::hook_globals::cli_args;
 use std::ffi::c_void;
 use std::{

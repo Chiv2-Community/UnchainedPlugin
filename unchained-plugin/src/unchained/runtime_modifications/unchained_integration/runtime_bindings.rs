@@ -2,7 +2,7 @@
 
 use std::sync::{Mutex, OnceLock};
 use unchained_macros_core::PatchState;
-use crate::Chivalry2::Engine::Runtime::Launch::LaunchEngineLoop::FEngineLoop;
+use unchained_sdk::Chivalry2::Engine::Runtime::Launch::LaunchEngineLoop::FEngineLoop;
 
 #[unchained_macros_core::bind_func_detour(FEngineLoop::Init)]
 unsafe fn engine_loop_init_detour(engine: *mut FEngineLoop) -> i32 {

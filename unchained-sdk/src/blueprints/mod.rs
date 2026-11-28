@@ -34,13 +34,13 @@ pub unsafe fn initialize(
     unsafe {
         initialize_bindings_for::<KismetReflectionResolver>(&context, snapshot)?;
         apply_patches_for::<KismetReflectionResolver, _>(&context, snapshot, writer, patches)?;
-        crate::attach_hooks_for::<KismetReflectionResolver>(snapshot).map_err(|e| e.to_string())?;
+        unchained_macros_core::attach_hooks_for::<KismetReflectionResolver>(snapshot).map_err(|e| e.to_string())?;
     }
     if snapshot.get::<crate::PlatformType>()? == crate::PlatformType::STEAM {
         use unchained_macros_kismet::KismetExecResolver;
         unsafe {
             initialize_bindings_for::<KismetExecResolver>(&context, snapshot)?;
-            crate::attach_hooks_for::<KismetExecResolver>(snapshot).map_err(|e| e.to_string())?;
+            unchained_macros_core::attach_hooks_for::<KismetExecResolver>(snapshot).map_err(|e| e.to_string())?;
         }
     } else {
         unchained_log4rs::swarn!("Blueprint dummy listeners are disabled: exec wrappers are verified only for Steam");

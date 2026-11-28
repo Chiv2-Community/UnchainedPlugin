@@ -1,4 +1,4 @@
-use crate::Chivalry2::Engine::UGameEngine;
+use unchained_sdk::Chivalry2::Engine::UGameEngine;
 use std::ffi::c_void;
 
 #[unchained_macros_core::bind_func_detour(UGameEngine::DedicatedServerInit)]

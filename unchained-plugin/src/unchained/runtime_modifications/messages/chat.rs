@@ -1,11 +1,11 @@
 //! Capture player/system chat and dispatch chat commands.
 
-use crate::Chivalry2::Engine::AActor;
-use crate::Chivalry2::Engine::AController;
-use crate::Chivalry2::Engine::FName;
-use crate::Chivalry2::Engine::FString;
-use crate::Chivalry2::Engine::*;
-use crate::Chivalry2::TBL::{ATBLGameMode, ATBLPlayerController, ATBLPlayerState, EChatType::EChatType};
+use unchained_sdk::Chivalry2::Engine::AActor;
+use unchained_sdk::Chivalry2::Engine::AController;
+use unchained_sdk::Chivalry2::Engine::FName;
+use unchained_sdk::Chivalry2::Engine::FString;
+use unchained_sdk::Chivalry2::Engine::*;
+use unchained_sdk::Chivalry2::TBL::{ATBLGameMode, ATBLPlayerController, ATBLPlayerState, EChatType::EChatType};
 use crate::unchained::events::models::GameChatMessage;
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::events::models::NativeChat;
@@ -87,7 +87,7 @@ pub(crate) fn has_authority() -> bool {
 /// # Safety
 /// UObjectType::from_ptr's game-thread, lifetime and layout requirements apply.
 pub(crate) unsafe fn actor_player_state(sender: &AActor) -> Option<&ATBLPlayerState> {
-    use crate::Chivalry2::Engine::APawn;
+    use unchained_sdk::Chivalry2::Engine::APawn;
     // BroadcastChat accepts either a pawn or a controller, not a PlayerState.
     unsafe {
         let object = &sender.base;

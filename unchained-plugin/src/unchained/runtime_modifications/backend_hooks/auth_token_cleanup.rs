@@ -1,9 +1,9 @@
 //! Authentication token handling and cleanup after native session teardown.
 
-use crate::Chivalry2::Plugins::OnlineSubsystemPlayFab::OnlineAuthInterfacePlayFab::*;
-use crate::Chivalry2::Plugins::OnlineSubsystemRedpointEOS::Shared::Authentication::Nodes::LogUserIntoOnlineSubsystemNode::FLogUserIntoOnlineSubsystemNode__GetAuthTokenPatchSite;
+use unchained_sdk::Chivalry2::Plugins::OnlineSubsystemPlayFab::OnlineAuthInterfacePlayFab::*;
+use unchained_sdk::Chivalry2::Plugins::OnlineSubsystemRedpointEOS::Shared::Authentication::Nodes::LogUserIntoOnlineSubsystemNode::FLogUserIntoOnlineSubsystemNode__GetAuthTokenPatchSite;
 use std::ffi::c_void;
-use crate::PlatformType::STEAM;
+use unchained_sdk::PlatformType::STEAM;
 use unchained_macros_core::{register_patch, Patch};
 
 #[unchained_macros_core::bind_func_detour(FOnlineAuthPlayFab::EndAuthentication)]

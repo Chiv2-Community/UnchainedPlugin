@@ -2,7 +2,7 @@
 
 #![allow(c_void_returns)]
 
-use crate::Chivalry2::Engine::{APlayerController, FGuid, FString};
+use unchained_sdk::Chivalry2::Engine::{APlayerController, FGuid, FString};
 use crate::unchained::tools::hook_globals::globals;
 use std::ffi::c_void;
 

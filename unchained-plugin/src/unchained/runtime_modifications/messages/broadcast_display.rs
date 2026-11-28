@@ -1,12 +1,12 @@
 //! Localized broadcast presentation.
 
-use crate::Chivalry2::Engine::FLinearColor;
-use crate::Chivalry2::Engine::FName;
-use crate::Chivalry2::Engine::FString;
-use crate::Chivalry2::Engine::FText;
-use crate::Chivalry2::Engine::InvariantText;
-use crate::Chivalry2::TBL::TBLPlayerController::*;
-use crate::Chivalry2::TBL::{EChatType::EChatType, UTBLGameInstance};
+use unchained_sdk::Chivalry2::Engine::FLinearColor;
+use unchained_sdk::Chivalry2::Engine::FName;
+use unchained_sdk::Chivalry2::Engine::FString;
+use unchained_sdk::Chivalry2::Engine::FText;
+use unchained_sdk::Chivalry2::Engine::InvariantText;
+use unchained_sdk::Chivalry2::TBL::TBLPlayerController::*;
+use unchained_sdk::Chivalry2::TBL::{EChatType::EChatType, UTBLGameInstance};
 use crate::unchained::events::broadcast_message::game_chat::broadcast_parts;
 use std::os::raw::c_void;
 
@@ -51,11 +51,11 @@ fn display_parts(channel: u32, message: &str) -> Option<(&str, &str, bool, [f32;
 }
 
 fn display_broadcast(controller: *mut c_void, channel: u32, raw: &str) -> Option<()> {
-    use crate::Chivalry2::Engine::APlayerController;
-    use crate::Chivalry2::Engine::UObject;
-    use crate::Chivalry2::Engine::UObjectType;
-    use crate::Chivalry2::Engine::UPlayer;
-    use crate::Chivalry2::Engine::UWorld;
+    use unchained_sdk::Chivalry2::Engine::APlayerController;
+    use unchained_sdk::Chivalry2::Engine::UObject;
+    use unchained_sdk::Chivalry2::Engine::UObjectType;
+    use unchained_sdk::Chivalry2::Engine::UPlayer;
+    use unchained_sdk::Chivalry2::Engine::UWorld;
 
     let (title, body, is_sender_dev, origin_color) = display_parts(channel, raw)?;
     if controller.is_null() {

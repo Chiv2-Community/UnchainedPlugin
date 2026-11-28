@@ -1,5 +1,5 @@
 //! Observe live print arguments without consuming the VM frame or its owners.
-use crate::Chivalry2::Engine::{UKismetSystemLibrary, UObject, FString, FText, FLinearColor};
+use unchained_sdk::Chivalry2::Engine::{UKismetSystemLibrary, UObject, FString, FText, FLinearColor};
 use crate::unchained::blueprints::print_logging::log_blueprint_print;
 
 #[unchained_macros_core::bind_func_entry_listener(UKismetSystemLibrary::PrintWarning)]

@@ -2,7 +2,7 @@
 
 use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
 use crate::unchained::features::native_chat::send_ingame_message_with_world;
-use crate::Chivalry2::TBL::EChatType::EChatType;
+use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
 use crate::unchained::features::native_chat::UWorldAccessor;
 use std::{cell::RefCell, time::Duration};
 use tokio::task::JoinHandle;

@@ -1,7 +1,7 @@
 use crate::unchained::events::bus::Subscriber;
 use crate::unchained::events::models::{ChatSource, ChatType, GameChatMessage, GameEvent, NativeChat};
 use crate::unchained::features::discord::{outbound::DiscordOutbox, SharedDiscordConfig};
-use crate::Chivalry2::TBL::EChatType::EChatType;
+use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
 use async_trait::async_trait;
 use futures::future::join_all;
 use serenity::all::CreateMessage;
@@ -149,7 +149,7 @@ mod tests {
 
     #[tokio::test]
     async fn logging_sink_preserves_raw_chat_and_source_metadata() {
-        use crate::Chivalry2::TBL::EFaction::EFaction;
+        use unchained_sdk::Chivalry2::TBL::EFaction::EFaction;
         use log4rs::encode::{Encode, writer::simple::SimpleWriter};
         use std::sync::Mutex as StdMutex;
         struct Capture(StdMutex<Vec<serde_json::Value>>);

@@ -1,7 +1,7 @@
 //! Plugin desync patch for UNetDriver::GetNetMode.
 
 use crate::unchained::tools::hook_globals::cli_args;
-use crate::Chivalry2::Engine::Runtime::Engine::Engine::NetDriver::UNetDriver__GetNetMode;
+use unchained_sdk::Chivalry2::Engine::Runtime::Engine::Engine::NetDriver::UNetDriver__GetNetMode;
 use unchained_macros_core::{register_patch, Patch};
 
 #[register_patch(UNetDriver__GetNetMode, || cli_args().apply_desync_patch)]

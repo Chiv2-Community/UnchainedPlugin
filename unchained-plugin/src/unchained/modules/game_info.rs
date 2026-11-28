@@ -1,10 +1,10 @@
 
 use crate::unchained::commands::Command;
 use crate::unchained::events::models::{CommandRequest, CommandSource, PermissionFlags};
-use crate::Chivalry2::TBL::ATBLGameMode;
-use crate::Chivalry2::Engine::PlayerFlags;
-use crate::Chivalry2::TBL::UTBLSystemLibrary;
-use crate::Chivalry2::Engine::AsUObject;
+use unchained_sdk::Chivalry2::TBL::ATBLGameMode;
+use unchained_sdk::Chivalry2::Engine::PlayerFlags;
+use unchained_sdk::Chivalry2::TBL::UTBLSystemLibrary;
+use unchained_sdk::Chivalry2::Engine::AsUObject;
 use async_trait::async_trait;
 use clap::Parser;
 use itertools::Itertools;

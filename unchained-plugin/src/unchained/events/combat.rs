@@ -1,10 +1,10 @@
 //! Combat event snapshots. Resolve native objects on the game thread.
 
-use crate::Chivalry2::Engine::ACharacter;
-use crate::Chivalry2::Engine::AController;
-use crate::Chivalry2::Engine::APlayerState;
-use crate::Chivalry2::TBL::{ATBLCharacter, FDamageTakenEvent, FDeathDamageTakenEvent};
-use crate::Chivalry2::Engine::UObject;
+use unchained_sdk::Chivalry2::Engine::ACharacter;
+use unchained_sdk::Chivalry2::Engine::AController;
+use unchained_sdk::Chivalry2::Engine::APlayerState;
+use unchained_sdk::Chivalry2::TBL::{ATBLCharacter, FDamageTakenEvent, FDeathDamageTakenEvent};
+use unchained_sdk::Chivalry2::Engine::UObject;
 use std::fmt;
 
 /// Combat participant's display name and bot status.

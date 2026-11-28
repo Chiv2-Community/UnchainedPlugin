@@ -1,11 +1,11 @@
 //! Inject map-marker loading screens and optional texture fallback.
 
-use crate::Chivalry2::Engine::EFindName;
-use crate::Chivalry2::Engine::FName;
-use crate::Chivalry2::Engine::FSoftObjectPath;
-use crate::Chivalry2::Engine::FString;
-use crate::Chivalry2::TBLLoadingScreen::MapSpecificLoadingScreenConfig::*;
-use crate::Chivalry2::TBLLoadingScreen::MapSpecificLoadingScreenConfigData::*;
+use unchained_sdk::Chivalry2::Engine::EFindName;
+use unchained_sdk::Chivalry2::Engine::FName;
+use unchained_sdk::Chivalry2::Engine::FSoftObjectPath;
+use unchained_sdk::Chivalry2::Engine::FString;
+use unchained_sdk::Chivalry2::TBLLoadingScreen::MapSpecificLoadingScreenConfig::*;
+use unchained_sdk::Chivalry2::TBLLoadingScreen::MapSpecificLoadingScreenConfigData::*;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 #[unchained_macros_core::bind_func_detour(UMapSpecificLoadingScreenConfig::GetDataForMap)]
