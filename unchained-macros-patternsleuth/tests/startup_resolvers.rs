@@ -24,21 +24,17 @@ define_custom_resolver!(
     .ensure_one()
 );
 
-define_pattern_resolver!(BoundFixture, ["AA BB"], |ctx, _patterns| {
-    Ok(ctx.resolve(Dependency::resolver()).await?.0)
-});
+define_custom_resolver!(BoundFixture, delegate Dependency);
 
 define_custom_resolver!(
     UnusedFixture,
     BinaryMatcher::from_sync(|()| { panic!("unconsumed declarations must not run") }).ensure_one()
 );
 
-define_pattern_resolver!(SideEffectFixture, ["AA BB"], |ctx, _patterns| {
+define_custom_resolver!(SideEffectFixture, {
     SIDE_EFFECTS.fetch_add(1, Ordering::SeqCst);
-
-    Ok(ctx.resolve(Dependency::resolver()).await?.0 + 0x1000)
+    BinaryMatcher::address(0x2000).ensure_one()
 });
-
 unchained_macros_patternsleuth::require_resolver!(SideEffectFixture);
 
 define_pattern_resolver!(ValueFixture, ["AA BB"]);

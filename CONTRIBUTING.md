@@ -148,7 +148,7 @@ Use BinaryBloodhound to compose searches and recover function entries.
 - Use `using crate::PlatformType, |platform| { ... }` for
   matcher construction from the platform passed to the scan.
   This selects the search; it does not register a platform restriction.
-- For inline async scans or mixed-mode resolvers, see the
+- For custom resolvers, see the
   [resolver reference](unchained-macros-patternsleuth/resolvers.md#macros).
 - See [custom resolver examples](unchained-macros-patternsleuth/resolvers.md#custom-resolvers)
   for error handling and platform-aware searches.

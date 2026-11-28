@@ -19,7 +19,7 @@ pub async fn scan_unique(
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __pattern_resolver {
-    (@emit_process_inline $name:ident, $body:block) => {{
+    (@resolve $name:ident, $body:block) => {{
         let result = $body.map($name);
         if let Err(error) = &result {
             $crate::__private::serror!("Failed to resolve {}: {:?}", stringify!($name), error);
@@ -67,15 +67,7 @@ macro_rules! __pattern_resolver {
         $crate::__pattern_resolver!(@emit_header $name);
         ::patternsleuth::resolvers::impl_resolver_singleton!(all, $name, |ctx| async {
             let patterns = [$($pattern),+];
-            $crate::__pattern_resolver!(@emit_process_inline $name, { $crate::__private::scan_unique(ctx, &patterns).await })
-        });
-    };
-
-    ($name:ident, [$($pattern:expr),+ $(,)?], |$ctx:ident, $patterns:ident| $body:block) => {
-        $crate::__pattern_resolver!(@emit_header $name);
-        ::patternsleuth::resolvers::impl_resolver_singleton!(all, $name, |$ctx| async {
-            let $patterns = [$($pattern),+];
-            $crate::__pattern_resolver!(@emit_process_inline $name, $body)
+            $crate::__pattern_resolver!(@resolve $name, { $crate::__private::scan_unique(ctx, &patterns).await })
         });
     };
 
@@ -94,34 +86,18 @@ macro_rules! __pattern_resolver {
             &[$(($key, $crate::__pattern_resolver!(@enabled $entry))),+]);
     };
 
-    (@selected_patterns $name:ident, $patterns:ident, $ctx:ident, $enum:ty, {$($key:path: $entry:tt),+}) => {
-        let selector = $crate::__private::context_selector::<$enum>($ctx).await?;
-        let key = $crate::__private::selected_key(selector, <$name as ::unchained_macros_core::ResolverDeclaration>::SELECTIONS)
-            .ok_or_else(|| ::patternsleuth::resolvers::ResolveError::new_msg(format!("Resolver {} is disabled for the selected key", stringify!($name))))?;
-        match key {
-            $($key => $patterns.extend_from_slice($crate::__pattern_resolver!(@patterns $entry)),)+
-            #[allow(unreachable_patterns)]
-            _ => unreachable!("selected_key only returns declared keys"),
-        }
-
-    };
-
     ($name:ident, $enum:ty, {$($key:path: $entry:tt),+ $(,)?}) => {
         $crate::__pattern_resolver!(@dictionary_header $name, $enum, {$($key: $entry),+});
         ::patternsleuth::resolvers::impl_resolver_singleton!(all, $name, |ctx| async {
-            let mut patterns = Vec::<&str>::new();
-            $crate::__pattern_resolver!(@selected_patterns $name, patterns, ctx, $enum, {$($key: $entry),+});
-            $crate::__pattern_resolver!(@emit_process_inline $name, { $crate::__private::scan_unique(ctx, &patterns).await })
+            let selector = $crate::__private::context_selector::<$enum>(ctx).await?;
+            let key = $crate::__private::selected_key(selector, <$name as ::unchained_macros_core::ResolverDeclaration>::SELECTIONS)
+                .ok_or_else(|| ::patternsleuth::resolvers::ResolveError::new_msg(format!("Resolver {} is disabled for the selected key", stringify!($name))))?;
+            let patterns: &[&str] = match key {
+                $($key => $crate::__pattern_resolver!(@patterns $entry),)+
+                #[allow(unreachable_patterns)]
+                _ => unreachable!("selected_key only returns declared keys"),
+            };
+            $crate::__pattern_resolver!(@resolve $name, { $crate::__private::scan_unique(ctx, patterns).await })
         });
     };
-
-    ($name:ident, $enum:ty, {$($key:path: $entry:tt),+ $(,)?}, |$ctx:ident, $patterns:ident| $body:block) => {
-        $crate::__pattern_resolver!(@dictionary_header $name, $enum, {$($key: $entry),+});
-        ::patternsleuth::resolvers::impl_resolver_singleton!(all, $name, |$ctx| async {
-            let mut $patterns = Vec::<&str>::new();
-            $crate::__pattern_resolver!(@selected_patterns $name, $patterns, $ctx, $enum, {$($key: $entry),+});
-            $crate::__pattern_resolver!(@emit_process_inline $name, $body)
-        });
-    };
-
 }

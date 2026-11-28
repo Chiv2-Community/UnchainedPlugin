@@ -24,7 +24,6 @@ enum Patterns {
 struct Declaration {
     name: Ident,
     patterns: Patterns,
-    body: Option<(Ident, Ident, syn::Block)>,
 }
 
 impl Parse for Declaration {
@@ -87,40 +86,13 @@ impl Parse for Declaration {
             Patterns::Dictionary(selector, entries)
         };
 
-        let body = if input.is_empty() {
-            None
-        } else {
-            input.parse::<Token![,]>()?;
-
-            if input.is_empty() {
-                None
-            } else {
-                input.parse::<Token![|]>()?;
-
-                let ctx = input.parse()?;
-
-                input.parse::<Token![,]>()?;
-
-                let patterns = input.parse()?;
-
-                input.parse::<Token![|]>()?;
-
-                let body = input.parse()?;
-
-                if input.peek(Token![,]) {
-                    input.parse::<Token![,]>()?;
-                }
-
-                Some((ctx, patterns, body))
-            }
-        };
-
-        Ok(Self { name, patterns, body })
+        input.parse::<Option<Token![,]>>()?;
+        Ok(Self { name, patterns })
     }
 }
 
 pub(super) fn expand(input: TokenStream) -> syn::Result<TokenStream> {
-    let Declaration { name, patterns, body } = syn::parse2(input)?;
+    let Declaration { name, patterns } = syn::parse2(input)?;
 
     let patterns = match patterns {
         Patterns::List(values) => values,
@@ -129,8 +101,7 @@ pub(super) fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             quote!(#selector, { #(#keys: #values),* })
         }
     };
-    let body = body.map(|(ctx, patterns, body)| quote!(, |#ctx, #patterns| #body));
-    Ok(quote!(::unchained_macros_patternsleuth::__pattern_resolver!(#name, #patterns #body);))
+    Ok(quote!(::unchained_macros_patternsleuth::__pattern_resolver!(#name, #patterns);))
 }
 
 #[cfg(test)]
@@ -140,11 +111,11 @@ mod tests {
 
     #[test_case::test_case(quote!(Target, ["AA BB"]); "list")]
     #[test_case::test_case(quote!(Target, { Key::First: ["AA BB"], Key::Second: None }); "dictionary")]
-    #[test_case::test_case(quote!(Target, { module::Key::First: ["AA"] }, |ctx, patterns| { Ok(1) }); "inline dictionary")]
     fn accepts_resolvers(input: TokenStream) {
         syn::parse2::<syn::File>(expand(input).unwrap()).unwrap();
     }
 
+    #[test_case::test_case(quote!(Target, ["AA"], |ctx, pats| { Ok(1) }); "inline body")]
     #[test_case::test_case(quote!(Target, First, ["AA"]); "named scan mode")]
     #[test_case::test_case(quote!(Target, []); "empty pattern list")]
     #[test_case::test_case(quote!(Target, { First: ["AA BB"] }); "unqualified selector")]

@@ -18,7 +18,7 @@ The first declared entry on the fallback chain wins. `None` disables
 resolution and stops fallback. A nonempty pattern list is scanned as-is: missing
 binary matches or ambiguity do not cause fallback. Empty lists are forbidden.
 Required keys must be explicit even when the enum declares a fallback.
-See the [resolver reference](resolvers.md) for inline bodies and custom searches.
+See the [resolver reference](resolvers.md) for custom searches.
 
 Missing required keys fail compilation:
 

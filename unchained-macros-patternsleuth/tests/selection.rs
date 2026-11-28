@@ -49,13 +49,6 @@ define_pattern_resolver!(WriteOnly, {
     Mode::Read: None, Mode::Write: ["CC DD"], Mode::Shared: None,
 });
 
-define_pattern_resolver!(ReadInline, {
-    Mode::Read: ["EE FF"], Mode::Write: None, Mode::Shared: None,
-}, |ctx, patterns| {
-    let matches = ctx.scan(patternsleuth::scanner::Pattern::new(patterns[0]).unwrap()).await;
-    patternsleuth::resolvers::ensure_one(matches)
-});
-
 define_pattern_resolver!(Unrestricted, ["11 22"]);
 
 use Mode::Read as ReadAlias;
@@ -68,7 +61,6 @@ define_pattern_resolver!(AliasedKey, {
     [
         ("ReadOnly", Some(Mode::Read)),
         ("WriteOnly", Some(Mode::Write)),
-        ("ReadInline", Some(Mode::Read)),
         ("Unrestricted", None),
         ("Unregistered", None),
     ],

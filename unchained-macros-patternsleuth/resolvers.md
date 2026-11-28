@@ -70,22 +70,6 @@ Plain pattern lists are selector-independent and apply to every key.
 The qualified enum keys publish typed resolver availability for
 [compile-time patch compatibility checks](patches.md).
 
-For custom processing, supply expressions and an inline body returning
-`patternsleuth::resolvers::Result<u64>`. The body receives the chosen entry's patterns:
-
-```rust,ignore
-define_pattern_resolver!(Name, ["AA BB"], |ctx, patterns| {
-    let matches = ctx.scan(
-        patternsleuth::scanner::Pattern::new(patterns[0]).unwrap()
-    ).await;
-    patternsleuth::resolvers::ensure_one(matches)
-});
-```
-
-The inline-body form also accepts selection dictionaries. Prefer
-[`define_custom_resolver!`](#custom-resolvers) for composed
-BinaryBloodhound matchers producing exactly one address.
-
 ## Custom resolvers
 
 The matcher must take no input and produce exactly one `u64` address:
