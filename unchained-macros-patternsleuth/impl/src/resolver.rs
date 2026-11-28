@@ -2,8 +2,19 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
     parse::{Parse, ParseStream},
+    punctuated::Punctuated,
     Ident, Path, Token,
 };
+
+fn pattern_list(input: ParseStream<'_>) -> syn::Result<TokenStream> {
+    let content;
+    syn::bracketed!(content in input);
+    let values = Punctuated::<syn::Expr, Token![,]>::parse_terminated(&content)?;
+    if values.is_empty() {
+        return Err(content.error("expected at least one byte pattern"));
+    }
+    Ok(quote!([#values]))
+}
 
 enum Patterns {
     List(TokenStream),
@@ -23,11 +34,7 @@ impl Parse for Declaration {
         input.parse::<Token![,]>()?;
 
         let patterns = if input.peek(syn::token::Bracket) {
-            let content;
-
-            syn::bracketed!(content in input);
-
-            Patterns::List(content.parse()?)
+            Patterns::List(pattern_list(input)?)
         } else {
             let content;
 
@@ -41,17 +48,7 @@ impl Parse for Declaration {
                 content.parse::<Token![:]>()?;
 
                 let value = if content.peek(syn::token::Bracket) {
-                    let values;
-
-                    syn::bracketed!(values in content);
-
-                    let values: TokenStream = values.parse()?;
-
-                    if values.is_empty() {
-                        return Err(content.error("pattern entries must not be empty; omit an optional key for fallback or use None to disable it"));
-                    }
-
-                    quote!([#values])
+                    pattern_list(&content)?
                 } else {
                     let value: Ident = content.parse()?;
 
@@ -125,29 +122,15 @@ impl Parse for Declaration {
 pub(super) fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let Declaration { name, patterns, body } = syn::parse2(input)?;
 
-    Ok(match (patterns, body) {
-        (Patterns::List(values), None) => {
-            quote!(::unchained_macros_patternsleuth::__pattern_resolver!(#name, [#values]);)
-        }
-
-        (Patterns::List(values), Some((ctx, patterns, body))) => {
-            quote!(::unchained_macros_patternsleuth::__pattern_resolver!(#name, [#values], |#ctx, #patterns| #body);)
-        }
-
-        (Patterns::Dictionary(selector, entries), body) => {
+    let patterns = match patterns {
+        Patterns::List(values) => values,
+        Patterns::Dictionary(selector, entries) => {
             let (keys, values): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
-
-            match body {
-                None => {
-                    quote!(::unchained_macros_patternsleuth::__pattern_resolver!(#name, #selector, { #(#keys: #values),* });)
-                }
-
-                Some((ctx, patterns, body)) => quote!(
-                    ::unchained_macros_patternsleuth::__pattern_resolver!(#name, #selector, { #(#keys: #values),* }, |#ctx, #patterns| #body);
-                ),
-            }
+            quote!(#selector, { #(#keys: #values),* })
         }
-    })
+    };
+    let body = body.map(|(ctx, patterns, body)| quote!(, |#ctx, #patterns| #body));
+    Ok(quote!(::unchained_macros_patternsleuth::__pattern_resolver!(#name, #patterns #body);))
 }
 
 #[cfg(test)]
@@ -163,6 +146,7 @@ mod tests {
     }
 
     #[test_case::test_case(quote!(Target, First, ["AA"]); "named scan mode")]
+    #[test_case::test_case(quote!(Target, []); "empty pattern list")]
     #[test_case::test_case(quote!(Target, { First: ["AA BB"] }); "unqualified selector")]
     #[test_case::test_case(quote!(Target, { Key::First: false }); "invalid entry")]
     #[test_case::test_case(quote!(Target, {}); "empty dictionary")]
