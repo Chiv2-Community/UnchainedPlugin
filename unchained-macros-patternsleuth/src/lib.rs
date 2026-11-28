@@ -17,5 +17,6 @@ pub mod __private {
 
     pub use crate::context::context_selector;
     pub use crate::custom_resolver::single_address;
+    pub use crate::signatures::scan_unique;
     pub use unchained_macros_core::__private::*;
 }

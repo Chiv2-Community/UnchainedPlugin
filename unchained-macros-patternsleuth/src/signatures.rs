@@ -1,17 +1,24 @@
 //! Scan algorithms and generated resolver metadata.
 
+pub async fn scan_unique(
+    ctx: &patternsleuth::resolvers::AsyncContext<'_>,
+    patterns: &[&str],
+) -> patternsleuth::resolvers::Result<u64> {
+    use patternsleuth::resolvers::{ensure_one, futures::future::join_all, ResolveError};
+    let scans = patterns
+        .iter()
+        .map(|text| {
+            patternsleuth::scanner::Pattern::new(text)
+                .map(|pattern| ctx.scan(pattern))
+                .map_err(|error| ResolveError::new_msg(format!("Invalid byte pattern {text:?}: {error}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    ensure_one(join_all(scans).await.into_iter().flatten())
+}
+
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __pattern_resolver {
-    (@scan_unique $name:ident, $ctx:ident, $patterns:ident) => {{
-        $crate::__pattern_resolver!(@emit_process_inline $name, {
-            let futures = ::patternsleuth::resolvers::futures::future::join_all(
-                $patterns.iter().map(|pattern| $ctx.scan(::patternsleuth::scanner::Pattern::new(pattern).unwrap()))
-            ).await;
-            ::patternsleuth::resolvers::ensure_one(futures.into_iter().flatten())
-        })
-    }};
-
     (@emit_process_inline $name:ident, $body:block) => {{
         let result = $body.map($name);
         if let Err(error) = &result {
@@ -60,7 +67,7 @@ macro_rules! __pattern_resolver {
         $crate::__pattern_resolver!(@emit_header $name);
         ::patternsleuth::resolvers::impl_resolver_singleton!(all, $name, |ctx| async {
             let patterns = [$($pattern),+];
-            $crate::__pattern_resolver!(@scan_unique $name, ctx, patterns)
+            $crate::__pattern_resolver!(@emit_process_inline $name, { $crate::__private::scan_unique(ctx, &patterns).await })
         });
     };
 
@@ -104,7 +111,7 @@ macro_rules! __pattern_resolver {
         ::patternsleuth::resolvers::impl_resolver_singleton!(all, $name, |ctx| async {
             let mut patterns = Vec::<&str>::new();
             $crate::__pattern_resolver!(@selected_patterns $name, patterns, ctx, $enum, {$($key: $entry),+});
-            $crate::__pattern_resolver!(@scan_unique $name, ctx, patterns)
+            $crate::__pattern_resolver!(@emit_process_inline $name, { $crate::__private::scan_unique(ctx, &patterns).await })
         });
     };
 

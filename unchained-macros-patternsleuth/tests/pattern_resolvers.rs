@@ -17,6 +17,13 @@ fn shared_pattern() -> &'static str {
 }
 
 define_pattern_resolver!(Unique, ["AA BB", "11 22"]);
+define_pattern_resolver!(Malformed, ["not hex"]);
+
+#[test]
+fn invalid_byte_pattern_returns_a_resolver_error() {
+    let error = image(&[]).resolve(Malformed::resolver()).unwrap_err().to_string();
+    assert!(error.contains("Malformed") && error.contains("not hex"), "{error}");
+}
 
 mod nested {
 
