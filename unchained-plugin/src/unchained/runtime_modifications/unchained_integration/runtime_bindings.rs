@@ -28,9 +28,9 @@ pub(super) unsafe fn initialize() {
     static STATE: OnceLock<Mutex<State>> = OnceLock::new();
     let Ok(mut state) = STATE.get_or_init(Default::default).try_lock() else { return };
     if crate::NATIVE_READY.get().is_some() { return; }
-    let snapshot = crate::selectors();
+    let platform = unchained_sdk::current_platform();
     let result = unsafe { unchained_sdk::blueprints::initialize(
-        *crate::unchained::startup::BASE_ADDR, snapshot, &mut crate::NativePatchWriter, &mut state.patches,
+        *crate::unchained::startup::BASE_ADDR, platform, &mut crate::NativePatchWriter, &mut state.patches,
     ) };
     match result {
         Ok(()) => {

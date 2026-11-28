@@ -157,6 +157,7 @@ mod tests {
     struct Backend;
 
     impl AddressResolver for Backend {
+        type Selector = ();
         type Context = ();
 
         unsafe fn resolve(&self, _: &()) -> Result<NonZeroUsize, String> {

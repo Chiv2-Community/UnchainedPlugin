@@ -17,6 +17,7 @@ and references cannot be interchanged, and reference lifetimes cannot change.
 Unannotated pointer mutability must match:
 
 ```compile_fail
+# pub type BindingSelector = ();
 use unchained_macros_core::{runtime_bindings, bind_func_detour};
 # unchained_macros_patternsleuth::define_pattern_resolver!(Resolver, ["AA"]);
 struct Native;
@@ -32,6 +33,7 @@ unsafe fn replacement(value: *mut u32) {}
 The annotation cannot change the pointee type:
 
 ```compile_fail
+# pub type BindingSelector = ();
 use unchained_macros_core::{runtime_bindings, bind_func_detour};
 # unchained_macros_patternsleuth::define_pattern_resolver!(Resolver, ["AA"]);
 struct Native;
@@ -47,6 +49,7 @@ unsafe fn replacement(#[mutability_override] value: *mut u64) {}
 Other parameters cannot borrow the override:
 
 ```compile_fail
+# pub type BindingSelector = ();
 use unchained_macros_core::{runtime_bindings, bind_func_detour};
 # unchained_macros_patternsleuth::define_pattern_resolver!(Resolver, ["AA"]);
 struct Native;
@@ -62,6 +65,7 @@ unsafe fn replacement(#[mutability_override] value: *mut u32, other: *mut u32) {
 Nested pointer mutability is part of the pointee type:
 
 ```compile_fail
+# pub type BindingSelector = ();
 use unchained_macros_core::{runtime_bindings, bind_func_detour};
 # unchained_macros_patternsleuth::define_pattern_resolver!(Resolver, ["AA"]);
 struct Native;
@@ -77,6 +81,7 @@ unsafe fn replacement(#[mutability_override] value: *mut *mut u32) {}
 Arity and returns remain exact:
 
 ```compile_fail
+# pub type BindingSelector = ();
 use unchained_macros_core::{runtime_bindings, bind_func_detour};
 # unchained_macros_patternsleuth::define_pattern_resolver!(Resolver, ["AA"]);
 struct Native;
@@ -90,6 +95,7 @@ unsafe fn replacement(#[mutability_override] value: *mut u32) {}
 ```
 
 ```compile_fail
+# pub type BindingSelector = ();
 use unchained_macros_core::{runtime_bindings, bind_func_detour};
 # unchained_macros_patternsleuth::define_pattern_resolver!(Resolver, ["AA"]);
 struct Native;
@@ -105,6 +111,7 @@ unsafe fn replacement(#[mutability_override] value: *mut u32) -> u64 { 0 }
 An override cannot narrow lifetimes, even inside a raw pointee:
 
 ```compile_fail
+# pub type BindingSelector = ();
 use unchained_macros_core::{runtime_bindings, bind_func_detour};
 # unchained_macros_patternsleuth::define_pattern_resolver!(Resolver, ["AA"]);
 struct Native;
@@ -118,6 +125,7 @@ unsafe fn replacement(#[mutability_override] value: *mut &'static u32) {}
 ```
 
 ```compile_fail
+# pub type BindingSelector = ();
 use unchained_macros_core::{runtime_bindings, bind_func_detour};
 # unchained_macros_patternsleuth::define_pattern_resolver!(Resolver, ["AA"]);
 struct Native;
@@ -134,6 +142,7 @@ unsafe fn replacement(#[mutability_override] value: *mut u32, other: &'static u3
 Raw pointers and references cannot be interchanged:
 
 ```compile_fail
+# pub type BindingSelector = ();
 use unchained_macros_core::{runtime_bindings, bind_func_detour};
 # unchained_macros_patternsleuth::define_pattern_resolver!(Resolver, ["AA"]);
 struct Native;
@@ -149,6 +158,7 @@ unsafe fn replacement(#[mutability_override] value: *mut u32) {}
 Reference lifetimes and nested mutability remain strict:
 
 ```compile_fail
+# pub type BindingSelector = ();
 use unchained_macros_core::{runtime_bindings, bind_func_detour};
 # unchained_macros_patternsleuth::define_pattern_resolver!(Resolver, ["AA"]);
 struct Native;
@@ -163,6 +173,7 @@ unsafe fn replacement(#[mutability_override] value: &'static mut u32)
 ```
 
 ```compile_fail
+# pub type BindingSelector = ();
 use unchained_macros_core::{runtime_bindings, bind_func_detour};
 # unchained_macros_patternsleuth::define_pattern_resolver!(Resolver, ["AA"]);
 struct Native;
@@ -178,6 +189,7 @@ unsafe fn replacement(#[mutability_override] value: &mut &u32) {}
 Unannotated references keep their own mutability:
 
 ```compile_fail
+# pub type BindingSelector = ();
 use unchained_macros_core::{runtime_bindings, bind_func_detour};
 # unchained_macros_patternsleuth::define_pattern_resolver!(Resolver, ["AA"]);
 struct Native;

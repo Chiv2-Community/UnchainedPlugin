@@ -2,6 +2,7 @@
 #![feature(arbitrary_self_types_pointers)]
 #![allow(non_snake_case)]
 
+pub type BindingSelector = ();
 mod model {
 
     unchained_macros_patternsleuth::define_pattern_resolver!(DetachedAdd, ["AA"]);

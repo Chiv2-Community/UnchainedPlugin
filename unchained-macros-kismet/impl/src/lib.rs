@@ -20,8 +20,19 @@ fn cfg_attributes(attributes: &[syn::Attribute]) -> impl Iterator<Item = &syn::A
         .filter(|attribute| attribute.path().is_ident("cfg") || attribute.path().is_ident("cfg_attr"))
 }
 
-fn class_path(args: Tokens) -> syn::Result<syn::LitStr> {
-    let owner: syn::LitStr = syn::parse2(args)?;
+fn class_path(args: Tokens) -> syn::Result<(syn::LitStr, Tokens)> {
+    use syn::parse::Parser;
+    let (owner, key) = (|input: syn::parse::ParseStream| {
+        let owner: syn::LitStr = input.parse()?;
+        let key = if input.is_empty() {
+            None
+        } else {
+            input.parse::<syn::Token![,]>()?;
+            Some(input.parse::<syn::Path>()?)
+        };
+        Ok((owner, key))
+    })
+    .parse2(args)?;
 
     if !owner.value().starts_with("/Script/") || !owner.value().contains('.') || owner.value().contains('\0') {
         return Err(syn::Error::new_spanned(
@@ -30,11 +41,12 @@ fn class_path(args: Tokens) -> syn::Result<syn::LitStr> {
         ));
     }
 
-    Ok(owner)
+    let filter = key.map_or_else(|| quote!(None), |key| quote!(Some(|selector| selector == #key)));
+    Ok((owner, filter))
 }
 
 fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
-    let owner = class_path(args)?;
+    let (owner, filter) = class_path(args)?;
 
     let mut implementation: ItemImpl = syn::parse2(item)?;
 
@@ -101,7 +113,7 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
                 ));
             }
 
-            let (metadata, helpers) = exec_bindings::expand_method(&owner, class, method)?;
+            let (metadata, helpers) = exec_bindings::expand_method(&owner, &filter, class, method)?;
 
             items.extend(metadata);
 
@@ -121,20 +133,20 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         declarations.push(quote! {
             #(#cfg)*
             #[allow(non_upper_case_globals)]
-            static #resolver: ::unchained_macros_core::Resolver<::unchained_macros_kismet::KismetReflectionResolver> = {
+            static #resolver: ::unchained_macros_core::Resolver<::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>> = {
                 ::unchained_macros_core::__private::inventory::submit! {
                     &#resolver as &dyn ::unchained_macros_core::__private::ResolverInfo
                 }
                 ::unchained_macros_core::Resolver {
                     name: #resolver_name,
                     implementation: ::unchained_macros_kismet::KismetReflectionResolver::new(#owner, #method_name),
-                    filter: ::core::option::Option::None,
+                    filter: #filter,
                 }
             };
         });
 
         method.attrs.push(syn::parse_quote!(#[bind_resolved_func(
-            ::unchained_macros_kismet::KismetReflectionResolver, &#resolver
+            ::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>, &#resolver
         )]));
 
         items.push(item);

@@ -1,6 +1,7 @@
+pub type BindingSelector = ();
 use std::collections::HashMap;
 use unchained_macros_core::{
-    bind_resolved_func, function_is_bound_for, initialize_bindings_for, require_function_bindings_for, SelectorSnapshot,
+    bind_resolved_func, function_is_bound_for, initialize_bindings_for, require_function_bindings_for,
 };
 
 use unchained_macros_patternsleuth::{OffsetProvider, PatternsleuthResolver, ScanContext};
@@ -15,22 +16,17 @@ unsafe extern "C" fn fixture() -> i32 {
 }
 
 inventory::submit! {
-    OffsetProvider {
-        name: "FixtureOffsets",
-        map: || HashMap::from([("FixtureRead".to_string(), 7)]),
-    }
+    OffsetProvider::new::<crate::BindingSelector>("FixtureOffsets", || HashMap::from([("FixtureRead".to_string(), 7)]))
 }
 
 #[test]
 fn functions_initialize_with_the_host_supplied_base() {
-    let snapshot = SelectorSnapshot::capture_registered().unwrap();
-
     assert!(!function_is_bound_for::<PatternsleuthResolver>("FixtureRead"));
 
     assert!(require_function_bindings_for::<PatternsleuthResolver>(&["FixtureRead"]).is_err());
 
     let missing =
-        unsafe { initialize_bindings_for::<PatternsleuthResolver>(&ScanContext::new(1, &HashMap::new()), &snapshot) }
+        unsafe { initialize_bindings_for::<PatternsleuthResolver>(&ScanContext::new(1, &HashMap::new()), ()) }
             .unwrap_err();
 
     assert!(missing.contains("FixtureRead"));
@@ -40,11 +36,11 @@ fn functions_initialize_with_the_host_supplied_base() {
     let context = ScanContext::new(1, &offsets);
 
     unsafe {
-        initialize_bindings_for::<PatternsleuthResolver>(&context, &snapshot).unwrap();
+        initialize_bindings_for::<PatternsleuthResolver>(&context, ()).unwrap();
     }
 
     unsafe {
-        initialize_bindings_for::<PatternsleuthResolver>(&context, &snapshot).unwrap();
+        initialize_bindings_for::<PatternsleuthResolver>(&context, ()).unwrap();
     }
 
     assert!(function_is_bound_for::<PatternsleuthResolver>("FixtureRead"));

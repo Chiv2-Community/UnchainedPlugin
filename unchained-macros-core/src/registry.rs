@@ -1,7 +1,7 @@
 //! Typed registrations indexed through backend-independent discovery records.
 
 use crate::resolver::ResolverInfo;
-use crate::{AddressResolver, Resolver, SelectorSnapshot};
+use crate::{AddressResolver, Resolver};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     any::{Any, TypeId},
@@ -121,8 +121,7 @@ pub struct PatchRegistration<R: AddressResolver> {
     pub resolver: &'static Resolver<R>,
     pub patch: &'static crate::Patch,
     pub condition: fn() -> bool,
-    pub selector: Option<fn() -> TypeId>,
-    pub applies_to: fn(&dyn Any) -> bool,
+    pub applies_to: fn(R::Selector) -> bool,
     pub validate_group: fn(&[&dyn PatchInfo]) -> Result<(), String>,
 }
 
@@ -131,8 +130,6 @@ pub trait PatchInfo: Any + Send + Sync {
     fn name(&self) -> &'static str;
 
     fn resolver(&self) -> &dyn ResolverInfo;
-
-    fn selector(&self) -> Option<fn() -> TypeId>;
 
     fn applies_to(&self, selection: &dyn Any) -> bool;
 
@@ -148,12 +145,10 @@ impl<R: AddressResolver> PatchInfo for PatchRegistration<R> {
         self.resolver
     }
 
-    fn selector(&self) -> Option<fn() -> TypeId> {
-        self.selector
-    }
-
     fn applies_to(&self, selection: &dyn Any) -> bool {
-        (self.applies_to)(selection)
+        selection
+            .downcast_ref::<R::Selector>()
+            .is_some_and(|s| (self.applies_to)(*s))
     }
 
     fn validate_group(&self, group: &[&dyn PatchInfo]) -> Result<(), String> {
@@ -162,8 +157,8 @@ impl<R: AddressResolver> PatchInfo for PatchRegistration<R> {
 }
 
 impl<R: AddressResolver> PatchRegistration<R> {
-    pub fn supports(&self, snapshot: &SelectorSnapshot) -> bool {
-        snapshot.supports_patch(self)
+    pub fn supports(&self, selector: R::Selector) -> bool {
+        (self.applies_to)(selector)
     }
 }
 

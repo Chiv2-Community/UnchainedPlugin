@@ -1,3 +1,4 @@
+pub type BindingSelector = ();
 use unchained_macros_core::AddressResolver;
 use unchained_macros_kismet::schema::*;
 use unchained_macros_kismet::{kismet_runtime_bindings, ExecEnvironment, FunctionMetadata, KismetContext, Reflection};
@@ -97,7 +98,7 @@ fn exec_resolver_uses_unique_wrapper_not_shared_dummy_body() {
     };
 
     let resolver = unsafe {
-        unchained_macros_kismet::KismetExecResolver::new(
+        unchained_macros_kismet::KismetExecResolver::<()>::new(
             "/Script/Fixture.Library",
             "PrintWarning",
             &[Parameter {
@@ -126,7 +127,7 @@ fn ambiguous_exec_wrapper_is_rejected_before_attachment() {
     };
 
     let resolver = unsafe {
-        unchained_macros_kismet::KismetExecResolver::new(
+        unchained_macros_kismet::KismetExecResolver::<()>::new(
             "/Script/Fixture.Library",
             "PrintWarning",
             &[Parameter {

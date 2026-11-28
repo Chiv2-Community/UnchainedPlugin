@@ -26,7 +26,7 @@ impl UKismetSystemLibrary {
 
 // Verified unique exec wrappers in the supported Steam build. These markers
 // expose VM observations, not native-call ABIs or detourable folded bodies.
-#[unchained_macros_kismet::kismet_runtime_bindings("/Script/Engine.KismetSystemLibrary")]
+#[unchained_macros_kismet::kismet_runtime_bindings("/Script/Engine.KismetSystemLibrary", crate::PlatformType::STEAM)]
 impl UKismetSystemLibrary {
     #[dummy]
     pub unsafe fn PrintWarning(message: &FString) {}

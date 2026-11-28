@@ -20,25 +20,32 @@ impl ScanContext {
     }
 }
 
-pub struct PatternsleuthResolver {
+pub struct PatternsleuthResolver<S = ()> {
+    marker: std::marker::PhantomData<S>,
     pub key: &'static str,
     pub named: Option<NamedResolver>,
 }
 
-impl PatternsleuthResolver {
+impl<S> PatternsleuthResolver<S> {
     pub const fn named(named: NamedResolver) -> Self {
         Self {
+            marker: std::marker::PhantomData,
             key: named.name,
             named: Some(named),
         }
     }
 
     pub const fn offset(key: &'static str) -> Self {
-        Self { key, named: None }
+        Self {
+            key,
+            named: None,
+            marker: std::marker::PhantomData,
+        }
     }
 }
 
-impl AddressResolver for PatternsleuthResolver {
+impl<S: Selector> AddressResolver for PatternsleuthResolver<S> {
+    type Selector = S;
     type Context = ScanContext;
 
     unsafe fn resolve(&self, context: &ScanContext) -> Result<NonZeroUsize, String> {
@@ -54,14 +61,30 @@ impl AddressResolver for PatternsleuthResolver {
 }
 
 pub struct RequiredResolver {
+    pub backend: fn() -> std::any::TypeId,
     pub name: &'static str,
 }
 
 pub struct OffsetProvider {
+    selector: fn() -> std::any::TypeId,
     pub name: &'static str,
     pub map: fn() -> HashMap<String, u64>,
 }
 
+impl OffsetProvider {
+    pub const fn new<S: Selector>(name: &'static str, map: fn() -> HashMap<String, u64>) -> Self {
+        Self {
+            selector: std::any::TypeId::of::<S>,
+            name,
+            map,
+        }
+    }
+    pub fn for_selector<S: Selector>() -> impl Iterator<Item = &'static Self> {
+        inventory::iter::<Self>
+            .into_iter()
+            .filter(|p| (p.selector)() == std::any::TypeId::of::<S>())
+    }
+}
 inventory::collect!(RequiredResolver);
 
 inventory::collect!(OffsetProvider);
@@ -75,26 +98,27 @@ macro_rules! define_offset_resolver {
         pub struct $name;
 
         impl ::unchained_macros_core::ResolverDeclaration for $name {
-            type Backend = $crate::PatternsleuthResolver;
+            type Backend = $crate::PatternsleuthResolver<crate::BindingSelector>;
 
             const NAME: &'static str = stringify!($name);
 
             const UNRESTRICTED: bool = true;
 
             const DESCRIPTOR: &'static ::unchained_macros_core::Resolver<Self::Backend> = {
-                static DESCRIPTOR: ::unchained_macros_core::Resolver<$crate::PatternsleuthResolver> =
-                    ::unchained_macros_core::Resolver {
-                        name: stringify!($name),
-                        implementation: $crate::PatternsleuthResolver::offset(stringify!($name)),
-                        filter: None,
-                    };
+                static DESCRIPTOR: ::unchained_macros_core::Resolver<
+                    $crate::PatternsleuthResolver<crate::BindingSelector>,
+                > = ::unchained_macros_core::Resolver {
+                    name: stringify!($name),
+                    implementation: $crate::PatternsleuthResolver::offset(stringify!($name)),
+                    filter: None,
+                };
 
                 &DESCRIPTOR
             };
         }
 
-        impl<E: ::unchained_macros_core::SelectionKey> ::unchained_macros_core::ResolverSelection<E> for $name {
-            const SELECTIONS: &'static [(E, bool)] = &[];
+        impl ::unchained_macros_core::ResolverSelection<crate::BindingSelector> for $name {
+            const SELECTIONS: &'static [(crate::BindingSelector, bool)] = &[];
         }
 
         $crate::__private::inventory::submit! {
@@ -107,16 +131,14 @@ macro_rules! define_offset_resolver {
 #[macro_export]
 macro_rules! require_resolver {
     ($name:ident) => {
-        $crate::__private::inventory::submit! { $crate::RequiredResolver { name: stringify!($name) } }
+        $crate::__private::inventory::submit! { $crate::RequiredResolver { name: stringify!($name), backend: ::std::any::TypeId::of::<<$name as ::unchained_macros_core::ResolverDeclaration>::Backend> } }
     };
 }
 
-pub fn startup_resolvers(snapshot: &SelectorSnapshot) -> Result<Vec<&'static NamedResolver>, String> {
-    snapshot.validate_registered()?;
+pub fn startup_resolvers<S: Selector>(selector: S) -> Result<Vec<&'static NamedResolver>, String> {
+    validate_patch_registrations::<PatternsleuthResolver<S>>()?;
 
-    validate_patch_registrations()?;
-
-    let declared: Vec<_> = resolver_inventory_for::<PatternsleuthResolver>()
+    let declared: Vec<_> = resolver_inventory_for::<PatternsleuthResolver<S>>()
         .filter_map(|resolver| resolver.implementation.named.as_ref())
         .collect();
 
@@ -124,26 +146,23 @@ pub fn startup_resolvers(snapshot: &SelectorSnapshot) -> Result<Vec<&'static Nam
 
     let names = inventory::iter::<RequiredResolver>
         .into_iter()
+        .filter(|root| (root.backend)() == std::any::TypeId::of::<PatternsleuthResolver<S>>())
         .map(|root| root.name)
-        .chain(
-            inventory::iter::<&'static ValueBinding>
-                .into_iter()
-                .map(|entry| entry.name()),
-        );
+        .chain(value_inventory_for::<S>().map(|v| v.name()));
 
     let mut roots = select(names, &declared, &available)?;
 
-    roots.retain(|resolver| snapshot.supports_resolver_for::<PatternsleuthResolver>(resolver.name));
+    roots.retain(|resolver| supports_resolver_for::<PatternsleuthResolver<S>>(selector, resolver.name));
 
     roots.extend(
-        binding_inventory_for::<PatternsleuthResolver>()
-            .filter(|entry| entry.supports(snapshot))
+        binding_inventory_for::<PatternsleuthResolver<S>>()
+            .filter(|entry| entry.supports(selector))
             .filter_map(|entry| entry.resolver.implementation.named.as_ref()),
     );
 
     roots.extend(
-        patch_inventory_for::<PatternsleuthResolver>()
-            .filter(|entry| snapshot.supports_patch(*entry))
+        patch_inventory_for::<PatternsleuthResolver<S>>()
+            .filter(|entry| entry.supports(selector) && entry.resolver.supports(selector))
             .filter_map(|entry| entry.resolver.implementation.named.as_ref()),
     );
 

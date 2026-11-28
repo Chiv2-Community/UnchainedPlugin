@@ -1,6 +1,6 @@
 #![cfg_attr(feature = "server_registration", feature(ip))]
 #![feature(arbitrary_self_types_pointers)]
-use unchained_macros_core::SelectorSnapshot;
+use unchained_macros_patternsleuth::PatternsleuthResolver;
 
 #[macro_use]
 extern crate unchained_log4rs;
@@ -24,12 +24,6 @@ use crate::unchained::tools::hook_globals::{cli_args, globals, init_globals, CLI
 use serenity::all::ChannelId;
 
 
-
-static CURRENT_SELECTORS: OnceLock<SelectorSnapshot> = OnceLock::new();
-
-fn selectors() -> &'static SelectorSnapshot {
-    CURRENT_SELECTORS.get().expect("Selectors must be captured before startup")
-}
 
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
@@ -84,7 +78,7 @@ unsafe extern "system" fn main_thread_adapter(info: *mut std::ffi::c_void) -> u3
 }
 
 fn rust_main(input: BuildInfo) {
-    match resolver_cache::rescan_if_needed(selectors(), Some(&input)) {
+    match resolver_cache::rescan_if_needed(unchained_sdk::current_platform(), Some(&input)) {
         Ok(info) if info != input => {
             sinfo!("Build info saved. Please restart the application.");
             std::process::exit(-67);
@@ -101,35 +95,27 @@ fn rust_main(input: BuildInfo) {
     sinfo!("Unchained Sleuth initialized.");
 }
 
-fn initialize_native_runtime(info: &BuildInfo) {
-    static APPLIED: AtomicBool = AtomicBool::new(false);
-    if APPLIED.load(Ordering::Relaxed) {
-        swarn!("Patches already applied");
-        return;
-    }
-
-    let snapshot = selectors();
-    if info.needs_scan(snapshot) {
+fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
+    if info.needs_scan(platform) {
         sinfo!("Missing signatures; deferring initialization until scan and restart");
         return;
     }
     let offsets = info.offsets();
-    let enabled = |name: &str| snapshot.supports_resolver_for::<unchained_macros_patternsleuth::PatternsleuthResolver>(name);
+    let enabled = |name: &str| unchained_macros_core::supports_resolver_for::<PatternsleuthResolver<PlatformType>>(platform, name);
     let context = unchained_macros_patternsleuth::ScanContext::new(*unchained::startup::BASE_ADDR, offsets);
-    unsafe { unchained_macros_core::initialize_value_bindings_where(*unchained::startup::BASE_ADDR, offsets, enabled); }
-    if let Err(error) = unsafe { unchained_macros_core::initialize_bindings_for::<unchained_macros_patternsleuth::PatternsleuthResolver>(&context, snapshot) } {
+    unsafe { unchained_macros_core::initialize_value_bindings_where::<PlatformType>(*unchained::startup::BASE_ADDR, offsets, enabled); }
+    if let Err(error) = unsafe { unchained_macros_core::initialize_bindings_for::<PatternsleuthResolver<PlatformType>>(&context, platform) } {
         serror!("Failed to bind native functions: {}", error);
         std::process::exit(-67);
     }
-    if let Err(error) = unsafe { apply_patches::<unchained_macros_patternsleuth::PatternsleuthResolver>(&context, snapshot, &mut unchained_macros_core::PatchState::default()) } {
+    if let Err(error) = unsafe { apply_patches::<PatternsleuthResolver<PlatformType>>(&context, platform, &mut unchained_macros_core::PatchState::default()) } {
         serror!("Failed to apply patches: {}", error);
         std::process::exit(-67);
     }
-    if let Err(error) = unsafe { unchained_macros_core::attach_hooks_for::<unchained_macros_patternsleuth::PatternsleuthResolver>(snapshot) } {
+    if let Err(error) = unsafe { unchained_macros_core::attach_hooks_for::<PatternsleuthResolver<PlatformType>>(platform) } {
         serror!("Failed to attach hooks: {}", error);
         std::process::exit(-67);
     }
-    APPLIED.store(true, Ordering::Relaxed);
     sinfo!("Applied patches and hooks in preinit");
 }
 
@@ -162,10 +148,8 @@ fn preinit_rustlib() -> BuildInfo {
         PlatformType::STEAM
     };
     PLATFORM.set(platform).expect("Platform already set");
-    CURRENT_SELECTORS.set(SelectorSnapshot::capture_registered().expect("Failed to capture selector providers"))
-        .expect("Selectors already captured");
-    let info = resolver_cache::load_current(selectors());
-    initialize_native_runtime(&info);
+    let info = resolver_cache::load_current(platform);
+    initialize_native_runtime(&info, platform);
     info
 }
 
@@ -351,9 +335,9 @@ impl unchained_macros_core::PatchWriter for NativePatchWriter {
 }
 
 /// Apply named patches through the existing native memory-protection backend.
-unsafe fn apply_patches<R: unchained_macros_core::AddressResolver>(context: &R::Context, snapshot: &SelectorSnapshot, state: &mut unchained_macros_core::PatchState) -> Result<(), String> {
+unsafe fn apply_patches<R: unchained_macros_core::AddressResolver>(context: &R::Context, platform: R::Selector, state: &mut unchained_macros_core::PatchState) -> Result<(), String> {
     let results = unsafe { unchained_macros_core::apply_patches_for::<R, _>(
-        context, snapshot, &mut NativePatchWriter, state,
+        context, platform, &mut NativePatchWriter, state,
     ) }?;
     for result in results {
         if result.applied {

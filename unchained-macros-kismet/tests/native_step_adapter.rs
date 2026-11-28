@@ -2,6 +2,7 @@
 #![feature(arbitrary_self_types_pointers)]
 #![allow(non_snake_case, dead_code)]
 
+pub type BindingSelector = ();
 use std::ffi::c_void;
 
 pub struct FFrame;

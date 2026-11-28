@@ -1,6 +1,7 @@
 //! Native source: <https://github.com/EpicGames/UnrealEngine/blob/4.25-plus/Engine/Source/Test/Public/Fixture.h>.
 #![allow(non_snake_case, dead_code)]
 
+pub type BindingSelector = ();
 use unchained_macros_core::{bind_resolved_func, runtime_bindings, Resolver, ResolverDeclaration};
 use unchained_macros_kismet::{kismet_runtime_bindings, KismetReflectionResolver};
 

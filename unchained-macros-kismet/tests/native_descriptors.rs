@@ -1,6 +1,7 @@
 //! Compile reflection bindings without generated resolver marker types.
 #![allow(non_snake_case, non_camel_case_types, non_upper_case_globals, dead_code)]
 
+pub type BindingSelector = ();
 use unchained_macros_core as core;
 use unchained_macros_kismet::{kismet_runtime_bindings, KismetExecResolver, KismetReflectionResolver};
 

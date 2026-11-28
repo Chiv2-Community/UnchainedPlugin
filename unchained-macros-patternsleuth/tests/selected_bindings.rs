@@ -1,3 +1,4 @@
+pub type BindingSelector = Mode;
 use std::collections::HashMap;
 use unchained_macros_core::{
     bind_resolved_func, bind_resolved_value, function_is_bound_for, initialize_bindings_for,
@@ -8,15 +9,9 @@ use unchained_macros_patternsleuth::{define_pattern_resolver, PatternsleuthResol
 
 #[unchained_macros_core::resolver_selection_key(require = [Allow, Deny])]
 
-enum Mode {
+pub enum Mode {
     Allow,
     Deny,
-}
-
-impl unchained_macros_core::ResolverSelector for Mode {
-    fn current() -> Self {
-        Self::Allow
-    }
 }
 
 define_pattern_resolver!(Enabled, {
@@ -68,23 +63,24 @@ fn disabled_bindings_are_not_initialized(cached: bool) {
         offsets.insert("DisabledValue".into(), (&raw const VALUE) as u64 - 1);
     }
 
-    let snapshot = unchained_macros_core::SelectorSnapshot::from_selection(Mode::Allow).unwrap();
+    let selector = Mode::Allow;
 
-    let applicable = |name: &str| snapshot.supports_resolver_for::<PatternsleuthResolver>(name);
+    let applicable =
+        |name: &str| unchained_macros_core::supports_resolver_for::<PatternsleuthResolver<Mode>>(selector, name);
 
     unsafe {
-        initialize_bindings_for::<PatternsleuthResolver>(&ScanContext::new(1, &offsets), &snapshot).unwrap();
+        initialize_bindings_for::<PatternsleuthResolver<Mode>>(&ScanContext::new(1, &offsets), selector).unwrap();
 
-        initialize_value_bindings_where(1, &offsets, applicable);
+        initialize_value_bindings_where::<BindingSelector>(1, &offsets, applicable);
 
         assert_eq!(enabled(), 42);
 
         assert_eq!(enabled_value(), 7);
     }
 
-    assert!(function_is_bound_for::<PatternsleuthResolver>("Enabled"));
+    assert!(function_is_bound_for::<PatternsleuthResolver<Mode>>("Enabled"));
 
-    assert!(!function_is_bound_for::<PatternsleuthResolver>("Disabled"));
+    assert!(!function_is_bound_for::<PatternsleuthResolver<Mode>>("Disabled"));
 
     assert!(std::panic::catch_unwind(|| unsafe { disabled() }).is_err());
 

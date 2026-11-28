@@ -1,5 +1,6 @@
 #![feature(arbitrary_self_types_pointers)]
 
+pub type BindingSelector = ();
 use unchained_macros_core::{runtime_bindings, NativeTarget};
 
 unchained_macros_patternsleuth::define_pattern_resolver!(Add, ["AA"]);

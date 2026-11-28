@@ -161,6 +161,6 @@ Use `bind_resolved_value(Resolver, Address)` for inline storage, or `Value` for 
 pointer slot. Static bindings expose `NativeGlobal<T>::read()` returning a raw
 pointer. Read explicitly at each use; dispatch methods through rust-ctables or
 the native type's ordinary methods. No target opt-in or generated forwarding is needed.
-Initialize registered values with `initialize_value_bindings_where`, filtered by the frozen snapshot.
+Initialize registered values with `initialize_value_bindings_where`, filtered by their typed selector.
 Keep native spelling, synchronization, and declaring-header placement; never
 cache the pointee of a replaceable slot.

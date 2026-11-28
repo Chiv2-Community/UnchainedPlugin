@@ -1,5 +1,6 @@
 #![feature(arbitrary_self_types_pointers)]
 
+pub type BindingSelector = ();
 use std::sync::atomic::{AtomicUsize, Ordering};
 use unchained_macros_core::{bind_resolved_value, initialize_value_bindings, runtime_bindings};
 
@@ -83,7 +84,7 @@ fn static_globals_reload_pointer_slots_and_preserve_inline_storage() {
 
     // The registry does not dereference the slot during binding.
     unsafe {
-        initialize_value_bindings(1, &offsets);
+        initialize_value_bindings::<BindingSelector>(1, &offsets);
     }
 
     unsafe extern "C" fn probe(allocator: *const TestAllocator) -> usize {
@@ -96,7 +97,7 @@ fn static_globals_reload_pointer_slots_and_preserve_inline_storage() {
                 1,
                 &std::collections::HashMap::from([("Probe".into(), (probe as *const () as usize - 1) as u64)]),
             ),
-            &unchained_macros_core::SelectorSnapshot::capture_registered().unwrap(),
+            (),
         )
         .unwrap();
     }

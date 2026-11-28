@@ -1,5 +1,6 @@
 #![feature(arbitrary_self_types_pointers)]
 
+pub type BindingSelector = ();
 use unchained_macros_core::bind_resolved_func;
 
 mod resolvers {

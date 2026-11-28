@@ -7,7 +7,7 @@ use std::{
     io::{BufReader, BufWriter, Write},
     path::{Path, PathBuf},
 };
-use unchained_macros_core::SelectorIdentity;
+pub(super) const FORMAT_VERSION: u32 = 2;
 use unchained_sdk::PlatformType;
 
 pub(super) fn executable_crc() -> std::io::Result<u32> {
@@ -25,12 +25,11 @@ fn expand_env_path(path: &str) -> Option<PathBuf> {
     None
 }
 
-pub(super) fn get_build_path(crc: u32, platform_type: PlatformType, selectors: &[SelectorIdentity]) -> Option<PathBuf> {
+pub(super) fn get_build_path(crc: u32, platform_type: PlatformType) -> Option<PathBuf> {
     let platform_str = platform_type.to_string();
-    let selector_crc = crc32c::crc32c(&serde_json::to_vec(selectors).expect("selector identities serialize"));
     expand_env_path(&format!(
-        r"%LOCALAPPDATA%\Chivalry 2\Saved\Config\{}-{:08x}-{:08x}.build.json",
-        platform_str, crc, selector_crc,
+        r"%LOCALAPPDATA%\Chivalry 2\Saved\Config\{}-{:08x}-v{}.build.json",
+        platform_str, crc, FORMAT_VERSION,
     ))
 }
 

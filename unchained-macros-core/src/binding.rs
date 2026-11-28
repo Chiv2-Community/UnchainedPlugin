@@ -103,8 +103,8 @@ impl<R: crate::AddressResolver> FunctionBinding<R> {
         self.resolver.name
     }
 
-    pub fn supports(&self, snapshot: &crate::SelectorSnapshot) -> bool {
-        self.resolver.supports(snapshot)
+    pub fn supports(&self, selector: R::Selector) -> bool {
+        self.resolver.supports(selector)
     }
 
     /// Original-call address, bypassing this target's registered replacement.
@@ -207,13 +207,11 @@ pub fn binding_inventory_for<R: crate::AddressResolver>() -> impl Iterator<Item 
 /// Initialize before native calls or detour attachment.
 pub unsafe fn initialize_bindings_for<R: crate::AddressResolver>(
     context: &R::Context,
-    snapshot: &crate::SelectorSnapshot,
+    selector: R::Selector,
 ) -> Result<(), String> {
-    snapshot.validate_registered()?;
-
     let mut resolved = Vec::new();
 
-    for binding in binding_inventory_for::<R>().filter(|binding| binding.supports(snapshot)) {
+    for binding in binding_inventory_for::<R>().filter(|binding| binding.supports(selector)) {
         let address = unsafe { binding.resolver.implementation.resolve(context) }
             .map_err(|error| format!("Binding {} ({}): {error}", binding.name(), binding.resolver_name()))?;
 
@@ -344,16 +342,39 @@ impl<T> NativeGlobal<T> {
     }
 }
 
-inventory::collect!(&'static ValueBinding);
+/// A named upstream data resolver belongs to its declaring crate's scan selector.
+pub struct ValueRegistration {
+    binding: &'static ValueBinding,
+    selector: fn() -> std::any::TypeId,
+}
+impl ValueRegistration {
+    pub const fn new<S: crate::Selector>(binding: &'static ValueBinding) -> Self {
+        Self {
+            binding,
+            selector: std::any::TypeId::of::<S>,
+        }
+    }
+}
+inventory::collect!(ValueRegistration);
+
+pub fn value_inventory_for<S: crate::Selector>() -> impl Iterator<Item = &'static ValueBinding> {
+    inventory::iter::<ValueRegistration>
+        .into_iter()
+        .filter(|v| (v.selector)() == std::any::TypeId::of::<S>())
+        .map(|v| v.binding)
+}
 
 /// Bind every required native value from cached or scanned module-relative offsets.
 ///
 /// # Safety
 /// Each resolved slot must satisfy its generated accessor's type/lifetime and
 /// synchronization contract. This binds addresses, not their current contents.
-pub unsafe fn initialize_value_bindings(base: usize, offsets: &std::collections::HashMap<String, u64>) {
+pub unsafe fn initialize_value_bindings<S: crate::Selector>(
+    base: usize,
+    offsets: &std::collections::HashMap<String, u64>,
+) {
     unsafe {
-        initialize_value_bindings_where(base, offsets, |_| true);
+        initialize_value_bindings_where::<S>(base, offsets, |_| true);
     }
 }
 
@@ -362,15 +383,12 @@ pub unsafe fn initialize_value_bindings(base: usize, offsets: &std::collections:
 ///
 /// # Safety
 /// The contracts of [`initialize_value_bindings`] apply to accepted bindings.
-pub unsafe fn initialize_value_bindings_where(
+pub unsafe fn initialize_value_bindings_where<S: crate::Selector>(
     base: usize,
     offsets: &std::collections::HashMap<String, u64>,
     enabled: impl Fn(&str) -> bool,
 ) {
-    for binding in inventory::iter::<&'static ValueBinding>
-        .into_iter()
-        .filter(|binding| enabled(binding.name()))
-    {
+    for binding in value_inventory_for::<S>().filter(|binding| enabled(binding.name())) {
         let offset = offsets.get(binding.name()).unwrap_or_else(|| {
             panic!(
                 "Required native value {} could not be resolved; no offset is available",
@@ -384,8 +402,7 @@ pub unsafe fn initialize_value_bindings_where(
     }
 }
 
-pub fn is_required_value(name: &str) -> bool {
-    inventory::iter::<&'static ValueBinding>
-        .into_iter()
-        .any(|binding| binding.name() == name)
+/// Returns whether a value binding with this name is registered for selector type `S`.
+pub fn has_value_binding<S: crate::Selector>(name: &str) -> bool {
+    value_inventory_for::<S>().any(|binding| binding.name() == name)
 }

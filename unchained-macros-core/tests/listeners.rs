@@ -60,6 +60,7 @@ impl<E: Copy + Send + Sync + 'static, X: Copy + Send + Sync + 'static, R: Addres
 struct Backend;
 
 impl AddressResolver for Backend {
+    type Selector = ();
     type Context = ();
 
     unsafe fn resolve(&self, _: &()) -> Result<NonZeroUsize, String> {
@@ -126,7 +127,7 @@ fn entry_owner_rejects_other_kinds_and_preserves_bypass() {
     let entry = &__UNCHAINED_REGISTRATION_native_entry;
     let exit = &__UNCHAINED_REGISTRATION_native_exit;
     let hook = &__UNCHAINED_REGISTRATION_replacement;
-    assert!(validate_callback_registrations_for::<Backend>(&SelectorSnapshot::default()).is_err());
+    assert!(validate_callback_registrations_for::<Backend>(()).is_err());
     assert!(unsafe { entry.attach() }.is_err());
     unsafe {
         binding
@@ -144,6 +145,7 @@ fn entry_owner_rejects_other_kinds_and_preserves_bypass() {
     struct OtherBackend;
 
     impl AddressResolver for OtherBackend {
+        type Selector = ();
         type Context = ();
 
         unsafe fn resolve(&self, _: &()) -> Result<NonZeroUsize, String> {
@@ -228,6 +230,7 @@ macro_rules! fixture_resolver {
         struct Backend;
 
         impl AddressResolver for Backend {
+            type Selector = ();
             type Context = ();
 
             unsafe fn resolve(&self, _: &()) -> Result<NonZeroUsize, String> {
@@ -301,7 +304,7 @@ mod backend_specific {
 
     #[test]
     fn observation_only_target_does_not_need_native_function_or_callable_method() {
-        validate_callback_registrations_for::<Backend>(&SelectorSnapshot::default()).unwrap();
+        validate_callback_registrations_for::<Backend>(()).unwrap();
 
         for listener in listener_inventory_for::<Backend>() {
             unsafe {
@@ -364,13 +367,13 @@ mod duplicate_discovery {
     #[bind_func_exit_listener(VmOnly::call)]
     unsafe fn second_exit(_result: &u32) {}
 
-    unsafe fn host_loop(snapshot: &SelectorSnapshot, preflight: bool) -> Result<(), Box<dyn std::error::Error>> {
+    unsafe fn host_loop(selector: (), preflight: bool) -> Result<(), Box<dyn std::error::Error>> {
         if preflight {
-            validate_callback_registrations_for::<Backend>(snapshot)?;
+            validate_callback_registrations_for::<Backend>(selector)?;
         }
 
         for listener in listener_inventory_for::<Backend>() {
-            if !listener.resolver().supports(snapshot) || listener.is_attached() {
+            if listener.is_attached() {
                 continue;
             }
 
@@ -384,9 +387,7 @@ mod duplicate_discovery {
 
     #[test]
     fn host_discovery_rejects_duplicates_before_attachment_and_never_steals_status() {
-        let snapshot = SelectorSnapshot::default();
-
-        let error = unsafe { host_loop(&snapshot, true) }.unwrap_err().to_string();
+        let error = unsafe { host_loop((), true) }.unwrap_err().to_string();
 
         assert!(error.contains("Only one callback per method"), "{error}");
 
@@ -405,7 +406,7 @@ mod duplicate_discovery {
 
         assert_eq!(ATTACHMENTS.load(Ordering::SeqCst), 1);
 
-        let error = unsafe { host_loop(&snapshot, false) }.unwrap_err().to_string();
+        let error = unsafe { host_loop((), false) }.unwrap_err().to_string();
 
         assert!(error.contains("Only one"), "{error}");
 
@@ -635,7 +636,7 @@ mod local_hygiene {
                 .initialize_address(NonZeroUsize::new(original as *const () as usize).unwrap())
                 .unwrap();
 
-            validate_callback_registrations_for::<Backend>(&SelectorSnapshot::default()).unwrap();
+            validate_callback_registrations_for::<Backend>(()).unwrap();
 
             for listener in listener_inventory_for::<Backend>() {
                 listener.attach().unwrap();

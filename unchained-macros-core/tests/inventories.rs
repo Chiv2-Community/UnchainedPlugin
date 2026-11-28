@@ -12,6 +12,7 @@ macro_rules! backend {
             pub struct Backend;
 
             impl bindings::AddressResolver for Backend {
+                type Selector = ();
                 type Context = $context;
 
                 unsafe fn resolve(&self, _: &Self::Context) -> Result<std::num::NonZeroUsize, String> {
@@ -52,7 +53,7 @@ macro_rules! backend {
                 resolver: &RESOLVER,
                 condition: || true,
                 patch: &EDIT,
-                selector: None,
+
                 applies_to: |_| true,
                 validate_group: |_| Ok(()),
             };
@@ -166,7 +167,5 @@ fn erased_queries_preserve_concrete_identity_and_do_not_invoke_native_work() {
 
     assert!(!bindings::detour_is_attached("SameHook"));
 
-    bindings::validate_patch_registrations().unwrap();
-
-    bindings::SelectorSnapshot::default().validate_registered().unwrap();
+    bindings::validate_patch_registrations::<first::Backend>().unwrap();
 }

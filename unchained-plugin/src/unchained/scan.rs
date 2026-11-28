@@ -4,13 +4,12 @@ use patternsleuth::resolvers::NamedResolver;
 
 use std::process;
 use anyhow::{Context, Result};
-use unchained_macros_core::SelectorSnapshot;
-use unchained_macros_patternsleuth::SelectorSnapshotExt;
+use unchained_sdk::PlatformType;
+use unchained_macros_patternsleuth::SelectorContextExt;
 
-pub fn scan(snapshot: &SelectorSnapshot, resolvers_to_scan: Vec<&'static NamedResolver>) -> Result<HashMap<String, u64>> {
+pub fn scan(platform: PlatformType, resolvers_to_scan: Vec<&'static NamedResolver>) -> Result<HashMap<String, u64>> {
     let pid = process::id() as i32;
 
-    snapshot.validate_registered().map_err(anyhow::Error::msg)?;
 
     if resolvers_to_scan.is_empty() {
         sinfo!("All signatures already found");
@@ -36,7 +35,7 @@ pub fn scan(snapshot: &SelectorSnapshot, resolvers_to_scan: Vec<&'static NamedRe
     sdebug!("GAME '{:?}' '{:x?}'", game_name, exe.base_address);
 
     let resolution = tracing::info_span!("scan", game = game_name)
-        .in_scope(|| snapshot.resolve_many(&exe, &dyn_resolvers));
+        .in_scope(|| platform.resolve_many(&exe, &dyn_resolvers));
 
     // get Names and offsets from resolution
     let mut offsets = HashMap::new();
@@ -57,12 +56,12 @@ pub fn scan(snapshot: &SelectorSnapshot, resolvers_to_scan: Vec<&'static NamedRe
                 offsets.insert(resolver.name.to_string(), (val-base) & 0xFFFFFFF);
             }
         }
-        if unchained_macros_core::is_required_value(resolver.name) && !offsets.contains_key(resolver.name) {
+        if unchained_macros_core::has_value_binding::<PlatformType>(resolver.name) && !offsets.contains_key(resolver.name) {
             panic!("Required native value {} could not be resolved: {resolution:?}", resolver.name);
         }
     }
 
-    for p in inventory::iter::<unchained_macros_patternsleuth::OffsetProvider> {
+    for p in unchained_macros_patternsleuth::OffsetProvider::for_selector::<PlatformType>() {
         let map: HashMap<String, u64> = (p.map)();
         sinfo!("Offset Registry '{}': {} entries", p.name, map.len());
         for (k, v) in map.iter() {

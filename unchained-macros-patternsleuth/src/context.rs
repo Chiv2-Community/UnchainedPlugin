@@ -1,4 +1,4 @@
-//! Frozen selector snapshots shared by a Patternsleuth evaluation context.
+//! Pass a typed selector into the upstream evaluator, which accepts only function pointers.
 
 use patternsleuth::resolvers::futures::future::{join_all, BoxFuture};
 use patternsleuth::{
@@ -6,33 +6,34 @@ use patternsleuth::{
     resolvers::{AsyncContext, DynResolverFactory, Resolution, ResolverFactory},
 };
 
+use std::any::Any;
 use std::{cell::RefCell, sync::Arc};
-use unchained_macros_core::SelectorSnapshot;
+use unchained_macros_core::Selector;
 
-pub trait SelectorSnapshotExt {
-    fn eval<'env, F, T: Send + Sync>(&self, image: &'env Image<'_>, f: F) -> T
+pub trait SelectorContextExt: Selector {
+    fn eval<'env, F, T: Send + Sync>(self, image: &'env Image<'_>, f: F) -> T
     where
         F: for<'ctx> FnOnce(&'ctx AsyncContext<'env>) -> BoxFuture<'ctx, T> + Send + Sync + 'env;
 
     fn resolve_many(
-        &self,
+        self,
         image: &Image<'_>,
         resolvers: &[fn() -> &'static DynResolverFactory],
     ) -> Vec<patternsleuth::resolvers::Result<Arc<dyn Resolution>>>;
 }
 
-impl SelectorSnapshotExt for SelectorSnapshot {
-    fn eval<'env, F, T: Send + Sync>(&self, image: &'env Image<'_>, f: F) -> T
+impl<S: Selector> SelectorContextExt for S {
+    fn eval<'env, F, T: Send + Sync>(self, image: &'env Image<'_>, f: F) -> T
     where
         F: for<'ctx> FnOnce(&'ctx AsyncContext<'env>) -> BoxFuture<'ctx, T> + Send + Sync + 'env,
     {
-        let _scope = SnapshotScope(ACTIVE_SNAPSHOT.with(|active| active.replace(Some(self.clone()))));
+        let _scope = SelectorScope(ACTIVE_SELECTOR.with(|active| active.replace(Some(Box::new(self)))));
 
         patternsleuth::resolvers::eval(image, |ctx| {
             Box::pin(async move {
-                context_snapshot(ctx)
+                context_selector::<S>(ctx)
                     .await
-                    .expect("explicit snapshot seed must be available");
+                    .expect("explicit selector must be available");
 
                 f(ctx).await
             })
@@ -40,7 +41,7 @@ impl SelectorSnapshotExt for SelectorSnapshot {
     }
 
     fn resolve_many(
-        &self,
+        self,
         image: &Image<'_>,
         resolvers: &[fn() -> &'static DynResolverFactory],
     ) -> Vec<patternsleuth::resolvers::Result<Arc<dyn Resolution>>> {
@@ -52,31 +53,37 @@ impl SelectorSnapshotExt for SelectorSnapshot {
     }
 }
 
+// Patternsleuth's synchronous eval drives its futures on a local executor. Seed the
+// context once; transitive resolvers read the same typed value from its cache.
 thread_local! {
-    static ACTIVE_SNAPSHOT: RefCell<Option<SelectorSnapshot>> = const { RefCell::new(None) };
+    static ACTIVE_SELECTOR: RefCell<Option<Box<dyn Any>>> = const { RefCell::new(None) };
 }
-
-struct SnapshotScope(Option<SelectorSnapshot>);
-
-impl Drop for SnapshotScope {
+struct SelectorScope(Option<Box<dyn Any>>);
+impl Drop for SelectorScope {
     fn drop(&mut self) {
-        ACTIVE_SNAPSHOT.with(|active| active.replace(self.0.take()));
+        ACTIVE_SELECTOR.with(|active| active.replace(self.0.take()));
     }
 }
-
-static SNAPSHOT: ResolverFactory<SelectorSnapshot> = ResolverFactory {
-    name: "SelectorSnapshot",
-    factory: |_| {
-        Box::pin(async {
-            ACTIVE_SNAPSHOT
-                .with(|active| active.borrow().clone())
-                .map_or_else(SelectorSnapshot::capture_registered, Ok)
-                .map_err(patternsleuth::resolvers::ResolveError::new_msg)
-        })
-    },
-};
-
 #[doc(hidden)]
-pub async fn context_snapshot(ctx: &AsyncContext<'_>) -> patternsleuth::resolvers::Result<Arc<SelectorSnapshot>> {
-    ctx.resolve(&SNAPSHOT).await
+pub async fn context_selector<S: Selector>(ctx: &AsyncContext<'_>) -> patternsleuth::resolvers::Result<S> {
+    struct Selected<S>(S);
+    let value = ctx
+        .resolve(&ResolverFactory {
+            name: "scan selector",
+            factory: |_| {
+                Box::pin(async {
+                    ACTIVE_SELECTOR
+                        .with(|active| active.borrow().as_deref().and_then(|s| s.downcast_ref::<S>()).copied())
+                        .map(Selected)
+                        .ok_or_else(|| {
+                            patternsleuth::resolvers::ResolveError::new_msg(format!(
+                                "Missing scan selector {}",
+                                std::any::type_name::<S>()
+                            ))
+                        })
+                })
+            },
+        })
+        .await?;
+    Ok(value.0)
 }

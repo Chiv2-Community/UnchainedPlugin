@@ -143,16 +143,18 @@ unsafe fn decode_native(thunk: usize, arguments: u8, environment: ExecEnvironmen
     }
 }
 
-pub struct KismetReflectionResolver {
+pub struct KismetReflectionResolver<S = ()> {
+    marker: std::marker::PhantomData<S>,
     pub owner: &'static str,
     pub member: &'static str,
     address: OnceLock<NonZeroUsize>,
     lock: Mutex<()>,
 }
 
-impl KismetReflectionResolver {
+impl<S> KismetReflectionResolver<S> {
     pub const fn new(owner: &'static str, member: &'static str) -> Self {
         Self {
+            marker: std::marker::PhantomData,
             owner,
             member,
             address: OnceLock::new(),
@@ -161,7 +163,8 @@ impl KismetReflectionResolver {
     }
 }
 
-impl unchained_macros_core::AddressResolver for KismetReflectionResolver {
+impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver for KismetReflectionResolver<S> {
+    type Selector = S;
     type Context = KismetContext;
 
     unsafe fn resolve(&self, context: &KismetContext) -> Result<NonZeroUsize, String> {
@@ -277,7 +280,7 @@ mod tests {
             _game_thread: std::marker::PhantomData,
         };
 
-        let resolver = KismetReflectionResolver::new("/Script/Fixture.Native", "Call");
+        let resolver = KismetReflectionResolver::<()>::new("/Script/Fixture.Native", "Call");
 
         for expected in ["class not loaded", "class not loaded", "null", "null"] {
             if reads.get() == 2 {

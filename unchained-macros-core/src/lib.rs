@@ -17,9 +17,9 @@ mod target;
 pub use target::{NativeTarget, SupportsDetour};
 
 pub use binding::{
-    binding_inventory_for, function_is_bound_for, initialize_bindings_for, initialize_value_bindings,
-    initialize_value_bindings_where, is_required_value, require_function_bindings_for, FunctionBinding, NativeGlobal,
-    NativeSignature, ResolvedAddress, ValueBinding,
+    binding_inventory_for, function_is_bound_for, has_value_binding, initialize_bindings_for,
+    initialize_value_bindings, initialize_value_bindings_where, require_function_bindings_for, value_inventory_for,
+    FunctionBinding, NativeGlobal, NativeSignature, ResolvedAddress, ValueBinding, ValueRegistration,
 };
 
 pub use detour::{detour_is_attached, NativeHook};
@@ -34,11 +34,8 @@ pub use patch::{
 };
 
 pub use registry::{detour_inventory_for, patch_inventory_for, DetourInfo, DetourRegistration, PatchRegistration};
-pub use resolver::{resolver_inventory_for, AddressResolver, Resolver};
-pub use selection::{
-    ResolverDeclaration, ResolverFilter, ResolverSelection, ResolverSelector, SelectionKey, SelectorIdentity,
-    SelectorSnapshot,
-};
+pub use resolver::{resolver_inventory_for, supports_resolver_for, AddressResolver, Resolver};
+pub use selection::{ResolverDeclaration, ResolverSelection, Selector};
 
 #[doc(hidden)]
 pub mod __private {
@@ -50,10 +47,7 @@ pub mod __private {
     pub use crate::patch::validate_patch_coverage;
     pub use crate::registry::PatchInfo;
     pub use crate::resolver::ResolverInfo;
-    pub use crate::selection::{
-        dictionary_allows, dictionary_lookup, resolver_selections, selection_key, selection_matches, selector_type,
-        SelectorProvider,
-    };
+    pub use crate::selection::{resolver_selections, selected_key};
 
     pub use inventory;
     pub use paste;

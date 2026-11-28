@@ -1,5 +1,6 @@
 //! Entry-only observation leaves original result storage and ownership untouched.
 
+pub type BindingSelector = ();
 use std::{
     ffi::c_void,
     mem::{size_of, MaybeUninit},

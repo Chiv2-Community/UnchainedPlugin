@@ -4,6 +4,7 @@ use unchained_macros_core::{AddressResolver, FunctionBinding, NativeHook, Resolv
 struct ExplicitAddress;
 
 impl AddressResolver for ExplicitAddress {
+    type Selector = ();
     type Context = NonZeroUsize;
 
     unsafe fn resolve(&self, address: &Self::Context) -> Result<NonZeroUsize, String> {

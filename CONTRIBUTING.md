@@ -129,8 +129,8 @@ define_pattern_resolver!(ExampleStringOwner, XrefFirst, [
 Select patterns for each storefront build.
 
 - Names: `STEAM`, `EGS`, `XBOX`, `OTHER`.
-- [`unchained-sdk/src/platform.rs`](unchained-sdk/src/platform.rs) supplies selector state through
-  `ResolverSelector::current()`. There are no project wrapper macros.
+- [`unchained-sdk/src/platform.rs`](unchained-sdk/src/platform.rs) defines the SDK’s `BindingSelector` type (`PlatformType`).
+  Pass `platform` to scan discovery, binding initialization, and hook attachment.
 - `fallback = OTHER` advances only when a dictionary key is absent, not when a
   declared signature fails to match. The first declared entry wins.
 - Each dictionary must explicitly include `STEAM` and `EGS`, as required by
@@ -163,7 +163,7 @@ Use BinaryBloodhound to compose searches and recover function entries.
 - Use `.root_functions()` for interior matches, `.addresses()` for address
   values, and `.ensure_one()` to reject missing or conflicting results.
 - Use `using crate::PlatformType, |platform| { ... }` for
-  matcher construction from the frozen selector snapshot.
+  matcher construction from the platform passed to the scan.
   This selects the search; it does not register a platform restriction.
 - For inline async scans or mixed-mode resolvers, see the
   [resolver reference](unchained-macros-patternsleuth/resolvers.md#macros).

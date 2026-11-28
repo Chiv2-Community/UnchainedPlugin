@@ -264,3 +264,5 @@ fn mutability_override_preserves_original_calls_and_const_native_entry() {
         assert_eq!(value.0, 42);
     }
 }
+
+pub type BindingSelector = ();

@@ -1,7 +1,6 @@
 //! Storefront ownership and adapters for the generic resolver toolkit.
 
 use std::sync::OnceLock;
-use unchained_macros_core::ResolverSelector;
 
 #[unchained_macros_core::resolver_selection_key(require = [STEAM, EGS], fallback = OTHER)]
 #[derive(Debug, Hash, serde::Serialize, serde::Deserialize)]
@@ -17,13 +16,7 @@ pub enum PlatformType {
 pub static PLATFORM: OnceLock<PlatformType> = OnceLock::new();
 
 pub fn current_platform() -> PlatformType {
-    PlatformType::current()
-}
-
-impl ResolverSelector for PlatformType {
-    fn current() -> Self {
-        *PLATFORM.get().expect("Platform not initialized")
-    }
+    *PLATFORM.get().expect("Platform not initialized")
 }
 
 impl std::fmt::Display for PlatformType {

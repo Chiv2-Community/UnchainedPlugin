@@ -77,7 +77,7 @@ pub(crate) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
                 static BINDING: ::unchained_macros_core::ValueBinding =
                     ::unchained_macros_core::ValueBinding::new(#resolver_name);
                 ::unchained_macros_core::__private::inventory::submit! {
-                    &BINDING as &'static ::unchained_macros_core::ValueBinding
+                    ::unchained_macros_core::ValueRegistration::new::<crate::BindingSelector>(&BINDING)
                 }
 
                 ::unchained_macros_core::NativeGlobal::#constructor(&BINDING)
@@ -159,7 +159,7 @@ pub(crate) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         static #binding: ::unchained_macros_core::ValueBinding =
             ::unchained_macros_core::ValueBinding::new(#resolver_name);
         ::unchained_macros_core::__private::inventory::submit! {
-            &#binding as &'static ::unchained_macros_core::ValueBinding
+            ::unchained_macros_core::ValueRegistration::new::<crate::BindingSelector>(&#binding)
         }
 
         fn __require_copy<T: ::core::marker::Copy>() {}

@@ -1,3 +1,4 @@
+pub type BindingSelector = Key;
 use std::collections::HashMap;
 use unchained_macros_core::{
     apply_patches_for, register_patch, validate_patch_registrations, Patch, PatchRegistration, PatchState, PatchWriter,
@@ -8,16 +9,10 @@ use unchained_macros_patternsleuth::{PatternsleuthResolver, ScanContext};
 
 #[unchained_macros_core::resolver_selection_key(require = [First, Second])]
 
-enum Key {
+pub enum Key {
     First,
     Second,
     Optional,
-}
-
-impl unchained_macros_core::ResolverSelector for Key {
-    fn current() -> Self {
-        Self::First
-    }
 }
 
 define_pattern_resolver!(Universal, ["AA BB"]);
@@ -99,8 +94,8 @@ impl PatchWriter for Writer {
     }
 }
 
-fn registration(name: &str) -> &'static PatchRegistration<PatternsleuthResolver> {
-    unchained_macros_core::patch_inventory_for::<unchained_macros_patternsleuth::PatternsleuthResolver>()
+fn registration(name: &str) -> &'static PatchRegistration<PatternsleuthResolver<Key>> {
+    unchained_macros_core::patch_inventory_for::<unchained_macros_patternsleuth::PatternsleuthResolver<Key>>()
         .find(|patch| patch.name == name)
         .unwrap()
 }
@@ -138,22 +133,17 @@ fn patch_names_are_independent_of_resolver_names() {
 #[test_case::test_case(Key::Second, true; "second")]
 #[test_case::test_case(Key::Optional, false; "optional has no patch consumer")]
 fn scan_roots_follow_selectors_even_for_disabled_patches(key: Key, root_required: bool) {
-    validate_patch_registrations().unwrap();
+    validate_patch_registrations::<PatternsleuthResolver<Key>>().unwrap();
 
-    let roots = unchained_macros_patternsleuth::startup_resolvers(
-        &unchained_macros_core::SelectorSnapshot::from_selection(key).unwrap(),
-    )
-    .unwrap();
+    let roots = unchained_macros_patternsleuth::startup_resolvers(key).unwrap();
 
     assert_eq!(roots.iter().any(|resolver| resolver.name == "RootOnly"), root_required);
 
-    assert!((registration("SHARED").applies_to)(&key));
+    assert!((registration("SHARED").applies_to)(key));
 
-    assert_eq!((registration("ONLY_FIRST").applies_to)(&key), key == Key::First);
+    assert_eq!((registration("ONLY_FIRST").applies_to)(key), key == Key::First);
 
-    assert!(unchained_macros_core::SelectorSnapshot::from_selection(key)
-        .unwrap()
-        .supports_resolver_for::<PatternsleuthResolver>("Universal"));
+    assert!(unchained_macros_core::supports_resolver_for::<PatternsleuthResolver<Key>>(key, "Universal"));
 }
 
 #[test_case::test_case(Key::First; "first")]
@@ -168,12 +158,10 @@ fn registered_application_selects_named_patches_and_preserves_conditions(key: Ke
 
     let mut writer = Writer::default();
 
-    let snapshot = unchained_macros_core::SelectorSnapshot::from_selection(key).unwrap();
-
     let results = unsafe {
-        apply_patches_for::<PatternsleuthResolver, _>(
+        apply_patches_for::<PatternsleuthResolver<Key>, _>(
             &ScanContext::new(1000, &offsets),
-            &snapshot,
+            key,
             &mut writer,
             &mut PatchState::default(),
         )
@@ -206,12 +194,12 @@ fn registered_application_selects_named_patches_and_preserves_conditions(key: Ke
 fn missing_addresses_fail_before_writes() {
     let mut writer = Writer::default();
 
-    let snapshot = unchained_macros_core::SelectorSnapshot::from_selection(Key::First).unwrap();
+    let key = Key::First;
 
     let error = unsafe {
-        apply_patches_for::<PatternsleuthResolver, _>(
+        apply_patches_for::<PatternsleuthResolver<Key>, _>(
             &ScanContext::new(1000, &HashMap::new()),
-            &snapshot,
+            key,
             &mut writer,
             &mut PatchState::default(),
         )

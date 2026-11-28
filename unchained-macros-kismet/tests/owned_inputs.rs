@@ -1,5 +1,6 @@
 //! Entry listeners borrow VM owners without taking or duplicating ownership.
 
+pub type BindingSelector = ();
 use std::{
     ffi::c_void,
     mem::size_of,

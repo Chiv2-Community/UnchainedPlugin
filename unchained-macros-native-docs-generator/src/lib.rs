@@ -466,7 +466,16 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                     let owner = item.self_ty.to_token_stream().to_string().replace(' ', "");
 
                     let runtime_owner = attr(&item.attrs, "kismet_runtime_bindings")
-                        .map(|attribute| attribute.parse_args::<syn::LitStr>())
+                        .map(|attribute| {
+                            attribute.parse_args_with(|input: syn::parse::ParseStream| {
+                                let owner = input.parse::<syn::LitStr>()?;
+                                if !input.is_empty() {
+                                    input.parse::<syn::Token![,]>()?;
+                                    input.parse::<syn::Path>()?;
+                                }
+                                Ok(owner)
+                            })
+                        })
                         .transpose()?;
 
                     let method_owner = match item.self_ty.as_ref() {

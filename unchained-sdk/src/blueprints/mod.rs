@@ -4,15 +4,15 @@ mod exec_listeners;
 mod reflection;
 
 use crate::Chivalry2::Engine::FFrame;
-use unchained_macros_core::{apply_patches_for, initialize_bindings_for, PatchState, PatchWriter, SelectorSnapshot};
-use unchained_macros_kismet::{ExecEnvironment, KismetContext, KismetReflectionResolver};
+use unchained_macros_core::{apply_patches_for, initialize_bindings_for, PatchState, PatchWriter};
+use unchained_macros_kismet::{ExecEnvironment, KismetContext, KismetExecResolver, KismetReflectionResolver};
 
 /// # Safety
 /// Call on the game thread with callers quiescent after the early native bindings
 /// and hooks are installed. Reuse `patches` when retrying after classes load.
 pub unsafe fn initialize(
     module_base: usize,
-    snapshot: &SelectorSnapshot,
+    platform: crate::PlatformType,
     writer: &mut impl PatchWriter,
     patches: &mut PatchState,
 ) -> Result<(), String> {
@@ -32,18 +32,13 @@ pub unsafe fn initialize(
     };
     let context = unsafe { KismetContext::new(reflection::EngineReflection, environment) };
     unsafe {
-        initialize_bindings_for::<KismetReflectionResolver>(&context, snapshot)?;
-        apply_patches_for::<KismetReflectionResolver, _>(&context, snapshot, writer, patches)?;
-        unchained_macros_core::attach_hooks_for::<KismetReflectionResolver>(snapshot).map_err(|e| e.to_string())?;
-    }
-    if snapshot.get::<crate::PlatformType>()? == crate::PlatformType::STEAM {
-        use unchained_macros_kismet::KismetExecResolver;
-        unsafe {
-            initialize_bindings_for::<KismetExecResolver>(&context, snapshot)?;
-            unchained_macros_core::attach_hooks_for::<KismetExecResolver>(snapshot).map_err(|e| e.to_string())?;
-        }
-    } else {
-        unchained_log4rs::swarn!("Blueprint dummy listeners are disabled: exec wrappers are verified only for Steam");
+        initialize_bindings_for::<KismetReflectionResolver<crate::PlatformType>>(&context, platform)?;
+        apply_patches_for::<KismetReflectionResolver<crate::PlatformType>, _>(&context, platform, writer, patches)?;
+        unchained_macros_core::attach_hooks_for::<KismetReflectionResolver<crate::PlatformType>>(platform)
+            .map_err(|e| e.to_string())?;
+        initialize_bindings_for::<KismetExecResolver<crate::PlatformType>>(&context, platform)?;
+        unchained_macros_core::attach_hooks_for::<KismetExecResolver<crate::PlatformType>>(platform)
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }

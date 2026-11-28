@@ -6,5 +6,12 @@ fn main() -> Result<()> {
 
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
 
-    unchained_macros_native_docs_generator::generate(&workspace.join("unchained-plugin"), workspace, Path::new(&output))
+    unchained_macros_native_docs_generator::generate(
+        &[
+            workspace.join("unchained-sdk/src"),
+            workspace.join("unchained-plugin/src/unchained/runtime_modifications"),
+        ],
+        workspace,
+        Path::new(&output),
+    )
 }

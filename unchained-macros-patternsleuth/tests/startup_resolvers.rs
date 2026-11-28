@@ -1,3 +1,4 @@
+pub type BindingSelector = ();
 use binary_bloodhound::BinaryMatcher;
 use object::SectionKind;
 use patternsleuth::{
@@ -111,8 +112,7 @@ unsafe fn disabled() {}
 
 #[test]
 fn only_consumers_and_explicit_roots_run_with_shared_transitive_dependencies() {
-    let roots =
-        unchained_macros_patternsleuth::startup_resolvers(&unchained_macros_core::SelectorSnapshot::default()).unwrap();
+    let roots = unchained_macros_patternsleuth::startup_resolvers(()).unwrap();
 
     let names: Vec<_> = roots.iter().map(|root| root.name).collect();
 

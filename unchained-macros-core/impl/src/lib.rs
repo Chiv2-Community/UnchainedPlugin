@@ -23,7 +23,7 @@ pub fn register_patch(args: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Declare a fieldless selection enum with optional `require = [Variant, ...]`
 /// and `fallback = Variant`. The fallback variant itself terminates the chain.
-/// Supplies `SelectionKey`, `Clone`, `Copy`, `PartialEq`, and `Eq`.
+/// Supplies `Selector`, `Clone`, `Copy`, `PartialEq`, and `Eq`.
 #[proc_macro_attribute]
 pub fn resolver_selection_key(args: TokenStream, item: TokenStream) -> TokenStream {
     selection::expand(args.into(), item.into())

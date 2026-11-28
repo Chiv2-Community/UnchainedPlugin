@@ -9,7 +9,8 @@ pub(crate) fn current_thread_id() -> u32 {
 }
 
 /// Resolver for a surviving, explicitly verified VM wrapper, never a C++ body.
-pub struct KismetExecResolver {
+pub struct KismetExecResolver<S = ()> {
+    marker: std::marker::PhantomData<S>,
     pub owner: &'static str,
     pub member: &'static str,
     arguments: &'static [Parameter],
@@ -20,7 +21,7 @@ pub struct KismetExecResolver {
     lock: Mutex<()>,
 }
 
-impl KismetExecResolver {
+impl<S> KismetExecResolver<S> {
     /// # Safety
     /// The wrapper must step exactly these arguments, into live independent
     /// local slots lasting until its final Step returns. It must call the real
@@ -36,6 +37,7 @@ impl KismetExecResolver {
         result: Option<Parameter>,
     ) -> Self {
         Self {
+            marker: std::marker::PhantomData,
             owner,
             member,
             arguments,
@@ -62,7 +64,8 @@ impl KismetExecResolver {
     }
 }
 
-impl unchained_macros_core::AddressResolver for KismetExecResolver {
+impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver for KismetExecResolver<S> {
+    type Selector = S;
     type Context = KismetContext;
 
     unsafe fn resolve(&self, context: &KismetContext) -> Result<NonZeroUsize, String> {
@@ -112,8 +115,8 @@ impl unchained_macros_core::AddressResolver for KismetExecResolver {
 }
 
 /// Observation target for a verified dummy exec wrapper. Only entry is supported.
-pub struct DummyExecTarget<E> {
-    binding: &'static unchained_macros_core::FunctionBinding<KismetExecResolver>,
+pub struct DummyExecTarget<E, S: unchained_macros_core::Selector = ()> {
+    binding: &'static unchained_macros_core::FunctionBinding<KismetExecResolver<S>>,
     hook: unchained_macros_core::NativeHook,
     dispatcher: ExecDispatcher,
     pub entry: unchained_macros_core::CallbackSlot<
@@ -123,11 +126,11 @@ pub struct DummyExecTarget<E> {
 
 type ExecDispatcher = unsafe extern "system" fn(*mut std::ffi::c_void, *mut std::ffi::c_void, *mut std::ffi::c_void);
 
-impl<E: Copy> DummyExecTarget<E> {
+impl<S: unchained_macros_core::Selector, E: Copy> DummyExecTarget<E, S> {
     /// # Safety
     /// The VM dispatcher must forward the real wrapper and invoke E only with verified live step locals.
     pub const unsafe fn new(
-        binding: &'static unchained_macros_core::FunctionBinding<KismetExecResolver>,
+        binding: &'static unchained_macros_core::FunctionBinding<KismetExecResolver<S>>,
         dispatcher: ExecDispatcher,
     ) -> Self {
         Self {
@@ -139,7 +142,9 @@ impl<E: Copy> DummyExecTarget<E> {
     }
 }
 
-impl<E: Copy + Send + Sync + 'static> unchained_macros_core::CallbackTarget for DummyExecTarget<E> {
+impl<S: unchained_macros_core::Selector, E: Copy + Send + Sync + 'static> unchained_macros_core::CallbackTarget
+    for DummyExecTarget<E, S>
+{
     type Callback = std::convert::Infallible;
     type Entry = E;
     type Exit = std::convert::Infallible;
@@ -160,4 +165,7 @@ impl<E: Copy + Send + Sync + 'static> unchained_macros_core::CallbackTarget for 
     }
 }
 
-impl<E: Copy + Send + Sync + 'static> unchained_macros_core::SupportsEntry for DummyExecTarget<E> {}
+impl<S: unchained_macros_core::Selector, E: Copy + Send + Sync + 'static> unchained_macros_core::SupportsEntry
+    for DummyExecTarget<E, S>
+{
+}

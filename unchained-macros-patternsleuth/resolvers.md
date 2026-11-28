@@ -12,7 +12,7 @@ renaming one requires updating every consumer and a fresh scan.
 
 ## Startup roots
 
-`startup_resolvers(&snapshot)` selects roots from compiled bindings and applicable patches, not
+`startup_resolvers(platform)` selects roots from compiled bindings and applicable patches, not
 Patternsleuth's entire inventory. Declarations alone are not roots; dependencies
 resolve automatically in the shared context.
 
@@ -50,11 +50,10 @@ Xref modes ignore later patterns. Verify reference ordering; they do not require
 a unique function candidate.
 
 Selection dictionaries take a consumer-defined, non-generic fieldless enum
-annotated with `resolver_selection_key`, plus a `ResolverSelector` implementation
-that supplies `current()`. Qualified keys identify that provider.
-Use `fallback = Other` on the attribute to generate a terminal fallback, or
-override `fallback(self)` for longer chains. The snapshot freezes the chain and
-rejects cycles. Duplicate keys, empty lists, and unknown/mismatched variants are
+annotated with `resolver_selection_key`. Qualified keys identify the selector type.
+Pass its value to discovery and scan evaluation. Use `fallback = Other` for a
+terminal fallback when a dictionary has no entry for the supplied value.
+Duplicate keys, empty lists, and unknown/mismatched variants are
 compile errors. Use `None` to disable a key, including its hooks/patches:
 
 ```rust,ignore
@@ -74,7 +73,7 @@ Declare required keys with
 `#[resolver_selection_key(require = [Read, Write], fallback = Other)]`.
 Every dictionary must include required keys with nonempty patterns or `None`;
 omissions fail at compile time, even if a fallback exists.
-The trait exposes them as `SelectionKey::REQUIRED`.
+The trait exposes them as `Selector::REQUIRED`.
 Plain pattern lists are selector-independent and apply to every key.
 The qualified enum keys publish typed resolver availability for
 [compile-time patch compatibility checks](patches.md).
@@ -100,12 +99,13 @@ BinaryBloodhound matchers producing exactly one address.
 The matcher must take no input and produce exactly one `u64` address:
 
 ```rust
+pub type BindingSelector = ();
 use binary_bloodhound::BinaryMatcher;
 unchained_macros_patternsleuth::define_custom_resolver!(Example,
     BinaryMatcher::address(1).ensure_one());
 ```
 
-Use `using SelectorType, |key| ...` to read the frozen context selection.
+Use `using SelectorType, |key| ...` to read the explicit context selection.
 Use `delegate upstream::Resolver` to adapt an existing Patternsleuth resolver.
 Both forms retain transitive dependencies in the shared scan context; neither
 requires an independent scan.

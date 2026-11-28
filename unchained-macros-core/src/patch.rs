@@ -1,7 +1,7 @@
 //! Patch descriptions, host memory backends, and registration validation.
 
 use crate::registry::PatchInfo;
-use crate::{ResolverSelection, SelectionKey, SelectorSnapshot};
+use crate::{ResolverSelection, Selector};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::{align_of, size_of, MaybeUninit};
@@ -147,12 +147,16 @@ pub struct PatchApplication {
 }
 
 #[doc(hidden)]
-pub fn validate_patch_coverage<R: ResolverSelection<E>, E: SelectionKey>(
+pub fn validate_patch_coverage<R: ResolverSelection<E>, E: Selector>(
     _: E,
     patches: &[&dyn PatchInfo],
 ) -> Result<(), String> {
     for key in E::REQUIRED {
-        if crate::__private::dictionary_allows(key, R::SELECTIONS) && !patches.iter().any(|patch| patch.applies_to(key))
+        if R::SELECTIONS
+            .iter()
+            .find(|(k, _)| k == key)
+            .is_none_or(|(_, enabled)| *enabled)
+            && !patches.iter().any(|patch| patch.applies_to(key))
         {
             return Err(format!(
                 "Patches for resolver {} do not cover required selection {}",
@@ -202,11 +206,10 @@ fn validate(patches: &[&dyn PatchInfo]) -> Result<(), String> {
 
 /// Validate unique patch names and required coverage across each resolver's group.
 /// Validation does not evaluate conditions or write memory.
-pub fn validate_patch_registrations() -> Result<(), String> {
+pub fn validate_patch_registrations<R: crate::AddressResolver>() -> Result<(), String> {
     validate(
-        &inventory::iter::<&'static dyn PatchInfo>
-            .into_iter()
-            .copied()
+        &crate::patch_inventory_for::<R>()
+            .map(|p| p as &dyn PatchInfo)
             .collect::<Vec<_>>(),
     )
 }
@@ -228,18 +231,16 @@ pub struct PatchState {
 /// Keep one state for the initialization session; serialize calls with that state.
 pub unsafe fn apply_patches_for<R: crate::AddressResolver, W: PatchWriter>(
     context: &R::Context,
-    snapshot: &SelectorSnapshot,
+    selector: R::Selector,
     writer: &mut W,
     state: &mut PatchState,
 ) -> Result<Vec<PatchApplication>, String> {
-    snapshot.validate_registered()?;
-
-    validate_patch_registrations()?;
+    validate_patch_registrations::<R>()?;
 
     let selected = crate::patch_inventory_for::<R>()
-        .filter(|patch| snapshot.supports_patch(*patch) && !state.completed.contains(patch.name))
+        .filter(|patch| patch.supports(selector) && !state.completed.contains(patch.name))
         .map(|patch| {
-            if !patch.resolver.supports(snapshot) {
+            if !patch.resolver.supports(selector) {
                 return Err(format!(
                     "Patch {} targets unavailable resolver {}",
                     patch.name, patch.resolver.name
@@ -290,6 +291,7 @@ mod tests {
     struct Mock;
 
     impl crate::AddressResolver for Mock {
+        type Selector = Key;
         type Context = ();
 
         unsafe fn resolve(&self, _: &()) -> Result<std::num::NonZeroUsize, String> {
@@ -306,7 +308,7 @@ mod tests {
         Second,
     }
 
-    impl SelectionKey for Key {
+    impl Selector for Key {
         const REQUIRED: &'static [Self] = &[Self::First, Self::Second];
 
         fn name(self) -> &'static str {
@@ -375,12 +377,12 @@ mod tests {
 
     static EDIT: Patch = Patch::nop(0, 1);
 
-    fn first(key: &dyn std::any::Any) -> bool {
-        crate::__private::selection_matches(key, Key::First)
+    fn first(key: Key) -> bool {
+        key == Key::First
     }
 
-    fn second(key: &dyn std::any::Any) -> bool {
-        crate::__private::selection_matches(key, Key::Second)
+    fn second(key: Key) -> bool {
+        key == Key::Second
     }
 
     fn both(group: &[&dyn PatchInfo]) -> Result<(), String> {
@@ -394,7 +396,6 @@ mod tests {
         patch: &EDIT,
         applies_to: first,
         validate_group: both,
-        selector: Some(std::any::TypeId::of::<Key>),
     };
 
     static SECOND: PatchRegistration = PatchRegistration {
@@ -404,7 +405,6 @@ mod tests {
         patch: &EDIT,
         applies_to: second,
         validate_group: both,
-        selector: Some(std::any::TypeId::of::<Key>),
     };
 
     static FIRST_ONLY: PatchRegistration = PatchRegistration {
@@ -413,7 +413,7 @@ mod tests {
         condition: || true,
         patch: &EDIT,
         applies_to: first,
-        selector: Some(std::any::TypeId::of::<Key>),
+
         validate_group: |group| validate_patch_coverage::<FirstOnly, _>(Key::First, group),
     };
 
@@ -424,7 +424,6 @@ mod tests {
         patch: &EDIT,
         applies_to: second,
         validate_group: both,
-        selector: Some(std::any::TypeId::of::<Key>),
     };
 
     static OTHER_RESOLVER: PatchRegistration = PatchRegistration {
@@ -434,7 +433,6 @@ mod tests {
         patch: &EDIT,
         applies_to: second,
         validate_group: both,
-        selector: Some(std::any::TypeId::of::<Key>),
     };
 
     static CONFLICTING_DESCRIPTOR: PatchRegistration = PatchRegistration {
@@ -443,7 +441,7 @@ mod tests {
         condition: || true,
         patch: &EDIT,
         applies_to: second,
-        selector: Some(std::any::TypeId::of::<Key>),
+
         validate_group: both,
     };
 

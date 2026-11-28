@@ -271,16 +271,14 @@ pub fn listener_inventory_for<R: AddressResolver>() -> impl Iterator<Item = &'st
 
 /// Reject excess registrations before any physical attachment or slot publication.
 /// Target identity remains distinct even when functions are linker-folded.
-pub fn validate_callback_registrations_for<R: AddressResolver>(
-    snapshot: &crate::SelectorSnapshot,
-) -> Result<(), String> {
+pub fn validate_callback_registrations_for<R: AddressResolver>(selector: R::Selector) -> Result<(), String> {
     let mut slots = std::collections::BTreeMap::new();
 
     let listeners = listener_inventory_for::<R>()
-        .filter(|listener| listener.resolver().supports(snapshot))
+        .filter(|listener| crate::resolver::supports_callback::<R>(listener.resolver(), selector))
         .map(|l| (l.target_identity(), l.name, l.resolver().name()));
     let detours = crate::detour_inventory_for::<R>()
-        .filter(|d| d.resolver().supports(snapshot))
+        .filter(|d| crate::resolver::supports_callback::<R>(d.resolver(), selector))
         .map(|d| (d.target_identity(), d.name(), d.resolver().name()));
     for (target, name, resolver) in listeners.chain(detours) {
         if let Some(previous) = slots.insert(target, name) {
@@ -295,14 +293,12 @@ pub fn validate_callback_registrations_for<R: AddressResolver>(
 /// Attach selected detours and listeners for this resolver backend.
 /// # Safety
 /// Install hooks only after resolving bindings while native callers are quiescent.
-pub unsafe fn attach_hooks_for<R: AddressResolver>(
-    snapshot: &crate::SelectorSnapshot,
-) -> Result<(), Box<dyn std::error::Error>> {
+pub unsafe fn attach_hooks_for<R: AddressResolver>(selector: R::Selector) -> Result<(), Box<dyn std::error::Error>> {
     unchained_log4rs::sdebug!("Attaching hooks via auto-discovery:");
-    validate_callback_registrations_for::<R>(snapshot)?;
+    validate_callback_registrations_for::<R>(selector)?;
 
     for hook in crate::detour_inventory_for::<R>() {
-        if !hook.resolver().supports(snapshot) || hook.is_attached() {
+        if !crate::resolver::supports_callback::<R>(hook.resolver(), selector) || hook.is_attached() {
             continue;
         }
         if unsafe { hook.attach()? } {
@@ -311,7 +307,7 @@ pub unsafe fn attach_hooks_for<R: AddressResolver>(
     }
 
     for listener in listener_inventory_for::<R>() {
-        if !listener.resolver().supports(snapshot) || listener.is_attached() {
+        if !crate::resolver::supports_callback::<R>(listener.resolver(), selector) || listener.is_attached() {
             continue;
         }
         if unsafe { listener.attach()? } {

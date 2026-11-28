@@ -4,7 +4,7 @@
 #![doc = include_str!("../detours.md")]
 
 pub use backend::{startup_resolvers, OffsetProvider, PatternsleuthResolver, RequiredResolver, ScanContext};
-pub use context::SelectorSnapshotExt;
+pub use context::SelectorContextExt;
 pub use unchained_macros_patternsleuth_impl::define_pattern_resolver;
 
 mod backend;
@@ -15,7 +15,7 @@ mod signatures;
 #[doc(hidden)]
 pub mod __private {
 
-    pub use crate::context::context_snapshot;
+    pub use crate::context::context_selector;
     pub use crate::custom_resolver::single_address;
     pub use unchained_macros_core::__private::*;
 }

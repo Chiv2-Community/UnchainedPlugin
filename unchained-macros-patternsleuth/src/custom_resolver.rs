@@ -9,6 +9,7 @@
 ///
 /// A single-address matcher is accepted:
 /// ```
+/// # pub type BindingSelector = ();
 /// # fn main() {}
 /// unchained_macros_patternsleuth::define_custom_resolver!(One,
 ///     binary_bloodhound::BinaryMatcher::address(1).ensure_one());
@@ -16,6 +17,7 @@
 ///
 /// Variable-cardinality matchers are rejected:
 /// ```compile_fail,E0308
+/// # pub type BindingSelector = ();
 /// # fn main() {}
 /// unchained_macros_patternsleuth::define_custom_resolver!(Many,
 ///     binary_bloodhound::BinaryMatcher::candidates([1, 2]));
@@ -23,6 +25,7 @@
 ///
 /// The final value must be an address:
 /// ```compile_fail,E0308
+/// # pub type BindingSelector = ();
 /// # fn main() {}
 /// unchained_macros_patternsleuth::define_custom_resolver!(NotAddress,
 ///     binary_bloodhound::BinaryMatcher::address(1).map(|_| "text").ensure_one());
@@ -38,11 +41,9 @@ macro_rules! define_custom_resolver {
     };
 
     ($name:ident, using $selector:ty, |$key:ident| $matcher:expr $(,)?) => {
-        $crate::__private::inventory::submit! { $crate::__private::SelectorProvider::of::<$selector>() }
-        $crate::__pattern_resolver!(@emit_header $name);
+        $crate::__pattern_resolver!(@emit_header $name, $selector);
         ::patternsleuth::resolvers::impl_resolver_singleton!(all, $name, |ctx| async {
-            let snapshot = $crate::__private::context_snapshot(ctx).await?;
-            let $key = snapshot.get::<$selector>().map_err(::patternsleuth::resolvers::ResolveError::new_msg)?;
+            let $key = $crate::__private::context_selector::<$selector>(ctx).await?;
             Ok(Self($crate::__private::single_address(($matcher).resolve(ctx).await?)))
         });
     };

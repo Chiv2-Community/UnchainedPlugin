@@ -45,6 +45,7 @@ fn parameter(ty: &Type) -> syn::Result<Tokens> {
 
 pub fn expand_method(
     owner: &syn::LitStr,
+    filter: &Tokens,
     class: &syn::Ident,
     method: &syn::ImplItemFn,
 ) -> syn::Result<(Vec<syn::ImplItem>, Tokens)> {
@@ -142,7 +143,8 @@ pub fn expand_method(
         }
     };
 
-    let listener_type = quote!(::unchained_macros_kismet::DummyExecTarget<unsafe fn(#(&#types),*)>);
+    let listener_type =
+        quote!(::unchained_macros_kismet::DummyExecTarget<unsafe fn(#(&#types),*), crate::BindingSelector>);
 
     let metadata = vec![
         syn::parse2(quote! {
@@ -167,7 +169,7 @@ pub fn expand_method(
             static #arguments: &[::unchained_macros_kismet::schema::Parameter] = &[#(#parameters),*];
             #(#attributes_cfg)*
             #[allow(non_upper_case_globals)]
-            static #resolver: ::unchained_macros_core::Resolver<::unchained_macros_kismet::KismetExecResolver> = {
+            static #resolver: ::unchained_macros_core::Resolver<::unchained_macros_kismet::KismetExecResolver<crate::BindingSelector>> = {
                 ::unchained_macros_core::__private::inventory::submit! {
                     &#resolver as &dyn ::unchained_macros_core::__private::ResolverInfo
                 }
@@ -176,13 +178,13 @@ pub fn expand_method(
                     implementation: unsafe { ::unchained_macros_kismet::KismetExecResolver::new(
                         #owner, #member, #arguments, #result_parameter,
                     ) },
-                    filter: None,
+                    filter: #filter,
                 }
             };
 
             #(#attributes_cfg)*
             #[allow(non_upper_case_globals)]
-            static #binding: ::unchained_macros_core::FunctionBinding<::unchained_macros_kismet::KismetExecResolver> = {
+            static #binding: ::unchained_macros_core::FunctionBinding<::unchained_macros_kismet::KismetExecResolver<crate::BindingSelector>> = {
                 ::unchained_macros_core::__private::inventory::submit! {
                     &#binding as &dyn ::unchained_macros_core::__private::FunctionInfo
                 }

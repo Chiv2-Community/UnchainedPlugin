@@ -1,12 +1,10 @@
 Register an immutable `Patch` static against a resolver type.
 
 ```rust
+# pub type BindingSelector = Key;
 use unchained_macros_core::{register_patch, Patch};
 #[unchained_macros_core::resolver_selection_key(require = [First, Second])]
-enum Key { First, Second }
-impl unchained_macros_core::ResolverSelector for Key {
-    fn current() -> Self { Self::First }
-}
+pub enum Key { First, Second }
 unchained_macros_patternsleuth::define_pattern_resolver!(Target, {
     Key::First: ["AA BB"], Key::Second: ["CC DD"],
 });
@@ -18,7 +16,7 @@ static FIRST_PATCH: Patch = Patch::nop(0x4D, 2);
 static SECOND_PATCH: Patch = Patch::bytes(0x4D, &[0x90, 0xE9]);
 
 fn main() {
-    unchained_macros_core::validate_patch_registrations().unwrap();
+    unchained_macros_core::validate_patch_registrations::<unchained_macros_patternsleuth::PatternsleuthResolver<Key>>().unwrap();
 }
 ```
 
@@ -47,12 +45,10 @@ Only required keys enabled by that resolver need coverage. Conditions do not
 provide or remove coverage.
 
 ```rust
+# pub type BindingSelector = Key;
 # use unchained_macros_core::{register_patch, Patch};
 #[unchained_macros_core::resolver_selection_key(require = [First, Second])]
-enum Key { First, Second }
-impl unchained_macros_core::ResolverSelector for Key {
-    fn current() -> Self { Self::First }
-}
+pub enum Key { First, Second }
 unchained_macros_patternsleuth::define_pattern_resolver!(Target, {
     Key::First: ["AA BB"], Key::Second: None,
 });
@@ -60,7 +56,7 @@ unchained_macros_patternsleuth::define_pattern_resolver!(Target, {
 static FIRST_ONLY: Patch = Patch::nop(0, 2);
 fn main() {
     // Second is not required here: the resolver explicitly disables it.
-    unchained_macros_core::validate_patch_registrations().unwrap();
+    unchained_macros_core::validate_patch_registrations::<unchained_macros_patternsleuth::PatternsleuthResolver<Key>>().unwrap();
 }
 ```
 
@@ -70,17 +66,15 @@ applying any patches. All applicable targets are resolved before the first write
 writer failures do not roll back earlier writes.
 
 ```rust
+# pub type BindingSelector = Key;
 # use unchained_macros_core::{register_patch, Patch};
 #[unchained_macros_core::resolver_selection_key(require = [First, Second])]
-enum Key { First, Second }
+pub enum Key { First, Second }
 unchained_macros_patternsleuth::define_pattern_resolver!(Target, ["AA BB"]);
-impl unchained_macros_core::ResolverSelector for Key {
-    fn current() -> Self { Self::First }
-}
 #[register_patch(Target, Key::First)]
 static FIRST_ONLY: Patch = Patch::nop(0, 2);
 fn main() {
-    let error = unchained_macros_core::validate_patch_registrations().unwrap_err();
+    let error = unchained_macros_core::validate_patch_registrations::<unchained_macros_patternsleuth::PatternsleuthResolver<Key>>().unwrap_err();
     assert!(error.contains("required selection Second"));
 }
 ```
@@ -90,13 +84,11 @@ fn main() {
 A universal patch cannot target a restricted resolver:
 
 ```compile_fail
+# pub type BindingSelector = Key;
 # fn main() {}
 # use unchained_macros_core::{register_patch, Patch};
 #[unchained_macros_core::resolver_selection_key]
-enum Key { First, Second }
-# impl unchained_macros_core::ResolverSelector for Key {
-#     fn current() -> Self { Self::First }
-# }
+pub enum Key { First, Second }
 unchained_macros_patternsleuth::define_pattern_resolver!(Target, {
     Key::First: ["AA BB"], Key::Second: None,
 });
@@ -107,13 +99,11 @@ static INVALID: Patch = Patch::bytes(0, &[0x90]);
 An explicit key cannot be disabled by its resolver:
 
 ```compile_fail
+# pub type BindingSelector = Key;
 # fn main() {}
 # use unchained_macros_core::{register_patch, Patch};
 #[unchained_macros_core::resolver_selection_key]
-enum Key { First, Second }
-# impl unchained_macros_core::ResolverSelector for Key {
-#     fn current() -> Self { Self::First }
-# }
+pub enum Key { First, Second }
 unchained_macros_patternsleuth::define_pattern_resolver!(Target, {
     Key::First: ["AA BB"], Key::Second: None,
 });
@@ -132,6 +122,7 @@ static INVALID: unchained_macros_core::Patch = unchained_macros_core::Patch::nop
 Functions cannot be registered:
 
 ```compile_fail
+# pub type BindingSelector = ();
 # fn main() {}
 unchained_macros_patternsleuth::define_pattern_resolver!(Target, ["AA BB"]);
 #[unchained_macros_core::register_patch(Target)]

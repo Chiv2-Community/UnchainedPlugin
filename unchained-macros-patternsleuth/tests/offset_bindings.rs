@@ -1,5 +1,6 @@
 #![feature(arbitrary_self_types_pointers)]
 
+pub type BindingSelector = ();
 use std::ffi::c_void;
 
 unchained_macros_patternsleuth::define_offset_resolver!(GetPost_GetMotd);

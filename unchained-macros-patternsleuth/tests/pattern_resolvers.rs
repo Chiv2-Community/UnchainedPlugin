@@ -1,10 +1,12 @@
+pub type BindingSelector = Flavor;
 mod support;
 
 use object::SectionKind;
 use patternsleuth::{image::Image, scanner::Pattern, NamedMemorySection};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use support::{image, initialize_selection, Flavor, BASE, TEXT};
+use support::{image, Flavor, BASE, TEXT};
 use unchained_macros_patternsleuth::define_pattern_resolver;
+use unchained_macros_patternsleuth::SelectorContextExt;
 
 static PATTERN_EVALUATIONS: AtomicUsize = AtomicUsize::new(0);
 
@@ -47,15 +49,9 @@ mod nested {
 
     #[unchained_macros_core::resolver_selection_key(fallback = Declared)]
 
-    enum Fallback {
+    pub enum Fallback {
         Missing,
         Declared,
-    }
-
-    impl unchained_macros_core::ResolverSelector for Fallback {
-        fn current() -> Self {
-            Self::Missing
-        }
     }
 
     define_pattern_resolver!(Dictionary, {
@@ -104,26 +100,28 @@ mod nested {
 
 #[test]
 fn all_none_dictionaries_compile_and_cannot_resolve() {
-    if !initialize_selection(Flavor::First) {
-        return;
-    }
-
     let image = image(&[]);
 
-    assert!(image
-        .resolve(nested::AllDisabled::resolver())
+    assert!(Flavor::First
+        .eval(&image, |ctx| Box::pin(async {
+            ctx.resolve(nested::AllDisabled::resolver()).await
+        }))
         .unwrap_err()
         .to_string()
         .contains("disabled"));
 
-    assert!(image
-        .resolve(nested::AllDisabledXref::resolver())
+    assert!(Flavor::First
+        .eval(&image, |ctx| Box::pin(async {
+            ctx.resolve(nested::AllDisabledXref::resolver()).await
+        }))
         .unwrap_err()
         .to_string()
         .contains("disabled"));
 
-    assert!(image
-        .resolve(nested::AllDisabledInline::resolver())
+    assert!(Flavor::First
+        .eval(&image, |ctx| Box::pin(async {
+            ctx.resolve(nested::AllDisabledInline::resolver()).await
+        }))
         .unwrap_err()
         .to_string()
         .contains("disabled"));
@@ -132,27 +130,35 @@ fn all_none_dictionaries_compile_and_cannot_resolve() {
 #[test_case::test_case(Flavor::First, false; "none overrides fallback patterns")]
 #[test_case::test_case(Flavor::Second, true; "explicit list stays enabled")]
 fn disabled_keys_skip_pattern_construction_and_inline_bodies(flavor: Flavor, enabled: bool) {
-    if !initialize_selection(flavor) {
-        return;
-    }
-
-    let snapshot = unchained_macros_core::SelectorSnapshot::from_selection(flavor).unwrap();
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap();
+    PATTERN_EVALUATIONS.store(0, Ordering::SeqCst);
+    BODY_EVALUATIONS.store(0, Ordering::SeqCst);
 
     assert_eq!(
-        snapshot.supports_resolver_for::<unchained_macros_patternsleuth::PatternsleuthResolver>("Disabled"),
+        unchained_macros_core::supports_resolver_for::<unchained_macros_patternsleuth::PatternsleuthResolver<Flavor>>(
+            flavor, "Disabled"
+        ),
         enabled
     );
 
     assert_eq!(
-        snapshot.supports_resolver_for::<unchained_macros_patternsleuth::PatternsleuthResolver>("DisabledInline"),
+        unchained_macros_core::supports_resolver_for::<unchained_macros_patternsleuth::PatternsleuthResolver<Flavor>>(
+            flavor,
+            "DisabledInline"
+        ),
         enabled
     );
 
     let image = image(&[]);
 
-    let standard = image.resolve(nested::Disabled::resolver());
+    let standard = flavor.eval(&image, |ctx| {
+        Box::pin(async { ctx.resolve(nested::Disabled::resolver()).await })
+    });
 
-    let inline = image.resolve(nested::DisabledInline::resolver());
+    let inline = flavor.eval(&image, |ctx| {
+        Box::pin(async { ctx.resolve(nested::DisabledInline::resolver()).await })
+    });
 
     if enabled {
         assert_eq!(standard.unwrap().0, TEXT);
@@ -240,20 +246,34 @@ fn xref_modes_select_root_functions_from_only_the_first_pattern() {
 #[test_case::test_case(Flavor::Second, None; "failed scan does not fall back")]
 #[test_case::test_case(Flavor::Shared, Some(TEXT); "explicit fallback key")]
 fn selection_dictionary_uses_first_declared_key(flavor: Flavor, expected: Option<u64>) {
-    if !initialize_selection(flavor) {
-        return;
-    }
-
     let image = image(&[0x10]);
 
-    assert_eq!(image.resolve(nested::InlineDictionary::resolver()).unwrap().0, 1);
+    assert_eq!(
+        flavor
+            .eval(&image, |ctx| Box::pin(async {
+                ctx.resolve(nested::InlineDictionary::resolver()).await
+            }))
+            .unwrap()
+            .0,
+        1
+    );
 
-    let result = image.resolve(nested::Dictionary::resolver());
+    let result = flavor.eval(&image, |ctx| {
+        Box::pin(async { ctx.resolve(nested::Dictionary::resolver()).await })
+    });
 
     match expected {
         Some(address) => assert_eq!(result.unwrap().0, address),
         None => assert!(result.is_err()),
     }
 
-    assert_eq!(image.resolve(nested::Ordered::resolver()).unwrap().0, TEXT);
+    assert_eq!(
+        nested::Fallback::Missing
+            .eval(&image, |ctx| Box::pin(async {
+                ctx.resolve(nested::Ordered::resolver()).await
+            }))
+            .unwrap()
+            .0,
+        TEXT
+    );
 }

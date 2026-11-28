@@ -1,10 +1,12 @@
+pub type BindingSelector = Flavor;
 use binary_bloodhound::BinaryMatcher;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use unchained_macros_patternsleuth::define_custom_resolver;
+use unchained_macros_patternsleuth::SelectorContextExt;
 
 mod support;
 
-use support::{image, initialize_selection, Flavor, BASE, TEXT};
+use support::{image, Flavor, BASE, TEXT};
 
 static EVALUATIONS: AtomicUsize = AtomicUsize::new(0);
 
@@ -82,20 +84,25 @@ fn arbitrary_matchers_share_the_resolver_cache_and_preserve_u64_addresses() {
 #[test_case::test_case(Flavor::First, TEXT + 0x10; "first")]
 #[test_case::test_case(Flavor::Second, TEXT; "second")]
 fn selection_factory_selects_the_matching_signature(flavor: Flavor, expected: u64) {
-    if !initialize_selection(flavor) {
-        return;
-    }
-
-    assert_eq!(image(&[0x10]).resolve(SelectedAddress::resolver()).unwrap().0, expected);
+    assert_eq!(
+        flavor
+            .eval(&image(&[0x10]), |ctx| Box::pin(async {
+                ctx.resolve(SelectedAddress::resolver()).await
+            }))
+            .unwrap()
+            .0,
+        expected
+    );
 }
 
 #[test]
 fn selection_factory_construction_errors_keep_resolver_context() {
-    if !initialize_selection(Flavor::Shared) {
-        return;
-    }
-
-    let error = image(&[]).resolve(SelectedAddress::resolver()).unwrap_err().to_string();
+    let error = Flavor::Shared
+        .eval(&image(&[]), |ctx| {
+            Box::pin(async { ctx.resolve(SelectedAddress::resolver()).await })
+        })
+        .unwrap_err()
+        .to_string();
 
     assert!(error.contains("SelectedAddress"), "{error}");
 

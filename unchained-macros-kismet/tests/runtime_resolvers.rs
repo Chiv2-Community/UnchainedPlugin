@@ -1,8 +1,10 @@
 //! Backend isolation, retries, and cross-backend original-call publication.
 #![cfg(windows)]
 
+pub type BindingSelector = Mode;
+type GameResolver = KismetReflectionResolver<Mode>;
 use bindings::__private::inventory;
-use bindings::{AddressResolver, Patch, PatchState, PatchWriter, Resolver, SelectorSnapshot};
+use bindings::{AddressResolver, Patch, PatchState, PatchWriter, Resolver};
 use std::{
     num::NonZeroUsize,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -139,26 +141,17 @@ unsafe fn replacement(value: i32) -> i32 {
 
 #[bindings::resolver_selection_key]
 
-enum Mode {
+pub enum Mode {
     Disabled,
 }
 
-impl bindings::ResolverSelector for Mode {
-    fn current() -> Self {
-        Self::Disabled
-    }
-}
-
-static FILTERED: Resolver<KismetReflectionResolver> = Resolver {
+static FILTERED: Resolver<GameResolver> = Resolver {
     name: "Filtered",
     implementation: KismetReflectionResolver::new("/Script/Fixture.Native", "filtered"),
-    filter: Some(bindings::ResolverFilter {
-        selector: std::any::TypeId::of::<Mode>,
-        lookup: |key| bindings::__private::dictionary_lookup(key, &[(Mode::Disabled, false)]),
-    }),
+    filter: Some(|key| key != Mode::Disabled),
 };
 
-static FILTERED_BINDING: bindings::FunctionBinding<KismetReflectionResolver> =
+static FILTERED_BINDING: bindings::FunctionBinding<GameResolver> =
     bindings::FunctionBinding::new("Filtered::call", &FILTERED);
 
 inventory::submit! {
@@ -169,6 +162,7 @@ inventory::submit! {
 struct OtherResolver;
 
 impl AddressResolver for OtherResolver {
+    type Selector = Mode;
     type Context = ();
 
     unsafe fn resolve(&self, _: &()) -> Result<NonZeroUsize, String> {
@@ -179,6 +173,7 @@ impl AddressResolver for OtherResolver {
 struct LateResolver;
 
 impl AddressResolver for LateResolver {
+    type Selector = Mode;
     type Context = ();
 
     unsafe fn resolve(&self, _: &()) -> Result<NonZeroUsize, String> {
@@ -217,6 +212,7 @@ inventory::submit! { &OTHER as &dyn bindings::__private::ResolverInfo }
 struct SuppressedResolver;
 
 impl AddressResolver for SuppressedResolver {
+    type Selector = Mode;
     type Context = ();
 
     unsafe fn resolve(&self, _: &()) -> Result<NonZeroUsize, String> {
@@ -227,16 +223,13 @@ impl AddressResolver for SuppressedResolver {
 static SUPPRESSED: Resolver<SuppressedResolver> = Resolver {
     name: "Native__add",
     implementation: SuppressedResolver,
-    filter: Some(bindings::ResolverFilter {
-        selector: std::any::TypeId::of::<Mode>,
-        lookup: |key| bindings::__private::dictionary_lookup(key, &[(Mode::Disabled, false)]),
-    }),
+    filter: Some(|key| key != Mode::Disabled),
 };
 
 inventory::submit! { &SUPPRESSED as &dyn bindings::__private::ResolverInfo }
 
 // The patch and native binding share one explicit descriptor and resolver cache.
-static PLAIN: Resolver<KismetReflectionResolver> = Resolver {
+static PLAIN: Resolver<GameResolver> = Resolver {
     name: "Native__plain",
     implementation: KismetReflectionResolver::new("/Script/Fixture.Native", "plain"),
     filter: None,
@@ -247,7 +240,7 @@ inventory::submit! { &PLAIN as &dyn bindings::__private::ResolverInfo }
 struct PlainPatch;
 
 impl bindings::ResolverDeclaration for PlainPatch {
-    type Backend = KismetReflectionResolver;
+    type Backend = GameResolver;
 
     const NAME: &'static str = "Native__plain";
 
@@ -286,7 +279,7 @@ impl PatchWriter for Writer {
 
 #[test]
 fn typed_discovery_keeps_backend_lifecycles_separate_but_shares_native_address_ownership() {
-    let snapshot = SelectorSnapshot::from_selection(Mode::Disabled).unwrap();
+    let selector = Mode::Disabled;
 
     let context = unsafe { KismetContext::new(FixtureReflection, environment()) };
 
@@ -296,36 +289,40 @@ fn typed_discovery_keeps_backend_lifecycles_separate_but_shares_native_address_o
 
     assert_eq!(bindings::binding_inventory_for::<OtherResolver>().count(), 1);
 
-    assert_eq!(bindings::detour_inventory_for::<KismetReflectionResolver>().count(), 1);
+    assert_eq!(bindings::detour_inventory_for::<GameResolver>().count(), 1);
 
-    assert_eq!(
-        bindings::resolver_inventory_for::<KismetReflectionResolver>().count(),
-        3
-    );
+    assert_eq!(bindings::resolver_inventory_for::<GameResolver>().count(), 3);
 
-    assert!(snapshot.supports_resolver_for::<OtherResolver>("Native__add"));
+    assert!(unchained_macros_core::supports_resolver_for::<OtherResolver>(
+        selector,
+        "Native__add"
+    ));
 
-    assert!(snapshot.supports_resolver_for::<KismetReflectionResolver>("Native__add"));
+    assert!(unchained_macros_core::supports_resolver_for::<GameResolver>(
+        selector,
+        "Native__add"
+    ));
 
-    assert!(!snapshot.supports_resolver_for::<SuppressedResolver>("Native__add"));
+    assert!(!unchained_macros_core::supports_resolver_for::<SuppressedResolver>(
+        selector,
+        "Native__add"
+    ));
 
     unsafe {
-        bindings::initialize_bindings_for::<OtherResolver>(&(), &snapshot).unwrap();
+        bindings::initialize_bindings_for::<OtherResolver>(&(), selector).unwrap();
     }
 
     assert_eq!(READS.load(Ordering::SeqCst), 0);
 
     assert!(bindings::function_is_bound_for::<OtherResolver>("Native__add"));
 
-    assert!(!bindings::function_is_bound_for::<KismetReflectionResolver>(
-        "Native__add"
-    ));
+    assert!(!bindings::function_is_bound_for::<GameResolver>("Native__add"));
 
     bindings::require_function_bindings_for::<OtherResolver>(&["Native__add"]).unwrap();
 
-    assert!(bindings::require_function_bindings_for::<KismetReflectionResolver>(&["Native__add"]).is_err());
+    assert!(bindings::require_function_bindings_for::<GameResolver>(&["Native__add"]).is_err());
 
-    let initialize = || unsafe { bindings::initialize_bindings_for::<KismetReflectionResolver>(&context, &snapshot) };
+    let initialize = || unsafe { bindings::initialize_bindings_for::<GameResolver>(&context, selector) };
 
     assert!(initialize().unwrap_err().contains("not ready"));
 
@@ -351,8 +348,7 @@ fn typed_discovery_keeps_backend_lifecycles_separate_but_shares_native_address_o
 
     for _ in 0..2 {
         unsafe {
-            bindings::apply_patches_for::<KismetReflectionResolver, _>(&context, &snapshot, &mut writer, &mut state)
-                .unwrap();
+            bindings::apply_patches_for::<GameResolver, _>(&context, selector, &mut writer, &mut state).unwrap();
         }
     }
 
@@ -371,9 +367,9 @@ fn typed_discovery_keeps_backend_lifecycles_separate_but_shares_native_address_o
 
         assert!(LATE_BINDING.entry_address().is_none());
 
-        bindings::initialize_bindings_for::<LateResolver>(&(), &snapshot).unwrap();
+        bindings::initialize_bindings_for::<LateResolver>(&(), selector).unwrap();
 
-        bindings::initialize_bindings_for::<LateResolver>(&(), &snapshot).unwrap();
+        bindings::initialize_bindings_for::<LateResolver>(&(), selector).unwrap();
 
         let late: unsafe extern "C" fn(i32) -> i32 = std::mem::transmute(LATE_BINDING.address().unwrap().get());
 

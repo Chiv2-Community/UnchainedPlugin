@@ -83,7 +83,7 @@ pub(super) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenS
 
     let cfg: Vec<_> = crate::common::cfg_attributes(attributes).collect();
 
-    let (validation, provider, selector, applicability, coverage) = match selection {
+    let (validation, applicability, coverage) = match selection {
         None => (
             quote!(
                 const _: () = assert!(
@@ -91,8 +91,6 @@ pub(super) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenS
                     "universal patch targets a restricted resolver; declare its selection explicitly"
                 );
             ),
-            quote!(),
-            quote!(::core::option::Option::None),
             quote!(|_| true),
             quote!(|_| Ok(())),
         ),
@@ -103,13 +101,7 @@ pub(super) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenS
                     &[(#key, true)],
                 );
             },
-            quote! {
-                ::unchained_macros_core::__private::inventory::submit! {
-                    ::unchained_macros_core::__private::SelectorProvider::for_key(#key)
-                }
-            },
-            quote!(::core::option::Option::Some(::unchained_macros_core::__private::selector_type(#key))),
-            quote!(|selection| ::unchained_macros_core::__private::selection_matches(selection, #key)),
+            quote!(|selection| selection == #key),
             quote!(|patches| ::unchained_macros_core::__private::validate_patch_coverage::<#resolver, _>(#key, patches)),
         ),
     };
@@ -117,7 +109,6 @@ pub(super) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenS
     Ok(quote! {
         #declaration
         #(#cfg)* #validation
-        #(#cfg)* #provider
         #(#cfg)*
         ::unchained_macros_core::__private::inventory::submit! {
             &::unchained_macros_core::PatchRegistration {
@@ -125,7 +116,6 @@ pub(super) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenS
                 resolver: <#resolver as ::unchained_macros_core::ResolverDeclaration>::DESCRIPTOR,
                 patch: &#name,
                 condition: #condition,
-                selector: #selector,
                 applies_to: #applicability,
                 validate_group: #coverage,
             } as &dyn ::unchained_macros_core::__private::PatchInfo

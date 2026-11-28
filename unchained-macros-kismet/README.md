@@ -29,6 +29,9 @@ impl UGameplayStatics {
 
 ## Usage setup
 
+Generated Kismet targets use the declaring crate’s `BindingSelector` type alias.
+Pass the same selector value to `KismetReflectionResolver<S>` and `KismetExecResolver<S>` initialization.
+
 For Chivalry 2, use [`unchained_sdk::blueprints::initialize`](../unchained-sdk/src/blueprints/mod.rs).
 For another game, pass these two arguments to `KismetContext::new`:
 
@@ -48,8 +51,8 @@ arguments without replaying them. A zero-argument dummy listener needs no Step d
 See the [two Step detours](../unchained-sdk/src/blueprints/exec_listeners.rs).
 
 On the game thread, once reflection is ready and callers are quiescent, construct the context.
-Call `initialize_bindings_for::<KismetReflectionResolver>` for native methods and
-`initialize_bindings_for::<KismetExecResolver>` for dummy wrappers. Attach each backend’s
+Call `initialize_bindings_for::<KismetReflectionResolver<S>>` for native methods and
+`initialize_bindings_for::<KismetExecResolver<S>>` for dummy wrappers. Attach each backend’s
 hooks after its bindings and aliases are published. See the plugin’s
 [startup sequence](../unchained-plugin/src/unchained/runtime_modifications/unchained_integration/runtime_bindings.rs).
 
@@ -87,6 +90,8 @@ exit capabilities. `#[dummy]` generates a Kismet-owned `DummyExecTarget` with
 only `SupportsEntry`; exit and detour attributes fail to type-check.
 
 ```rust
+# pub type BindingSelector = ();
+# fn main() {}
 use unchained_macros_kismet::kismet_runtime_bindings;
 use unchained_macros_core::bind_func_entry_listener;
 struct Library;
@@ -139,6 +144,8 @@ unsafe fn warning(message: &FString) {}
 Dummy methods cannot have exit listeners, even with Copy inputs and a void result:
 
 ```compile_fail
+# pub type BindingSelector = ();
+# fn main() {}
 struct Library;
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/Fixture.Library")]
 impl Library {
@@ -152,6 +159,8 @@ unsafe fn returned(result: &()) {}
 Non-void dummy declarations also reject exit listeners:
 
 ```compile_fail
+# pub type BindingSelector = ();
+# fn main() {}
 struct Library;
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/Fixture.Library")]
 impl Library {
@@ -165,6 +174,8 @@ unsafe fn returned(result: &bool) {}
 Dummy methods cannot be detoured:
 
 ```compile_fail
+# pub type BindingSelector = ();
+# fn main() {}
 struct Library;
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/Fixture.Library")]
 impl Library {
@@ -178,13 +189,15 @@ unsafe fn replacement() {}
 Dummy markers cannot be called directly:
 
 ```compile_fail
+# pub type BindingSelector = ();
+# fn main() {}
 struct Library;
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/Fixture.Library")]
 impl Library {
     #[dummy]
     pub unsafe fn RemovedBody() {}
 }
-unsafe { Library::RemovedBody(); }
+fn unreachable_call() { unsafe { Library::RemovedBody(); } }
 ```
 
 The context owns its adapter, which need not implement Send or Sync. The context
@@ -203,6 +216,8 @@ require_sync::<unchained_macros_kismet::KismetContext>();
 Unsafe declarations are required:
 
 ```compile_fail
+# pub type BindingSelector = ();
+# fn main() {}
 struct Native;
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/Fixture.Native")]
 impl Native {
