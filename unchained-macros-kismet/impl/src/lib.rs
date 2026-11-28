@@ -209,7 +209,6 @@ mod tests {
 
         assert!(!text.contains("ResolverDeclaration"));
 
-
         assert!(!text.contains("doc (hidden)"));
 
         // The method and its resolver carry the guard; the inventory entry lives inside the resolver.

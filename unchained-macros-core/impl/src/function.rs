@@ -488,7 +488,6 @@ mod tests {
 
         assert!(!expanded.contains("ResolverDeclaration"));
 
-
         assert!(expand(
             quote!(backend::Native, &DESCRIPTOR),
             quote!(

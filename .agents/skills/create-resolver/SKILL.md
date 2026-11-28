@@ -78,13 +78,9 @@ Reuse an existing resolver when it already resolves the verified target.
   `unchained_macros_patternsleuth::require_resolver!(ResolverName)`. Keep transitive dependencies
   inside the shared Patternsleuth context; do not restore global inventory scans.
 - Choose the narrowest verified search:
-  - `Simple`: one unique byte-pattern address.
-  - `Call`: follow a rel32 target; place `|` at the displacement.
-  - `XrefFirst` / `XrefLast`: string references and containing root functions.
-    Verify the ordering; these modes only use the first supplied string pattern.
-  - `First`: only when first-match selection is independently justified.
-  - `define_custom_resolver!`: composed BinaryBloodhound searches producing a
-    no-input matcher with exactly one `u64` address.
+  - `define_pattern_resolver!`: one unique byte-pattern address.
+  - `define_custom_resolver!`: a BinaryBloodhound matcher for call targets,
+    cross-references, or ordered matches. Verify ordering before relying on it.
 - Wildcard relocations and build-dependent bytes; retain distinguishing context.
 - For callable bindings, return a function entry, not an interior match.
 - Qualify platform dictionary keys with `PlatformType`. Pass the platform value to discovery and scans; `fallback = OTHER` advances only for a missing key,

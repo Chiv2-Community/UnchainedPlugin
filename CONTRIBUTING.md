@@ -95,32 +95,15 @@ Reuse an existing resolver or declare one beside the binding.
 
 #### Byte patterns
 
-Use `define_pattern_resolver!` for byte scans.
-
-- `Simple` is the default: require one unique matched address.
-- `Call` follows a four-byte relative displacement; mark its start with `|`.
-- `First` selects the first match without rejecting ambiguity.
-- `XrefFirst` / `XrefLast` use the first string pattern, find references, and
-  select the first/last containing root function.
-- Use ordering-based modes only when verified against supported builds.
+Use `define_pattern_resolver!` when the patterns identify one unique address.
+For call targets, cross-references, or ordered matches, use a BinaryBloodhound
+matcher with `define_custom_resolver!` (see [Custom searches](#custom-searches)).
 
 Existing UDP-ping resolver:
 
 ```rust
 define_pattern_resolver!(FUDPPing__UDPEcho, [
     "48 89 5C 24 20 55 56 57 48 81 EC 90 00 00 00 49 8B D8 0F 29 B4 24 80 00 00 00 48 8B E9"
-]);
-```
-
-Call-target and string-reference examples:
-
-```rust
-define_pattern_resolver!(ExampleCallTarget, Call, [
-    "E8 | ?? ?? ?? ?? 4C 39 ?8 74 3?"
-]);
-
-define_pattern_resolver!(ExampleStringOwner, XrefFirst, [
-    patternsleuth::resolvers::unreal::util::utf8_pattern("Unique native diagnostic")
 ]);
 ```
 

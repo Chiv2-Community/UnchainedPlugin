@@ -28,8 +28,7 @@ filtering still apply; existing unrelated cache entries are retained.
 `define_pattern_resolver!` accepts:
 
 ```rust,ignore
-define_pattern_resolver!(Name, ["AA BB CC"]);             // Simple
-define_pattern_resolver!(Name, Call, ["E8 | ?? ?? ?? ??"]);
+define_pattern_resolver!(Name, ["AA BB CC"]);
 define_pattern_resolver!(Name, {
     Mode::Read: ["AA BB"],
     Mode::Write: ["CC DD"],
@@ -39,15 +38,8 @@ define_pattern_resolver!(Name, {
 
 These are syntax examples, not game signatures.
 
-| Mode | Selection |
-| --- | --- |
-| `Simple` (default) | One unique address across all supplied string patterns |
-| `First` | First match in supplied-pattern order; only use with verified ordering |
-| `Call` | One unique rel32 target; place `\|` at the displacement |
-| `XrefFirst` / `XrefLast` | First/last containing root function for references to the first supplied `Pattern` |
-
-Xref modes ignore later patterns. Verify reference ordering; they do not require
-a unique function candidate.
+The built-in scan requires one unique address across all selected patterns. For
+call targets, string references, or ordered matches, use a [custom resolver](#custom-resolvers).
 
 Selection dictionaries take a consumer-defined, non-generic fieldless enum
 annotated with `resolver_selection_key`. Qualified keys identify the selector type.

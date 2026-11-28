@@ -45,12 +45,8 @@ define_pattern_resolver!(ReadOnly, {
     Mode::Read: ["AA BB"], Mode::Write: None, Mode::Shared: None,
 });
 
-define_pattern_resolver!(WriteOnly, Simple, {
+define_pattern_resolver!(WriteOnly, {
     Mode::Read: None, Mode::Write: ["CC DD"], Mode::Shared: None,
-});
-
-define_pattern_resolver!(ReadCall, Call, {
-    Mode::Read: ["E8 | ?? ?? ?? ??"], Mode::Write: None, Mode::Shared: None,
 });
 
 define_pattern_resolver!(ReadInline, {
@@ -72,7 +68,6 @@ define_pattern_resolver!(AliasedKey, {
     [
         ("ReadOnly", Some(Mode::Read)),
         ("WriteOnly", Some(Mode::Write)),
-        ("ReadCall", Some(Mode::Read)),
         ("ReadInline", Some(Mode::Read)),
         ("Unrestricted", None),
         ("Unregistered", None),

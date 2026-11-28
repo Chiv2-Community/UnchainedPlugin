@@ -3,9 +3,7 @@
 /// The matcher must take no input and resolve to `ExactlyOne` `u64` address.
 /// Use `.ensure_one()` to reject missing or ambiguous candidates.
 ///
-/// `define_custom_resolver!(Name, with(expression), |selection| { ... })`
-/// evaluates consumer-supplied context when the resolver runs.
-/// The body may use `?`, just like the matcher-expression form.
+/// Use `using SelectorType, |key| ...` to build the matcher from the scan's selector.
 ///
 /// A single-address matcher is accepted:
 /// ```
@@ -45,13 +43,6 @@ macro_rules! define_custom_resolver {
         ::patternsleuth::resolvers::impl_resolver_singleton!(all, $name, |ctx| async {
             let $key = $crate::__private::context_selector::<$selector>(ctx).await?;
             Ok(Self($crate::__private::single_address(($matcher).resolve(ctx).await?)))
-        });
-    };
-
-    ($name:ident, with($selection:expr), |$key:ident| $matcher:expr $(,)?) => {
-        $crate::define_custom_resolver!($name, {
-            let $key = $selection;
-            $matcher
         });
     };
 

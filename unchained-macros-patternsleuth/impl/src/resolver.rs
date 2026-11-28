@@ -12,7 +12,6 @@ enum Patterns {
 
 struct Declaration {
     name: Ident,
-    mode: Ident,
     patterns: Patterns,
     body: Option<(Ident, Ident, syn::Block)>,
 }
@@ -22,18 +21,6 @@ impl Parse for Declaration {
         let name = input.parse()?;
 
         input.parse::<Token![,]>()?;
-
-        let explicit_mode = input.peek(Ident);
-
-        let mode = if explicit_mode {
-            let mode: Ident = input.parse()?;
-
-            input.parse::<Token![,]>()?;
-
-            mode
-        } else {
-            syn::parse_quote!(Simple)
-        };
 
         let patterns = if input.peek(syn::token::Bracket) {
             let content;
@@ -111,10 +98,6 @@ impl Parse for Declaration {
             if input.is_empty() {
                 None
             } else {
-                if explicit_mode {
-                    return Err(input.error("inline resolver bodies do not take a scan mode"));
-                }
-
                 input.parse::<Token![|]>()?;
 
                 let ctx = input.parse()?;
@@ -135,26 +118,16 @@ impl Parse for Declaration {
             }
         };
 
-        Ok(Self {
-            name,
-            mode,
-            patterns,
-            body,
-        })
+        Ok(Self { name, patterns, body })
     }
 }
 
 pub(super) fn expand(input: TokenStream) -> syn::Result<TokenStream> {
-    let Declaration {
-        name,
-        mode,
-        patterns,
-        body,
-    } = syn::parse2(input)?;
+    let Declaration { name, patterns, body } = syn::parse2(input)?;
 
     Ok(match (patterns, body) {
         (Patterns::List(values), None) => {
-            quote!(::unchained_macros_patternsleuth::__pattern_resolver!(#name, #mode, [#values]);)
+            quote!(::unchained_macros_patternsleuth::__pattern_resolver!(#name, [#values]);)
         }
 
         (Patterns::List(values), Some((ctx, patterns, body))) => {
@@ -166,7 +139,7 @@ pub(super) fn expand(input: TokenStream) -> syn::Result<TokenStream> {
 
             match body {
                 None => {
-                    quote!(::unchained_macros_patternsleuth::__pattern_resolver!(#name, #mode, #selector, { #(#keys: #values),* });)
+                    quote!(::unchained_macros_patternsleuth::__pattern_resolver!(#name, #selector, { #(#keys: #values),* });)
                 }
 
                 Some((ctx, patterns, body)) => quote!(
@@ -183,12 +156,13 @@ mod tests {
     use super::*;
 
     #[test_case::test_case(quote!(Target, ["AA BB"]); "list")]
-    #[test_case::test_case(quote!(Target, Call, { Key::First: ["AA BB"], Key::Second: None }); "dictionary")]
+    #[test_case::test_case(quote!(Target, { Key::First: ["AA BB"], Key::Second: None }); "dictionary")]
     #[test_case::test_case(quote!(Target, { module::Key::First: ["AA"] }, |ctx, patterns| { Ok(1) }); "inline dictionary")]
     fn accepts_resolvers(input: TokenStream) {
         syn::parse2::<syn::File>(expand(input).unwrap()).unwrap();
     }
 
+    #[test_case::test_case(quote!(Target, First, ["AA"]); "named scan mode")]
     #[test_case::test_case(quote!(Target, { First: ["AA BB"] }); "unqualified selector")]
     #[test_case::test_case(quote!(Target, { Key::First: false }); "invalid entry")]
     #[test_case::test_case(quote!(Target, {}); "empty dictionary")]
