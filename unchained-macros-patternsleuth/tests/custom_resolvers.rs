@@ -6,7 +6,7 @@ use unchained_macros_patternsleuth::SelectorContextExt;
 
 mod support;
 
-use support::{image, Flavor, BASE, TEXT};
+use support::{image, image::BASE, Flavor, TEXT};
 
 static EVALUATIONS: AtomicUsize = AtomicUsize::new(0);
 
