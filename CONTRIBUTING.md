@@ -41,8 +41,8 @@ Extend the plugin through native hooks, commands, votes, and event subscribers.
 Resolve a native address, declare its binding, then attach a plugin replacement.
 
 - **Resolver and binding:** `unchained-plugin/src/Chivalry2/*`, beside the native owner.
-- **Detour and instruction patches:** `unchained-plugin/src/unchained/patches/*`, grouped by purpose.
-- **Logging-only hooks:** `unchained-plugin/src/unchained/patches/diagnostics.rs`.
+- **Detour and instruction patches:** `unchained-plugin/src/unchained/runtime_modifications/*`, grouped by purpose.
+- **Logging-only hooks:** `unchained-plugin/src/unchained/runtime_modifications/diagnostics.rs`.
 - Use `runtime_bindings` and `bind_func_detour`; call the native binding for
   original-call bypass.
 
@@ -311,7 +311,7 @@ pub struct UObject {
 
 ### Create the detour
 
-Target the binding method from a functional module under `unchained-plugin/src/unchained/patches/`.
+Target the binding method from a functional module under `unchained-plugin/src/unchained/runtime_modifications/`.
 
 - Put detours after imports, before patches, helpers, state, and tests.
 - Use an unsafe free function; declare instance receivers as the first argument.
@@ -524,7 +524,7 @@ Keep native access on the correct thread and shared state explicit.
   [stats commands and subscribers](unchained-plugin/src/modules/stats.rs).
 - Reuse existing hook state; add globals only when callback access requires them.
 - Queue native work with
-  `unchained::patches::unchained_integration::game_thread::run_on_game_thread`.
+  `unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread`.
 - Capture owned data; look up native objects inside the queued job.
 - Do not hold locks while waiting for game-thread work.
 - Use `NATIVE_COMMAND_QUEUE` for native console commands, as in the vote example.

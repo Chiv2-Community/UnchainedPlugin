@@ -12,7 +12,7 @@ fn generated_native_documents_reach_method_hovers() {
 
     for directory in [
         "src/Chivalry2",
-        "src/unchained/patches",
+        "src/unchained/runtime_modifications",
         ".cargo",
         "cpp/Engine/Source/Test/Public",
         "cpp/Engine/Source/Test/Private",

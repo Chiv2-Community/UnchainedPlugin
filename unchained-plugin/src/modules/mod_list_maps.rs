@@ -24,7 +24,7 @@ impl Command<ListModMapsArgs> for ListModMapsCommand {
         let (tx, rx) = tokio::sync::oneshot::channel();
         sinfo!("Querying the Asset Registry for /Game/Mods on the game thread");
 
-        use crate::unchained::patches::unchained_integration::game_thread::run_on_game_thread;
+        use crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread;
         run_on_game_thread(move || {
             let assets = unsafe {
                 use crate::Chivalry2::Engine::{EFindName, FAssetData, FName, IAssetRegistry, TArray};

@@ -327,21 +327,21 @@ Features emit records when enabled and exercised.
 | `UnchainedPlugin::modules::mod_list` | Mod-list scans. |
 | `UnchainedPlugin::modules::vote` | Vote cancellation. |
 | `UnchainedPlugin::modules::votes` | Vote actions. |
-| `UnchainedPlugin::unchained::patches::diagnostics` | Game diagnostics, console commands/output, save games, and optional Blueprint messages. |
-| `UnchainedPlugin::unchained::patches::loose_assets` | Optional loose-asset loading. |
+| `UnchainedPlugin::unchained::runtime_modifications::diagnostics` | Game diagnostics, console commands/output, save games, and optional Blueprint messages. |
+| `UnchainedPlugin::unchained::runtime_modifications::loose_assets` | Optional loose-asset loading. |
 | `UnchainedPlugin::features::mod_asset_registry` | Mod Asset Registry merging. |
 | `UnchainedPlugin::Chivalry2::Engine::Runtime::CoreUObject::UObject::UObjectGlobals` | Native object lookups. |
 | `UnchainedPlugin::features::config_overrides` | Profile selection in verbose builds. |
-| `UnchainedPlugin::unchained::patches::config_overrides` | Profile-specific native config loading. |
-| `UnchainedPlugin::unchained::patches::hosting` | Ban checks, player connections, registration shutdown, blocked Blueprint events, recursion limits, and listen-server compatibility. |
-| `UnchainedPlugin::unchained::patches::messages` | Chat capture and broadcast presentation. |
-| `UnchainedPlugin::unchained::patches::damage_events` | Combat validation and damage/kill TRACE details. |
-| `UnchainedPlugin::unchained::patches::backend_hooks` | Authentication cleanup, server-browser request routing, endpoint overrides, and request-token handling. |
-| `UnchainedPlugin::unchained::patches::frontend_patches` | Frontend startup options and mod asset initialization. |
-| `UnchainedPlugin::unchained::patches::unchained_integration` | Game-thread jobs, map changes, and match state. |
-| `UnchainedPlugin::unchained::patches::networking` | Travel and IPv6 browser/ping compatibility. |
-| `UnchainedPlugin::unchained::patches::pak_mount` | Mounted-pak tracking. |
-| `UnchainedPlugin::unchained::patches::custom_loading_screens` | Map-marker loading-screen injection. |
+| `UnchainedPlugin::unchained::runtime_modifications::config_overrides` | Profile-specific native config loading. |
+| `UnchainedPlugin::unchained::runtime_modifications::hosting` | Ban checks, player connections, registration shutdown, blocked Blueprint events, recursion limits, and listen-server compatibility. |
+| `UnchainedPlugin::unchained::runtime_modifications::messages` | Chat capture and broadcast presentation. |
+| `UnchainedPlugin::unchained::runtime_modifications::damage_events` | Combat validation and damage/kill TRACE details. |
+| `UnchainedPlugin::unchained::runtime_modifications::backend_hooks` | Authentication cleanup, server-browser request routing, endpoint overrides, and request-token handling. |
+| `UnchainedPlugin::unchained::runtime_modifications::frontend_patches` | Frontend startup options and mod asset initialization. |
+| `UnchainedPlugin::unchained::runtime_modifications::unchained_integration` | Game-thread jobs, map changes, and match state. |
+| `UnchainedPlugin::unchained::runtime_modifications::networking` | Travel and IPv6 browser/ping compatibility. |
+| `UnchainedPlugin::unchained::runtime_modifications::pak_mount` | Mounted-pak tracking. |
+| `UnchainedPlugin::unchained::runtime_modifications::custom_loading_screens` | Map-marker loading-screen injection. |
 | `UnchainedPlugin::scan` | Signatures, builds, and discovered offsets. |
 | `UnchainedPlugin::seh` | Windows exceptions and stack traces. |
 | `UnchainedPlugin::tools::hook_globals` | Integration initialization and TRACE state dumps. |

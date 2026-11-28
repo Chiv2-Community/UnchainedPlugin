@@ -52,7 +52,7 @@ initialization panics.
 
 ## Add plugin behavior
 
-Put callbacks under `unchained-plugin/src/unchained/patches`, separate from native declarations.
+Put callbacks under `unchained-plugin/src/unchained/runtime_modifications`, separate from native declarations.
 Target the binding, not its resolver or Rust wrapper address.
 
 ```rust,ignore

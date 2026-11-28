@@ -378,14 +378,14 @@ pub fn generate(manifest: &Path, workspace: &Path, output: &Path) -> Result<()> 
     let mut watches = BTreeSet::from([
         workspace.join(".cargo"),
         manifest.join("src/Chivalry2"),
-        manifest.join("src/unchained/patches"),
+        manifest.join("src/unchained/runtime_modifications"),
     ]);
 
     let mut files = Vec::new();
 
     rust_files(&manifest.join("src/Chivalry2"), &mut files)?;
 
-    rust_files(&manifest.join("src/unchained/patches"), &mut files)?;
+    rust_files(&manifest.join("src/unchained/runtime_modifications"), &mut files)?;
 
     let mut types = Vec::new();
 
@@ -825,7 +825,7 @@ mod tests {
 
         fs::create_dir_all(root.join("src/Chivalry2")).unwrap();
 
-        fs::create_dir_all(root.join("src/unchained/patches")).unwrap();
+        fs::create_dir_all(root.join("src/unchained/runtime_modifications")).unwrap();
 
         fs::write(
             root.join("src/Chivalry2/Native.rs"),
@@ -838,7 +838,7 @@ mod tests {
                 "#[bind_func_detour(Native::Call)] unsafe fn unicode_detour() {{ /* λ */ trace!(\"{payload}\"); }}"
             );
 
-            fs::write(root.join("src/unchained/patches/Test.rs"), &declaration).unwrap();
+            fs::write(root.join("src/unchained/runtime_modifications/Test.rs"), &declaration).unwrap();
 
             generate(&root, &root, &root.join("out")).unwrap();
 
@@ -869,7 +869,7 @@ mod tests {
 
         for path in [
             "src/Chivalry2",
-            "src/unchained/patches",
+            "src/unchained/runtime_modifications",
             ".cargo",
             "cpp/Engine/Source/Test/Public",
             "cpp/Engine/Source/Test/Private",
@@ -954,7 +954,7 @@ impl Unannotated {
 "#).unwrap();
 
         fs::write(
-            root.join("src/unchained/patches/Test.rs"),
+            root.join("src/unchained/runtime_modifications/Test.rs"),
             "#[bind_func_detour(Native::Call)]\nunsafe fn call_detour() { replacement(); }\n#[bind_func_detour(Native::Rpc)]\nunsafe fn rpc_detour() {}",
         )
         .unwrap();
@@ -1168,7 +1168,7 @@ impl Unannotated {
 
         assert_eq!(class, CONFIGURATION_NOTE);
 
-        fs::write(root.join("src/unchained/patches/Test.rs"), "").unwrap();
+        fs::write(root.join("src/unchained/runtime_modifications/Test.rs"), "").unwrap();
 
         generate(&root, &root, &root.join("out")).unwrap();
 

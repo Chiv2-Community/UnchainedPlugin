@@ -182,7 +182,7 @@ Keep callable native contracts easy to find.
 
 Organize plugin policy by functionality, not native source paths.
 
-- Detours and instruction patches: `unchained-plugin/src/unchained/patches/`.
+- Detours and instruction patches: `unchained-plugin/src/unchained/runtime_modifications/`.
 - Custom blueprint layouts and adapters: `unchained-plugin/src/unchained/blueprints/`.
 - Keep queues, chat helpers, mounted-pak tracking, and override state out of native types.
 - Put detours after imports, before instruction patches, helpers, state, and tests.
