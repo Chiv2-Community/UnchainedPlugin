@@ -20,7 +20,7 @@ Add `unchained_macros_patternsleuth::require_resolver!(Name)` for required scan 
 such as populating provider offsets. Declare those keys with
 `define_offset_resolver!(Key)` and bind them through `bind_resolved_func(Key)`.
 Offset-only declarations are typed resolvers but do not add scan roots.
-Project declarations override upstream namesakes. Host selection and cache
+Scan roots use the registered address extractor. Adapt upstream globals with `delegate`, just like upstream functions. Host selection and cache
 filtering still apply; existing unrelated cache entries are retained.
 
 ## Macros
@@ -57,7 +57,7 @@ define_pattern_resolver!(ReadOnly, {
 ```
 
 Only a missing dictionary key advances to fallback. The first declared entry
-wins; `None` stops resolution and prevents inline execution. A declared list
+wins; `None` skips the scan. A declared list
 that fails to match the binary does not fall back. Exhausting the chain disables
 the resolver for that selection.
 

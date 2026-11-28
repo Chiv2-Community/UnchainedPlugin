@@ -2,7 +2,7 @@
 use super::{resolvers, storage};
 use crate::unchained::scan;
 use anyhow::{Context, Result};
-use patternsleuth::resolvers::NamedResolver;
+use unchained_macros_patternsleuth::ScanRoot;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use unchained_sdk::PlatformType;
@@ -93,8 +93,8 @@ impl BuildInfo {
     pub fn get_unresolved(
         &self,
         platform: PlatformType,
-        resolvers_in: Vec<&'static NamedResolver>,
-    ) -> Vec<&'static NamedResolver> {
+        resolvers_in: Vec<&'static ScanRoot>,
+    ) -> Vec<&'static ScanRoot> {
         resolvers_in
             .into_iter()
             .filter(|resolver| {
@@ -110,7 +110,7 @@ impl BuildInfo {
             .collect()
     }
 
-    pub fn with_scan(&self, platform: PlatformType, all_resolvers: Vec<&'static NamedResolver>) -> Result<Self> {
+    pub fn with_scan(&self, platform: PlatformType, all_resolvers: Vec<&'static ScanRoot>) -> Result<Self> {
         anyhow::ensure!(
             self.platform == platform && self.format_version == storage::FORMAT_VERSION,
             "Resolver cache platform or format mismatch"
@@ -142,12 +142,9 @@ impl BuildInfo {
 mod tests {
     use super::*;
 
-    fn unused_getter() -> &'static patternsleuth::resolvers::DynResolverFactory {
-        panic!("cache identity checks must not scan");
-    }
-    static SYNTHETIC: NamedResolver = NamedResolver {
+    static SYNTHETIC: ScanRoot = ScanRoot {
         name: "Synthetic",
-        getter: unused_getter,
+        resolve: |_| panic!("cache identity checks must not scan"),
     };
 
     #[test_case::test_case(false; "different platforms")]

@@ -40,8 +40,8 @@ macro_rules! __pattern_resolver {
             const DESCRIPTOR: &'static ::unchained_macros_core::Resolver<Self::Backend> = {
                 static DESCRIPTOR: ::unchained_macros_core::Resolver<$crate::PatternsleuthResolver<$selector>> = ::unchained_macros_core::Resolver {
                     name: stringify!($name),
-                    implementation: $crate::PatternsleuthResolver::named(::patternsleuth::resolvers::NamedResolver {
-                        name: stringify!($name), getter: $name::dyn_resolver,
+                    implementation: $crate::PatternsleuthResolver::named($crate::ScanRoot {
+                        name: stringify!($name), resolve: |ctx| Box::pin(async move { Ok(ctx.resolve($name::resolver()).await?.0) }),
                     }),
 
                     filter: $filter,

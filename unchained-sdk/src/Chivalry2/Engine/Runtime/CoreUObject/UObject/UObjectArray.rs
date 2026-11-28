@@ -10,12 +10,14 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 type ObjectIndex = i32;
 
+define_custom_resolver!(GUObjectArrayAddress, delegate patternsleuth::resolvers::unreal::guobject_array::GUObjectArray);
+
 /// Address of UE's inline object registry; never copy its native storage.
 ///
 /// # Safety
 /// Startup must bind the process-lifetime FUObjectArray. Access through the
 /// static must follow the registry's native synchronization rules.
-#[unchained_macros_core::bind_resolved_value(patternsleuth::resolvers::unreal::guobject_array::GUObjectArray, Address)]
+#[unchained_macros_core::bind_resolved_value(GUObjectArrayAddress, Address)]
 pub static GUObjectArray: *mut FUObjectArray;
 
 #[unchained_macros_core::runtime_bindings]

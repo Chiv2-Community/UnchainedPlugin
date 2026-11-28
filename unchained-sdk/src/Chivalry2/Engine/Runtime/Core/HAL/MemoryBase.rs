@@ -6,13 +6,15 @@ use crate::Chivalry2::Engine::UWorld;
 use crate::Chivalry2::Engine::TCHAR;
 use std::ffi::c_void;
 
+define_custom_resolver!(GMallocAddress, delegate patternsleuth::resolvers::unreal::gmalloc::GMalloc);
+
 /// Read UE's current allocator from its resolved pointer slot.
 ///
 /// # Safety
 /// Startup must bind the slot. Reads must not race with native writes, and the
 /// current allocator must remain live throughout each native call.
 /// Atomic binding publication does not synchronize native pointer replacement.
-#[unchained_macros_core::bind_resolved_value(patternsleuth::resolvers::unreal::gmalloc::GMalloc, Value)]
+#[unchained_macros_core::bind_resolved_value(GMallocAddress, Value)]
 pub static GMalloc: *mut FMalloc;
 
 // UE 4.25-plus 2d1aaeede678: HAL/MemoryBase.h and Misc/Exec.h.

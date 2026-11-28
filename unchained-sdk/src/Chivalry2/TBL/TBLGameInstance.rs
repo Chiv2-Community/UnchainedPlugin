@@ -8,7 +8,6 @@ use crate::Chivalry2::Engine::FText;
 // Installed Steam site RVA 0x193e4b4, within Init at RVA 0x193d080.
 define_pattern_resolver!(
     EACAntiCheatMesssage,
-    Simple,
     ["4c 8d 05 ?? ?? ?? ?? 48 8b cf 48 8d ?? ?? ?? ?? ?? fe ff 48 85 db 74 08"]
 );
 

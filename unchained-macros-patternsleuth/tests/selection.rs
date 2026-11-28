@@ -105,7 +105,7 @@ fn different_enum_types_do_not_match_equal_discriminants() {
 inventory::submit! {
     &unchained_macros_core::Resolver {
         name: "Conflicting",
-        implementation: unchained_macros_patternsleuth::PatternsleuthResolver::named(patternsleuth::resolvers::NamedResolver { name: "Conflicting", getter: ReadOnly::dyn_resolver }),
+        implementation: unchained_macros_patternsleuth::PatternsleuthResolver::named(unchained_macros_patternsleuth::ScanRoot { name: "Conflicting", resolve: |_| panic!("discovery must not scan") }),
         filter: Some(|key: Mode| key == Mode::Read),
     } as &dyn unchained_macros_core::__private::ResolverInfo
 }
@@ -113,7 +113,7 @@ inventory::submit! {
 inventory::submit! {
     &unchained_macros_core::Resolver {
         name: "Conflicting",
-        implementation: unchained_macros_patternsleuth::PatternsleuthResolver::named(patternsleuth::resolvers::NamedResolver { name: "Conflicting", getter: ReadOnly::dyn_resolver }),
+        implementation: unchained_macros_patternsleuth::PatternsleuthResolver::named(unchained_macros_patternsleuth::ScanRoot { name: "Conflicting", resolve: |_| panic!("discovery must not scan") }),
         filter: Some(|key: Mode| key == Mode::Write),
     } as &dyn unchained_macros_core::__private::ResolverInfo
 }

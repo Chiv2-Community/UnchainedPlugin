@@ -7,7 +7,7 @@ use std::{
     io::{BufReader, BufWriter, Write},
     path::{Path, PathBuf},
 };
-pub(super) const FORMAT_VERSION: u32 = 2;
+pub(super) const FORMAT_VERSION: u32 = 3;
 use unchained_sdk::PlatformType;
 
 pub(super) fn executable_crc() -> std::io::Result<u32> {

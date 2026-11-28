@@ -2,10 +2,10 @@
 pub mod build_info;
 mod storage;
 pub use build_info::BuildInfo;
-use patternsleuth::resolvers::NamedResolver;
+use unchained_macros_patternsleuth::ScanRoot;
 use unchained_sdk::PlatformType;
 
-fn resolvers(platform: PlatformType) -> std::vec::IntoIter<&'static NamedResolver> {
+fn resolvers(platform: PlatformType) -> std::vec::IntoIter<&'static ScanRoot> {
     unchained_macros_patternsleuth::startup_resolvers(platform)
         .unwrap_or_else(|error| panic!("Invalid startup resolver registration: {error}"))
         .into_iter()

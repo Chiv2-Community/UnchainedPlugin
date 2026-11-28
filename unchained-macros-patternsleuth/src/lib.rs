@@ -3,7 +3,7 @@
 #![doc = include_str!("../patches.md")]
 #![doc = include_str!("../detours.md")]
 
-pub use backend::{startup_resolvers, OffsetProvider, PatternsleuthResolver, RequiredResolver, ScanContext};
+pub use backend::{startup_resolvers, OffsetProvider, PatternsleuthResolver, RequiredResolver, ScanContext, ScanRoot};
 pub use context::SelectorContextExt;
 pub use unchained_macros_patternsleuth_impl::define_pattern_resolver;
 

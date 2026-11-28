@@ -3,11 +3,11 @@
 use patternsleuth::resolvers::futures::future::{join_all, BoxFuture};
 use patternsleuth::{
     image::Image,
-    resolvers::{AsyncContext, DynResolverFactory, Resolution, ResolverFactory},
+    resolvers::{AsyncContext, ResolverFactory},
 };
 
 use std::any::Any;
-use std::{cell::RefCell, sync::Arc};
+use std::cell::RefCell;
 use unchained_macros_core::Selector;
 
 pub trait SelectorContextExt: Selector {
@@ -18,8 +18,8 @@ pub trait SelectorContextExt: Selector {
     fn resolve_many(
         self,
         image: &Image<'_>,
-        resolvers: &[fn() -> &'static DynResolverFactory],
-    ) -> Vec<patternsleuth::resolvers::Result<Arc<dyn Resolution>>>;
+        resolvers: &[&crate::ScanRoot],
+    ) -> Vec<patternsleuth::resolvers::Result<u64>>;
 }
 
 impl<S: Selector> SelectorContextExt for S {
@@ -43,9 +43,9 @@ impl<S: Selector> SelectorContextExt for S {
     fn resolve_many(
         self,
         image: &Image<'_>,
-        resolvers: &[fn() -> &'static DynResolverFactory],
-    ) -> Vec<patternsleuth::resolvers::Result<Arc<dyn Resolution>>> {
-        let factories: Vec<_> = resolvers.iter().map(|resolver| resolver().factory).collect();
+        resolvers: &[&crate::ScanRoot],
+    ) -> Vec<patternsleuth::resolvers::Result<u64>> {
+        let factories: Vec<_> = resolvers.iter().map(|resolver| resolver.resolve).collect();
 
         self.eval(image, |ctx| {
             Box::pin(async move { join_all(factories.into_iter().map(|factory| factory(ctx))).await })

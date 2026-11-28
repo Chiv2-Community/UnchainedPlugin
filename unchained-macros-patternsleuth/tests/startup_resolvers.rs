@@ -138,9 +138,13 @@ fn only_consumers_and_explicit_roots_run_with_shared_transitive_dependencies() {
         }),
     );
 
-    let results = image.resolve_many(&roots.iter().map(|root| root.getter).collect::<Vec<_>>());
+    use unchained_macros_patternsleuth::SelectorContextExt;
+    let results = ().resolve_many(&image, &roots);
 
-    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    assert_eq!(
+        results.into_iter().collect::<Result<Vec<_>, _>>().unwrap(),
+        [0x1000, 0x3000, 0x1000, 0x1000, 0x2000, 0x1000]
+    );
 
     assert_eq!(DEPENDENCIES.load(Ordering::SeqCst), 1);
 

@@ -1,4 +1,11 @@
-use patternsleuth::resolvers::NamedResolver;
+use patternsleuth::resolvers::{futures::future::BoxFuture, AsyncContext};
+
+/// A scan root extracts its absolute address from its concrete resolver result.
+pub struct ScanRoot {
+    pub name: &'static str,
+    pub resolve: for<'ctx> fn(&'ctx AsyncContext<'_>) -> BoxFuture<'ctx, patternsleuth::resolvers::Result<u64>>,
+}
+
 use std::{
     collections::{BTreeSet, HashMap},
     num::NonZeroUsize,
@@ -23,11 +30,11 @@ impl ScanContext {
 pub struct PatternsleuthResolver<S = ()> {
     marker: std::marker::PhantomData<S>,
     pub key: &'static str,
-    pub named: Option<NamedResolver>,
+    pub named: Option<ScanRoot>,
 }
 
 impl<S> PatternsleuthResolver<S> {
-    pub const fn named(named: NamedResolver) -> Self {
+    pub const fn named(named: ScanRoot) -> Self {
         Self {
             marker: std::marker::PhantomData,
             key: named.name,
@@ -131,14 +138,12 @@ macro_rules! require_resolver {
     };
 }
 
-pub fn startup_resolvers<S: Selector>(selector: S) -> Result<Vec<&'static NamedResolver>, String> {
+pub fn startup_resolvers<S: Selector>(selector: S) -> Result<Vec<&'static ScanRoot>, String> {
     validate_patch_registrations::<PatternsleuthResolver<S>>()?;
 
     let declared: Vec<_> = resolver_inventory_for::<PatternsleuthResolver<S>>()
         .filter_map(|resolver| resolver.implementation.named.as_ref())
         .collect();
-
-    let available: Vec<_> = patternsleuth::resolvers::resolvers().collect();
 
     let names = inventory::iter::<RequiredResolver>
         .into_iter()
@@ -146,7 +151,7 @@ pub fn startup_resolvers<S: Selector>(selector: S) -> Result<Vec<&'static NamedR
         .map(|root| root.name)
         .chain(value_inventory_for::<S>().map(|v| v.name()));
 
-    let mut roots = select(names, &declared, &available)?;
+    let mut roots = select(names, &declared)?;
 
     roots.retain(|resolver| supports_resolver_for::<PatternsleuthResolver<S>>(selector, resolver.name));
 
@@ -177,22 +182,14 @@ pub fn startup_resolvers<S: Selector>(selector: S) -> Result<Vec<&'static NamedR
 
 fn select<'a>(
     names: impl IntoIterator<Item = &'a str>,
-    declared: &[&'static NamedResolver],
-    available: &[&'static NamedResolver],
-) -> Result<Vec<&'static NamedResolver>, String> {
+    declared: &[&'static ScanRoot],
+) -> Result<Vec<&'static ScanRoot>, String> {
     names
         .into_iter()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .map(|name| {
-            let candidates = if declared.iter().any(|resolver| resolver.name == name) {
-                declared
-            } else {
-                available
-            };
-
-            let mut matches = candidates.iter().copied().filter(|resolver| resolver.name == name);
-
+            let mut matches = declared.iter().copied().filter(|resolver| resolver.name == name);
             match (matches.next(), matches.next()) {
                 (Some(resolver), None) => Ok(resolver),
                 (None, _) => Err(format!("Required startup resolver {name} is not registered")),
@@ -207,54 +204,38 @@ mod tests {
 
     use super::*;
 
-    fn unused_getter() -> &'static patternsleuth::resolvers::DynResolverFactory {
-        panic!("selection must not evaluate resolvers")
-    }
-
-    static FIRST: NamedResolver = NamedResolver {
+    static FIRST: ScanRoot = ScanRoot {
         name: "First",
-        getter: unused_getter,
+        resolve: |_| panic!("selection must not evaluate resolvers"),
     };
 
-    static SECOND: NamedResolver = NamedResolver {
+    static SECOND: ScanRoot = ScanRoot {
         name: "Second",
-        getter: unused_getter,
+        resolve: |_| panic!("selection must not evaluate resolvers"),
     };
 
-    static SHADOW: NamedResolver = NamedResolver {
+    static SHADOW: ScanRoot = ScanRoot {
         name: "First",
-        getter: unused_getter,
+        resolve: |_| panic!("selection must not evaluate resolvers"),
     };
 
     #[test]
     fn selects_only_consumed_roots_once_in_stable_order() {
-        let roots = select(["Second", "First", "First"], &[], &[&FIRST, &SECOND]).unwrap();
+        let roots = select(["Second", "First", "First"], &[&FIRST, &SECOND]).unwrap();
 
         assert_eq!(
             roots.iter().map(|root| root.name).collect::<Vec<_>>(),
             ["First", "Second"]
         );
 
-        assert!(select([], &[], &[&FIRST]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn local_declarations_win_over_upstream_namesakes() {
-        let roots = select(["First"], &[&FIRST], &[&SHADOW, &FIRST]).unwrap();
-
-        assert!(std::ptr::eq(roots[0], &FIRST));
+        assert!(select([], &[&FIRST]).unwrap().is_empty());
     }
 
     #[test]
     fn missing_and_ambiguous_roots_are_errors() {
-        assert!(select(["Missing"], &[], &[&FIRST]).err().unwrap().contains("Missing"));
+        assert!(select(["Missing"], &[&FIRST]).err().unwrap().contains("Missing"));
 
-        assert!(select(["First"], &[], &[&FIRST, &SHADOW])
-            .err()
-            .unwrap()
-            .contains("ambiguous"));
-
-        assert!(select(["First"], &[&FIRST, &SHADOW], &[])
+        assert!(select(["First"], &[&FIRST, &SHADOW])
             .err()
             .unwrap()
             .contains("ambiguous"));

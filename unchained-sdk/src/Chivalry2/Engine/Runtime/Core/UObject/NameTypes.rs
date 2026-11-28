@@ -10,11 +10,7 @@ use widestring::U16CString;
 unchained_macros_patternsleuth::define_custom_resolver!(FNameToString,
     delegate patternsleuth::resolvers::unreal::fname::FNameToString);
 
-define_pattern_resolver!(
-    FName__FName,
-    Simple,
-    ["48 89 5C 24 ?? 57 48 83 EC 30 48 8B D9 48 89 54 24 ??"]
-);
+define_pattern_resolver!(FName__FName, ["48 89 5C 24 ?? 57 48 83 EC 30 48 8B D9 48 89 54 24 ??"]);
 
 #[unchained_macros_core::runtime_bindings]
 #[derive(Debug, Clone, Copy, PartialEq)]

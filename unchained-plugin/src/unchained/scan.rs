@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
-use patternsleuth::resolvers::NamedResolver;
+use unchained_macros_patternsleuth::ScanRoot;
 
 use std::process;
 use anyhow::{Context, Result};
 use unchained_sdk::PlatformType;
 use unchained_macros_patternsleuth::SelectorContextExt;
 
-pub fn scan(platform: PlatformType, resolvers_to_scan: Vec<&'static NamedResolver>) -> Result<HashMap<String, u64>> {
+pub fn scan(platform: PlatformType, resolvers_to_scan: Vec<&'static ScanRoot>) -> Result<HashMap<String, u64>> {
     let pid = process::id() as i32;
 
 
@@ -18,10 +18,6 @@ pub fn scan(platform: PlatformType, resolvers_to_scan: Vec<&'static NamedResolve
 
     sinfo!("Scanning for {} missing signatures", resolvers_to_scan.len());
     resolvers_to_scan.iter().for_each(|res| sinfo!("  {}", res.name));
-
-    let dyn_resolvers = resolvers_to_scan.iter()
-        .map(|res| res.getter)
-        .collect::<Vec<_>>();
 
     let exe = patternsleuth::process::internal::read_image()
         .context("Failed to read image")?;
@@ -35,30 +31,21 @@ pub fn scan(platform: PlatformType, resolvers_to_scan: Vec<&'static NamedResolve
     sdebug!("GAME '{:?}' '{:x?}'", game_name, exe.base_address);
 
     let resolution = tracing::info_span!("scan", game = game_name)
-        .in_scope(|| platform.resolve_many(&exe, &dyn_resolvers));
+        .in_scope(|| platform.resolve_many(&exe, &resolvers_to_scan));
 
-    // get Names and offsets from resolution
     let mut offsets = HashMap::new();
-    for (resolver, resolution) in resolvers_to_scan.iter().zip(&resolution) {
-        if let Ok(r) = resolution {
-            // FIXME: Less nasty way?
-            if let Some(hex) = format!("{r:?}")
-                .split(['(', ')'])
-                .nth(1)
-                .and_then(|s| s.parse::<u64>().ok())
-                .map(|n| format!("{:#x}", n))
-            {
-                // sigs_json.insert(MyItem { id: resolver.name.to_string(), name: hex.to_string() });
-                let val = u64::from_str_radix(hex.trim_start_matches("0x"), 16)
-                    .context("Failed to parse hex offset")?;
-                let base = exe.base_address as u64;
-                sinfo!("{} {} {} {:x?}", resolver.name, hex, val, (val-base) & 0xFFFFFFF);
-                offsets.insert(resolver.name.to_string(), (val-base) & 0xFFFFFFF);
+    for (resolver, result) in resolvers_to_scan.iter().zip(resolution) {
+        let address = match result {
+            Ok(address) => address,
+            Err(error) if unchained_macros_core::has_value_binding::<PlatformType>(resolver.name) => {
+                anyhow::bail!("Required native value {} could not be resolved: {error}", resolver.name);
             }
-        }
-        if unchained_macros_core::has_value_binding::<PlatformType>(resolver.name) && !offsets.contains_key(resolver.name) {
-            panic!("Required native value {} could not be resolved: {resolution:?}", resolver.name);
-        }
+            Err(error) => { swarn!("Could not resolve {}: {error}", resolver.name); continue; }
+        };
+        let rva = relative_address(address, exe.base_address as u64)
+            .with_context(|| format!("Invalid address for {}", resolver.name))?;
+        sinfo!("{}: {address:#x} (RVA {rva:#x})", resolver.name);
+        offsets.insert(resolver.name.to_string(), rva);
     }
 
     for p in unchained_macros_patternsleuth::OffsetProvider::for_selector::<PlatformType>() {
@@ -71,4 +58,19 @@ pub fn scan(platform: PlatformType, resolvers_to_scan: Vec<&'static NamedResolve
     }
 
     Ok(offsets)
+}
+
+fn relative_address(address: u64, base: u64) -> Result<u64> {
+    address.checked_sub(base).with_context(|| format!("Address {address:#x} is below image base {base:#x}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cache_offsets_preserve_high_bits_and_reject_underflow() {
+        let base = 0x140000000;
+        assert_eq!(relative_address(base + 0x10000001, base).unwrap(), 0x10000001);
+        assert!(relative_address(base - 1, base).is_err());
+    }
 }
