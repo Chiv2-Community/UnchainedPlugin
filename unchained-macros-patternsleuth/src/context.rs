@@ -1,13 +1,8 @@
 //! Pass a typed selector into the upstream evaluator, which accepts only function pointers.
 
 use patternsleuth::resolvers::futures::future::{join_all, BoxFuture};
-use patternsleuth::{
-    image::Image,
-    resolvers::{AsyncContext, ResolverFactory},
-};
+use patternsleuth::{image::Image, resolvers::AsyncContext};
 
-use std::any::Any;
-use std::cell::RefCell;
 use unchained_macros_core::Selector;
 
 pub trait SelectorContextExt: Selector {
@@ -27,17 +22,7 @@ impl<S: Selector> SelectorContextExt for S {
     where
         F: for<'ctx> FnOnce(&'ctx AsyncContext<'env>) -> BoxFuture<'ctx, T> + Send + Sync + 'env,
     {
-        let _scope = SelectorScope(ACTIVE_SELECTOR.with(|active| active.replace(Some(Box::new(self)))));
-
-        patternsleuth::resolvers::eval(image, |ctx| {
-            Box::pin(async move {
-                context_selector::<S>(ctx)
-                    .await
-                    .expect("explicit selector must be available");
-
-                f(ctx).await
-            })
-        })
+        patternsleuth::resolvers::eval_with_input(image, self, f)
     }
 
     fn resolve_many(
@@ -53,37 +38,9 @@ impl<S: Selector> SelectorContextExt for S {
     }
 }
 
-// Patternsleuth's synchronous eval drives its futures on a local executor. Seed the
-// context once; transitive resolvers read the same typed value from its cache.
-thread_local! {
-    static ACTIVE_SELECTOR: RefCell<Option<Box<dyn Any>>> = const { RefCell::new(None) };
-}
-struct SelectorScope(Option<Box<dyn Any>>);
-impl Drop for SelectorScope {
-    fn drop(&mut self) {
-        ACTIVE_SELECTOR.with(|active| active.replace(self.0.take()));
-    }
-}
 #[doc(hidden)]
-pub async fn context_selector<S: Selector>(ctx: &AsyncContext<'_>) -> patternsleuth::resolvers::Result<S> {
-    struct Selected<S>(S);
-    let value = ctx
-        .resolve(&ResolverFactory {
-            name: "scan selector",
-            factory: |_| {
-                Box::pin(async {
-                    ACTIVE_SELECTOR
-                        .with(|active| active.borrow().as_deref().and_then(|s| s.downcast_ref::<S>()).copied())
-                        .map(Selected)
-                        .ok_or_else(|| {
-                            patternsleuth::resolvers::ResolveError::new_msg(format!(
-                                "Missing scan selector {}",
-                                std::any::type_name::<S>()
-                            ))
-                        })
-                })
-            },
-        })
-        .await?;
-    Ok(value.0)
+pub fn context_selector<S: Selector>(ctx: &AsyncContext<'_>) -> patternsleuth::resolvers::Result<S> {
+    ctx.input::<S>().copied().ok_or_else(|| {
+        patternsleuth::resolvers::ResolveError::new_msg(format!("Missing scan selector {}", std::any::type_name::<S>()))
+    })
 }

@@ -89,7 +89,7 @@ macro_rules! __pattern_resolver {
     ($name:ident, $enum:ty, {$($key:path: $entry:tt),+ $(,)?}) => {
         $crate::__pattern_resolver!(@dictionary_header $name, $enum, {$($key: $entry),+});
         ::patternsleuth::resolvers::impl_resolver_singleton!(all, $name, |ctx| async {
-            let selector = $crate::__private::context_selector::<$enum>(ctx).await?;
+            let selector = $crate::__private::context_selector::<$enum>(ctx)?;
             let key = $crate::__private::selected_key(selector, <$name as ::unchained_macros_core::ResolverDeclaration>::SELECTIONS)
                 .ok_or_else(|| ::patternsleuth::resolvers::ResolveError::new_msg(format!("Resolver {} is disabled for the selected key", stringify!($name))))?;
             let patterns: &[&str] = match key {

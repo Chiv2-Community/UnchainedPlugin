@@ -41,7 +41,7 @@ macro_rules! define_custom_resolver {
     ($name:ident, using $selector:ty, |$key:ident| $matcher:expr $(,)?) => {
         $crate::__pattern_resolver!(@emit_header $name, $selector);
         ::patternsleuth::resolvers::impl_resolver_singleton!(all, $name, |ctx| async {
-            let $key = $crate::__private::context_selector::<$selector>(ctx).await?;
+            let $key = $crate::__private::context_selector::<$selector>(ctx)?;
             Ok(Self($crate::__private::single_address(($matcher).resolve(ctx).await?)))
         });
     };
