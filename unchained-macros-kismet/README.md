@@ -43,12 +43,13 @@ For another game, pass these two arguments to `KismetContext::new`:
   entry addresses of `FFrame::Step` and `FFrame::StepExplicitProperty`. Ordinary native bindings
   use those addresses to decode the exec thunk; they do not require either Step detour.
 
-For **dummy listeners with arguments**, install detours on both Step methods before attaching
-the listeners. Each detour forwards the real frame and result slot to `observation::observe_step`,
-passing `0` for `Step` or the actual property pointer for `StepExplicitProperty`. Its closure
-calls the original Step method exactly once. This lets the listener borrow the evaluated
-arguments without replaying them. A zero-argument dummy listener needs no Step detours.
-See the [two Step detours](../unchained-sdk/src/blueprints/exec_listeners.rs).
+For dummy listeners, supply a game-thread adapter with `with_dummy_dispatch`.
+The [SDK adapter](../unchained-sdk/src/blueprints/dummy_exec.rs) steps only
+intercepted dummy invocations. Neither Step method is detoured.
+
+Each declaration also generates `execFoo(context, frame, result)`, a raw VM
+binding to `Foo`'s reflected exec pointer. Its frame must already describe that
+invocation. It is not the native C++ calling convention.
 
 On the game thread, once reflection is ready and callers are quiescent, construct the context.
 Call `initialize_bindings_for::<KismetReflectionResolver<S>>` for native methods and
@@ -115,28 +116,14 @@ unsafe fn warning(message: &FString) {}
   reflection checks its layout, not address uniqueness.
 - Native and dummy methods can share one `#[kismet_runtime_bindings]` impl.
 - `#[dummy]` identifies verified no-op **or cleanup-only**
-  native bodies. The marker rejects native detours; the exec wrapper, native
-  cleanup-only body, frame advancement, and all temporary destruction still run.
-  Decoder failure is never dummy evidence.
-- Only the game thread delivers observations. Calls on other threads forward
-  to the original wrapper exactly once.
-- One entry listener per dummy declaration is supported; exit listeners are
-  rejected at compile time. Core owns conditions, activation and attachment.
-  Callback/condition panics are isolated;
-  original execution and cleanup remain unchanged.
-- Entry runs at the final original Step completion, before original body/cleanup.
-  Noargs entry runs immediately before the original wrapper. Nested same-frame
-  expression Steps do not count as arguments; nested exec scopes are independent.
-  Reentrant calls invoke observers again; callbacks must terminate recursive paths.
-  No recursion guard is provided. No VM state borrow spans native execution
-  or callbacks.
-- Callback inputs are immutable `&T` observations. FString/FText are borrowed:
-  no ownership transfer, shallow-frame replay, zero-initialized text, reference
-  stealing, or double evaluation. Scalars, VM bool32 inputs, UObject pointers
-  and borrowed LinearColor are supported. Native bool result storage is bool8.
-  Mutable ref/out and array parameters and unsupported kinds/layouts fail before
-  attachment. Result metadata is validated, but result storage is forwarded
-  unchanged without forming a typed borrow. No exit snapshots are created.
+  native bodies. Decoder failure is never dummy evidence.
+- The SDK adapter consumes verified void wrappers on the game thread. It steps
+  each input once, finishes the frame, invokes the listener, and releases its
+  temporary owners. Foreign-thread calls and rejected frames forward untouched.
+- Zero-argument listeners run before the original; result-producing wrappers
+  with inputs are not supported for consuming observation. Result storage is
+  never borrowed. Arrays and mutable ref/out parameters are unsupported.
+- Core isolates listener panics. Callback borrows cannot outlive the invocation.
 - Coverage is calls through the unique exec wrapper, not direct native calls.
   Exec-only markers are not callable native methods and cannot themselves be
   detoured. Ordinary native bindings retain entry/exit listeners and detours.

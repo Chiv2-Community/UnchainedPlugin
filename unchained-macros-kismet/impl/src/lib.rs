@@ -105,6 +105,40 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
             ));
         }
 
+        let exec = format_ident!("exec{}", method.sig.ident);
+        if !names.insert(exec.to_string()) {
+            return Err(syn::Error::new_spanned(
+                method,
+                "generated exec method conflicts with an associated item",
+            ));
+        }
+        let exec_resolver = format_ident!("__UNCHAINED_RAW_EXEC_{}", method.sig.ident);
+        let key = format!("{class}__{exec}");
+        let member = method.sig.ident.to_string();
+        let vis = &method.vis;
+        let guards: Vec<_> = cfg_attributes(&method.attrs).collect();
+        declarations.push(quote! {
+            #(#guards)*
+            #[allow(non_upper_case_globals)]
+            static #exec_resolver: ::unchained_macros_core::Resolver<::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>> = {
+                ::unchained_macros_core::__private::inventory::submit! {
+                    &#exec_resolver as &dyn ::unchained_macros_core::__private::ResolverInfo
+                }
+                ::unchained_macros_core::Resolver {
+                    name: #key, filter: #filter,
+                    implementation: ::unchained_macros_kismet::KismetReflectionResolver::exec(#owner, #member),
+                }
+            };
+        });
+        items.push(syn::parse_quote! {
+            #(#guards)*
+            #[allow(non_snake_case)]
+            #[doc = "# Safety"]
+            #[doc = "Pass the live UObject context, FFrame and result storage for this reflected invocation. The wrapper consumes the frame."]
+            #[bind_resolved_func(::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>, &#exec_resolver)]
+            #vis unsafe fn #exec(context: *mut ::core::ffi::c_void, frame: *mut ::core::ffi::c_void, result: *mut ::core::ffi::c_void) {}
+        });
+
         if method.attrs.iter().any(|attribute| attribute.path().is_ident("dummy")) {
             if !names.insert(format!("__UNCHAINED_TARGET_{}", method.sig.ident)) {
                 return Err(syn::Error::new_spanned(
@@ -197,12 +231,12 @@ mod tests {
 
         assert_eq!(text.matches("static __UNCHAINED_KISMET_RESOLVER_").count(), 3);
 
-        assert_eq!(text.matches("bind_resolved_func").count(), 3);
+        assert_eq!(text.matches("bind_resolved_func").count(), 6);
 
         assert_eq!(
             text.matches("as & dyn :: unchained_macros_core :: __private :: ResolverInfo")
                 .count(),
-            3
+            6
         );
 
         assert!(!text.contains("struct "));
@@ -212,7 +246,7 @@ mod tests {
         assert!(!text.contains("doc (hidden)"));
 
         // The method and its resolver carry the guard; the inventory entry lives inside the resolver.
-        assert_eq!(text.matches("cfg (any ())").count(), 2);
+        assert_eq!(text.matches("cfg (any ())").count(), 4);
 
         assert!(text.contains("pub (crate) unsafe fn IsDedicatedServer"));
 

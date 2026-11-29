@@ -18,6 +18,7 @@ pub struct KismetExecResolver<S = ()> {
     address: OnceLock<NonZeroUsize>,
     properties: OnceLock<Box<[usize]>>,
     observation_thread: OnceLock<u32>,
+    dispatch: OnceLock<Option<crate::DummyDispatch>>,
     lock: Mutex<()>,
 }
 
@@ -45,6 +46,7 @@ impl<S> KismetExecResolver<S> {
             address: OnceLock::new(),
             properties: OnceLock::new(),
             observation_thread: OnceLock::new(),
+            dispatch: OnceLock::new(),
             lock: Mutex::new(()),
         }
     }
@@ -53,6 +55,29 @@ impl<S> KismetExecResolver<S> {
         self.properties
             .get()
             .expect("Exec schema must be published before attachment")
+    }
+
+    /// # Safety
+    /// Inputs and trampoline must belong to this verified exec invocation.
+    pub unsafe fn dispatch_dummy(
+        &'static self,
+        frame: *mut std::ffi::c_void,
+        entry: crate::observation::EntryCallback,
+        original: impl FnOnce(),
+    ) {
+        if self.arguments.is_empty() {
+            unsafe { entry(crate::observation::Inputs::from_slots(&[])) };
+            original();
+            return;
+        }
+        match self.dispatch.get().expect("exec dispatcher not published") {
+            Some(adapter) => {
+                if self.result.is_some() || !unsafe { adapter(frame, self.arguments, self.properties(), entry) } {
+                    original();
+                }
+            }
+            None => original(),
+        }
     }
 
     /// Foreign threads must forward the real wrapper without observing native
@@ -90,6 +115,9 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
 
         let parameters = properties.len();
 
+        self.dispatch
+            .set(context.dummy_dispatch)
+            .map_err(|_| "Exec dispatcher already published")?;
         self.properties
             .set(properties.into_boxed_slice())
             .map_err(|_| "Exec schema already published")?;

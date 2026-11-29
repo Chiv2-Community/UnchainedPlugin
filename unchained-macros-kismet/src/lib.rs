@@ -12,6 +12,9 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+pub type DummyDispatch =
+    unsafe fn(*mut std::ffi::c_void, &[schema::Parameter], &[usize], observation::EntryCallback) -> bool;
+
 /// Copied UFunction metadata; the exec address is raw storage, not a Rust fn value.
 #[derive(Clone, Copy, Debug)]
 
@@ -63,6 +66,7 @@ pub struct ExecEnvironment {
 /// Game-thread reflection adapter and executable environment.
 pub struct KismetContext {
     reflection: Box<dyn Reflection>,
+    dummy_dispatch: Option<DummyDispatch>,
     environment: ExecEnvironment,
     observation_thread: u32,
     _game_thread: std::marker::PhantomData<std::rc::Rc<()>>,
@@ -76,10 +80,20 @@ impl KismetContext {
     pub unsafe fn new(reflection: impl Reflection + 'static, environment: ExecEnvironment) -> Self {
         Self {
             reflection: Box::new(reflection),
+            dummy_dispatch: None,
             environment,
             observation_thread: exec_binding::current_thread_id(),
             _game_thread: std::marker::PhantomData,
         }
+    }
+
+    /// Supply a game-thread frame adapter for verified void dummy exec entries.
+    /// # Safety
+    /// On false the adapter must leave the frame unchanged. On true it must
+    /// consume and finish it exactly once and release all owned argument slots.
+    pub unsafe fn with_dummy_dispatch(mut self, dispatch: DummyDispatch) -> Self {
+        self.dummy_dispatch = Some(dispatch);
+        self
     }
 
     unsafe fn resolve_native(&self, owner: &str, member: &str) -> Result<NonZeroUsize, String> {
@@ -147,6 +161,7 @@ pub struct KismetReflectionResolver<S = ()> {
     marker: std::marker::PhantomData<S>,
     pub owner: &'static str,
     pub member: &'static str,
+    exec: bool,
     address: OnceLock<NonZeroUsize>,
     lock: Mutex<()>,
 }
@@ -157,9 +172,15 @@ impl<S> KismetReflectionResolver<S> {
             marker: std::marker::PhantomData,
             owner,
             member,
+            exec: false,
             address: OnceLock::new(),
             lock: Mutex::new(()),
         }
+    }
+    pub const fn exec(owner: &'static str, member: &'static str) -> Self {
+        let mut resolver = Self::new(owner, member);
+        resolver.exec = true;
+        resolver
     }
 }
 
@@ -174,7 +195,13 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             return Ok(*address);
         }
 
-        let address = unsafe { context.resolve_native(self.owner, self.member)? };
+        let address = if self.exec {
+            let function = unsafe { context.reflection.find_function(self.owner, self.member)? };
+            function.arguments()?;
+            NonZeroUsize::new(function.exec_thunk).ok_or("Null exec thunk")?
+        } else {
+            unsafe { context.resolve_native(self.owner, self.member)? }
+        };
 
         self.address
             .set(address)
@@ -264,6 +291,7 @@ mod tests {
 
         // An unusable environment ensures metadata errors never reach native decoding.
         let context = KismetContext {
+            dummy_dispatch: None,
             reflection: Box::new(MetadataReflection {
                 reads: reads.clone(),
                 ready: ready.clone(),

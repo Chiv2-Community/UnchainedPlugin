@@ -1,6 +1,6 @@
 //! Game-thread initialization for reflected native bindings and dummy entry listeners.
 
-mod exec_listeners;
+mod dummy_exec;
 mod reflection;
 
 use crate::Chivalry2::Engine::FFrame;
@@ -30,7 +30,10 @@ pub unsafe fn initialize(
             .get(),
         frame_code_offset: std::mem::offset_of!(FFrame, code),
     };
-    let context = unsafe { KismetContext::new(reflection::EngineReflection, environment) };
+    let context = unsafe {
+        KismetContext::new(reflection::EngineReflection, environment)
+            .with_dummy_dispatch(dummy_exec::dispatch_dummy_exec)
+    };
     unsafe {
         initialize_bindings_for::<KismetReflectionResolver<crate::PlatformType>>(&context, platform)?;
         apply_patches_for::<KismetReflectionResolver<crate::PlatformType>, _>(&context, platform, writer, patches)?;

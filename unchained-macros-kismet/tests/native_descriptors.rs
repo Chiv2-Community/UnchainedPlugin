@@ -77,6 +77,8 @@ fn reflection_descriptors_preserve_names_backend_signatures_and_lifetimes() {
         .map(|resolver| resolver.name)
         .collect();
 
+    assert_eq!(names.iter().filter(|name| name.contains("__exec")).count(), 9);
+    names.retain(|name| !name.contains("__exec"));
     names.sort_unstable();
 
     assert_eq!(
@@ -91,7 +93,7 @@ fn reflection_descriptors_preserve_names_backend_signatures_and_lifetimes() {
         ]
     );
 
-    assert_eq!(core::binding_inventory_for::<KismetReflectionResolver>().count(), 6);
+    assert_eq!(core::binding_inventory_for::<KismetReflectionResolver>().count(), 15);
 
     let mut dummy_names: Vec<_> = core::resolver_inventory_for::<KismetExecResolver>()
         .map(|resolver| resolver.name)

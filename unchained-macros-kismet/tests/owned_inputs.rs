@@ -73,20 +73,24 @@ unsafe fn owners_entry(string: &FString, text: &FText) {
 unsafe extern "system" fn original(_: *mut c_void, frame: *mut c_void, result: *mut c_void) {
     assert!(result.is_null(), "Void original receives unchanged result pointer");
 
-    let mut string = FString("entry-string".into());
-
-    let mut text = FText(Arc::new("entry-text".into()));
-
-    unsafe {
-        unchained_macros_kismet::observation::observe_step(frame, (&mut string as *mut FString).cast(), 11, || {});
-
-        unchained_macros_kismet::observation::observe_step(frame, (&mut text as *mut FText).cast(), 12, || {});
-    }
-
-    string.0.clear();
-
+    let _ = frame;
     ORIGINALS.fetch_add(1, Ordering::SeqCst);
-    // The original wrapper destroys both VM temporaries.
+}
+
+unsafe fn adapter(
+    _: *mut c_void,
+    _: &[Parameter],
+    _: &[usize],
+    entry: unchained_macros_kismet::observation::EntryCallback,
+) -> bool {
+    let mut string = FString("entry-string".into());
+    let mut text = FText(Arc::new("entry-text".into()));
+    let slots = [
+        std::ptr::NonNull::from(&mut string).cast(),
+        std::ptr::NonNull::from(&mut text).cast(),
+    ];
+    unsafe { entry(unchained_macros_kismet::observation::Inputs::from_slots(&slots)) };
+    true
 }
 
 struct Fixture;
@@ -142,6 +146,7 @@ fn entry_borrows_do_not_steal_retain_or_double_drop_vm_owners() {
                 frame_code_offset: 0,
             },
         )
+        .with_dummy_dispatch(adapter)
     };
 
     let address = unsafe {
@@ -168,7 +173,7 @@ fn entry_borrows_do_not_steal_retain_or_double_drop_vm_owners() {
         );
     }
 
-    assert_eq!(ORIGINALS.load(Ordering::SeqCst), 1);
+    assert_eq!(ORIGINALS.load(Ordering::SeqCst), 0);
 
     assert_eq!(ENTRIES.load(Ordering::SeqCst), 1);
 

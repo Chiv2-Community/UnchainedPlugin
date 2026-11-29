@@ -215,9 +215,8 @@ pub fn expand_method(
                 }
 
                 unsafe {
-                    ::unchained_macros_kismet::observation::observe_exec(
-                        frame, #resolver.implementation.properties(),
-                        Some(#entry),
+                    #resolver.implementation.dispatch_dummy(
+                        frame, #entry,
                         || original(context, frame, result),
                     );
                 }
@@ -249,7 +248,7 @@ mod tests {
 
         assert!(output.contains("DummyExecTarget"));
 
-        assert!(output.contains("observe_exec"));
+        assert!(output.contains("dispatch_dummy"));
 
         assert!(output.contains("original (context , frame , result)"));
 
@@ -352,6 +351,10 @@ mod tests {
                 assert_eq!(cfg_attributes(&implementation.attrs).count(), 1);
 
                 for associated in &implementation.items {
+                    if let syn::ImplItem::Fn(raw) = associated {
+                        assert_eq!(cfg_attributes(&raw.attrs).count(), 1);
+                        continue;
+                    }
                     let syn::ImplItem::Const(item) = associated else {
                         panic!("expected dummy metadata")
                     };

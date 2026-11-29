@@ -2,6 +2,8 @@
 
 pub mod backend_hooks;
 pub mod blueprint_prints;
+#[cfg(feature = "kismet_server_identity_hooks")]
+mod blueprint_identity;
 pub mod config_overrides;
 pub mod custom_loading_screens;
 pub mod damage_events;

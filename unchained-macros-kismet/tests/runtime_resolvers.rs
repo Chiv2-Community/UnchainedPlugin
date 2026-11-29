@@ -27,7 +27,7 @@ unsafe extern "C" fn plain(value: i32) -> i32 {
     unsafe { std::ptr::read_volatile(&value) }.wrapping_add(2)
 }
 
-// Synthetic thunks are decoded, never executed. Their first call models parameter
+// Synthetic thunks use the VM ABI. Their first call models parameter
 // stepping; the second calls the same native body used by the direct bindings.
 struct Frame {
     value: i32,
@@ -291,7 +291,7 @@ fn typed_discovery_keeps_backend_lifecycles_separate_but_shares_native_address_o
 
     assert_eq!(bindings::detour_inventory_for::<GameResolver>().count(), 1);
 
-    assert_eq!(bindings::resolver_inventory_for::<GameResolver>().count(), 3);
+    assert_eq!(bindings::resolver_inventory_for::<GameResolver>().count(), 5);
 
     assert!(unchained_macros_core::supports_resolver_for::<OtherResolver>(
         selector,
@@ -341,6 +341,10 @@ fn typed_discovery_keeps_backend_lifecycles_separate_but_shares_native_address_o
     assert!(FILTERED_BINDING.entry_address().is_none());
 
     assert_eq!(unsafe { Native::plain(5) }, 7);
+    let mut frame = Frame { value: 5 };
+    let mut result = 0i32;
+    unsafe { Native::execalias(std::ptr::null_mut(), (&raw mut frame).cast(), (&raw mut result).cast()) };
+    assert_eq!(result, 6);
 
     let mut writer = Writer::default();
 

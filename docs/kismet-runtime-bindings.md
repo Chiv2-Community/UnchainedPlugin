@@ -113,14 +113,17 @@ Before declaring a dummy, verify:
 - Declared arguments match the wrapper's top-level Step order and layouts.
 - Stepped argument slots remain live through the final argument Step.
 
-The original wrapper evaluates arguments, runs its body, and destroys temporaries
-exactly once. The listener runs after the final argument Step, before body
-execution and cleanup. No-argument listeners run before the wrapper.
+The SDK intercepts only the registered dummy exec wrapper. For a verified void
+wrapper it evaluates the declared inputs once, finishes the real frame, runs
+the listener, and destroys its temporary slots. `FString` and `FText` are
+borrowed only during the callback. Compiled-in property chain mismatches
+forward before consuming any argument. Zero-argument listeners can forward to
+the original after the callback. Mutable ref/out and arrays are unsupported.
 
-Inputs support booleans, bytes, `i32`, `f32`, UObject pointers, and borrowed
-`FString`, `FText`, and `FLinearColor`. Mutable ref/out arguments, arrays, and unsupported layouts
-are rejected. No argument ownership transfers
-to the listener. Original result storage is forwarded untouched.
+Every method also exposes an unsafe `execFoo(context, frame, result)` binding
+with the VM ABI. It resolves `Foo`'s reflected exec pointer directly and
+requires a valid engine invocation. Calling a binding bypasses any attached
+hook. Generating this binding does not install a detour.
 
 Coverage includes calls through that exec wrapper, not direct C++ calls.
 Foreign-thread calls forward without observation. The existing print integration
@@ -130,8 +133,7 @@ is Steam-only; other storefronts are skipped pending verification.
 
 The plugin calls `unchained_sdk::blueprints::initialize` on the game thread at
 `FEngineLoop::Init` entry and retries unresolved work at return. The SDK owns
-reflection lookup and listener attachment. It registers both Step hooks in the
-early native pass and attaches dummy listeners on Steam.
+reflection lookup and listener attachment. It attaches the verified dummy listeners on Steam.
 
 For backend work:
 
@@ -143,7 +145,7 @@ For backend work:
   for dummy wrappers. Use typed `*_inventory_for::<Backend>()` discovery.
 - Resolve selected aliases before attaching hooks, with callers quiescent.
   Both backends use core's global address ownership and shared trampolines.
-- Dummy observation requires both Step adapters to be attached first.
+- The frame adapter calls the bound Step methods without detouring them.
 - Keep contexts on the game thread; they are neither Send nor Sync. Successful
   resolutions are cached for the process; failures remain retryable.
 
