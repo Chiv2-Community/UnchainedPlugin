@@ -5,7 +5,7 @@ use unchained_macros_patternsleuth::PatternsleuthResolver;
 #[macro_use]
 extern crate unchained_log4rs;
 pub mod unchained;
-use unchained_sdk::{BindingSelector, PlatformType, PLATFORM};
+use unchained_sdk::{PlatformType, PLATFORM};
 use unchained::{features, resolver_cache::{self, BuildInfo}, tools};
 #[cfg(windows)]
 use unchained::seh;
@@ -13,7 +13,7 @@ use unchained::seh;
 use std::time::Duration;
 use std::{env, thread};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 #[cfg(feature="cli_commands")]
 use crate::unchained::commands::spawn_cli_handler;
 #[cfg(feature="rcon_commands")]
@@ -95,8 +95,6 @@ fn rust_main(input: BuildInfo) {
     sinfo!("Unchained Sleuth initialized.");
 }
 
-static PATCHES: Mutex<unchained_macros_core::PatchState> = Mutex::new(unchained_macros_core::PatchState::new());
-
 fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
     if info.needs_scan(platform) {
         sinfo!("Missing signatures; deferring initialization until scan and restart");
@@ -109,7 +107,7 @@ fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
         serror!("Failed to bind native functions: {}", error);
         std::process::exit(-67);
     }
-    if let Err(error) = unsafe { apply_patches::<PatternsleuthResolver<PlatformType>>(&context, platform, &mut PATCHES.lock().expect("patch state")) } {
+    if let Err(error) = unsafe { apply_patches::<PatternsleuthResolver<PlatformType>>(&context, platform, &mut unchained_macros_core::PatchState::default()) } {
         serror!("Failed to apply patches: {}", error);
         std::process::exit(-67);
     }
@@ -322,7 +320,8 @@ struct NativePatchWriter;
 
 impl unchained_macros_core::PatchWriter for NativePatchWriter {
     unsafe fn bytes(&mut self, address: u64, bytes: &[u8]) -> Result<(), String> {
-        unsafe { tools::memtools::patch(address as *mut u8, bytes) }.map_err(|e| e.to_string())
+        unsafe { tools::memtools::patch(address as *mut u8, bytes); }
+        Ok(())
     }
     unsafe fn nop(&mut self, address: u64, count: usize) -> Result<(), String> {
         unsafe { tools::memtools::nop(address as *mut u8, count); }

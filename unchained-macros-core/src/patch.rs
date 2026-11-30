@@ -46,7 +46,10 @@ impl WriteValue {
 #[derive(Debug, Clone)]
 
 enum Operation {
-    AfterEngineInit(unsafe fn(u64) -> Result<Vec<CheckedEdit>, String>),
+    AfterEngineInit {
+        build: unsafe fn(u64) -> Result<Vec<CheckedEdit>, String>,
+        address: std::sync::OnceLock<u64>,
+    },
     Bytes(Cow<'static, [u8]>),
     Nop(usize),
     Write(WriteValue),
@@ -112,7 +115,13 @@ impl Patch {
     /// # Safety
     /// The builder must return readable executable ranges valid for the lifetime of application.
     pub const unsafe fn after_engine_init(build: unsafe fn(u64) -> Result<Vec<CheckedEdit>, String>) -> Self {
-        Self::new(0, Operation::AfterEngineInit(build))
+        Self::new(
+            0,
+            Operation::AfterEngineInit {
+                build,
+                address: std::sync::OnceLock::new(),
+            },
+        )
     }
 
     pub const fn nop(offset: u64, count: usize) -> Self {
@@ -151,7 +160,7 @@ impl Patch {
             .ok_or_else(|| "Patch address overflow".to_string())?;
 
         match &self.operation {
-            Operation::AfterEngineInit(build) => unsafe { apply_edits(address, &build(address)?, writer) },
+            Operation::AfterEngineInit { build, .. } => unsafe { apply_edits(address, &build(address)?, writer) },
             Operation::Bytes(bytes) => unsafe { writer.bytes(address, bytes) },
             Operation::Nop(count) => unsafe { writer.nop(address, *count) },
 
@@ -264,27 +273,27 @@ pub fn validate_patch_registrations<R: crate::AddressResolver>() -> Result<(), S
 #[derive(Default)]
 
 pub struct PatchState {
-    deferred: Vec<(&'static str, &'static Patch, u64)>,
     completed: BTreeSet<&'static str>,
 }
 
 impl PatchState {
-    pub const fn new() -> Self {
-        Self {
-            completed: BTreeSet::new(),
-            deferred: Vec::new(),
-        }
-    }
-    /// Run queued registrations once, after native and reflection bindings are available.
+    /// Apply enabled, previously resolved late patches for this backend once per session.
     /// # Safety
-    /// Run on the game thread with callers quiescent. Writer failures are not rolled back.
-    pub unsafe fn finish_engine_init(
+    /// Run after engine initialization on the game thread with callers quiescent.
+    pub unsafe fn finish_engine_init_for<R: crate::AddressResolver>(
         &mut self,
         writer: &mut impl PatchWriter,
     ) -> Vec<(&'static str, Result<(), String>)> {
-        self.deferred
-            .drain(..)
-            .map(|(name, patch, base)| (name, unsafe { patch.apply(base, writer) }))
+        crate::patch_inventory_for::<R>()
+            .filter_map(|reg| {
+                let Operation::AfterEngineInit { address, .. } = &reg.patch.operation else {
+                    return None;
+                };
+                let base = *address.get()?;
+                self.completed
+                    .insert(reg.name)
+                    .then(|| (reg.name, unsafe { reg.patch.apply(base, writer) }))
+            })
             .collect()
     }
 }
@@ -329,9 +338,10 @@ pub unsafe fn apply_patches_for<R: crate::AddressResolver, W: PatchWriter>(
     let mut results = Vec::new();
     for (patch, address) in selected {
         if let Some(base) = address {
-            if matches!(patch.patch.operation, Operation::AfterEngineInit(_)) {
-                state.deferred.push((patch.name, patch.patch, base));
-                state.completed.insert(patch.name);
+            if let Operation::AfterEngineInit { address, .. } = &patch.patch.operation {
+                if *address.get_or_init(|| base) != base {
+                    return Err(format!("Deferred patch {} resolved to a different address", patch.name));
+                }
                 continue;
             }
             unsafe { patch.patch.apply(base, writer) }.map_err(|e| format!("Patch {}: {e}", patch.name))?;

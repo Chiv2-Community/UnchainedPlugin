@@ -17,7 +17,7 @@ const DRAW: &str = "E8 ?? ?? ?? ?? 48 8D 54 24 50 48 89 74 24 50 48 8D 4D 00 48 
 const MEASURE_LEN: usize = 15;
 const DRAW_LEN: usize = 31;
 
-unchained_macros_patternsleuth::define_custom_resolver!(ConsoleScrollback, {
+unchained_macros_patternsleuth::define_custom_resolver!(ConsoleScrollback, using unchained_sdk::PlatformType, |_platform| {
     BinaryMatcher::patterns([MEASURE])?
         .root_functions()
         .addresses()

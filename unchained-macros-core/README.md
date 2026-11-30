@@ -169,6 +169,6 @@ For a registered patch that needs live engine objects, use a static
 `Patch::after_engine_init(builder)` with the usual `#[register_patch(...)]`
 condition. The builder receives the resolved base address and returns
 `CheckedEdit` values: relative offset, expected bytes, and equal-length replacement.
-The host calls `PatchState::finish_engine_init` on the game thread after binding
+The host calls `PatchState::finish_engine_init_for::<Backend>` on the game thread after binding
 initialization. All preimages and ranges in one plan are validated before any
 write; overlapping edits are rejected. Writer failures do not roll back prior writes.

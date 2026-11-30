@@ -9,6 +9,10 @@ mod binding;
 mod detour;
 mod listener;
 mod patch;
+#[cfg(windows)]
+mod windows_writer;
+#[cfg(windows)]
+pub use windows_writer::WindowsPatchWriter;
 mod registry;
 mod resolver;
 mod selection;
