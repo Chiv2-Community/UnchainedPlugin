@@ -80,6 +80,9 @@ impl UClass {
         None
     }
 
+    /// # Safety
+    /// Call on the engine thread for a live config class. Supply writable
+    /// caller-owned FString return storage (the Windows x64 indirect result).
     #[unchained_macros_core::bind_resolved_func(UClass__GetConfigName)]
     pub unsafe fn GetConfigName(
         self: *mut Self,

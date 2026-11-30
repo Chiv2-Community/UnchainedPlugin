@@ -12,12 +12,6 @@ use crate::Chivalry2::TBL::FOwnershipResponse;
 use crate::PlatformType;
 use std::os::raw::c_void;
 
-// Targets ATBLPlayerController::ClientReceiveChat_Implementation.
-define_pattern_resolver!(
-    ATBLPlayerController__ClientReceiveChat_Implementation,
-    ["40 53 55 57 41 57 48 81 EC B8 00 00 00 41 8B E9 4D 8B F8 48 8B DA 48"]
-);
-
 // Methods to enable customization / loadout on custom servers
 
 define_pattern_resolver!(ATBLPlayerController__GetOwnershipFromPlayerControllerAndState, {
@@ -47,11 +41,6 @@ define_pattern_resolver!(ATBLPlayerController__ConditionalInitializeCustomizatio
     PlatformType::OTHER: ["41 54 48 81 EC 80 00 00 00 80 B9 F8 00 00 00 03 4C 8B E1 ?? ?? ?? ?? ?? ?? 80 B9 20 13 00 00 00 ?? ?? ?? ?? ?? ?? 80 B9 21"],
 });
 
-define_pattern_resolver!(
-    ATBLPlayerController__ClientReceiveLocalizedChat_Implementation,
-    ["48 89 5C 24 18 55 57 41 56 48 81 EC 90 00 00 00 48 8B 99 D0 02 00 00 41 8B E8 4C 8B F2 48 8B F9"]
-);
-
 unsafe impl crate::Chivalry2::Engine::UObjectType for ATBLPlayerController {
     const CLASS_NAME: &'static str = "TBLPlayerController";
 }
@@ -69,18 +58,6 @@ pub struct ATBLPlayerController {
 
 #[unchained_macros_core::runtime_bindings]
 impl ATBLPlayerController {
-    // Targets ClientReceiveChat_Implementation, not the generated RPC wrapper.
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ClientReceiveChat_Implementation)]
-    pub unsafe fn ClientReceiveChat_Implementation(
-        self: *mut Self,
-        sender: *mut ATBLPlayerState,
-        message: *const FString,
-        chat_type: u32,
-        is_sender_dev: bool,
-        override_color: u32,
-    ) {
-    }
-
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__GetOwnershipFromPlayerControllerAndState)]
     pub unsafe fn GetOwnershipFromPlayerControllerAndState(
         result: *mut FOwnershipResponse,
@@ -115,7 +92,21 @@ impl ATBLPlayerController {
     // The extra legacy player_state argument is not established by the native signature.
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ConditionalInitializeCustomizationOnServer)]
     pub unsafe fn ConditionalInitializeCustomizationOnServer(self: *mut Self, player_state: *mut c_void) -> c_void {}
+}
 
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ClientReceiveLocalizedChat_Implementation)]
+#[unchained_macros_kismet::kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
+impl ATBLPlayerController {
+    #[kismet_virtual(0x1248)]
+    pub unsafe fn ClientReceiveChat_Implementation(
+        self: *mut Self,
+        sender: *mut ATBLPlayerState,
+        message: *const FString,
+        chat_type: u32,
+        is_sender_dev: bool,
+        override_color: u32,
+    ) {
+    }
+
+    #[kismet_virtual(0x1240)]
     pub unsafe fn ClientReceiveLocalizedChat_Implementation(self: *mut Self, message: *const FText, channel: u32) {}
 }

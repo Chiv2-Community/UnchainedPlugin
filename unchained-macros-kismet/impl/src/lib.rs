@@ -105,7 +105,19 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
             ));
         }
 
-        let exec = format_ident!("exec{}", method.sig.ident);
+        let slot = if let Some(index) = method.attrs.iter().position(|a| a.path().is_ident("kismet_virtual")) {
+            Some(method.attrs.remove(index).parse_args::<syn::LitInt>()?)
+        } else {
+            None
+        };
+        let native_name = method.sig.ident.to_string();
+        // Unreal registers RPC implementations without their C++ implementation suffix.
+        let member = if slot.is_some() {
+            native_name.strip_suffix("_Implementation").unwrap_or(&native_name)
+        } else {
+            &native_name
+        };
+        let exec = format_ident!("exec{}", member);
         if !names.insert(exec.to_string()) {
             return Err(syn::Error::new_spanned(
                 method,
@@ -114,7 +126,7 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         }
         let exec_resolver = format_ident!("__UNCHAINED_RAW_EXEC_{}", method.sig.ident);
         let key = format!("{class}__{exec}");
-        let member = method.sig.ident.to_string();
+
         let vis = &method.vis;
         let guards: Vec<_> = cfg_attributes(&method.attrs).collect();
         declarations.push(quote! {
@@ -156,7 +168,12 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
             continue;
         }
 
-        let method_name = method.sig.ident.to_string();
+        let constructor = match slot {
+            Some(slot) => {
+                quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::virtual_slot(#owner, #member, #slot) })
+            }
+            None => quote!(::unchained_macros_kismet::KismetReflectionResolver::new(#owner, #member)),
+        };
 
         let resolver_name = format!("{}__{}", class, method.sig.ident);
 
@@ -173,7 +190,7 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
                 }
                 ::unchained_macros_core::Resolver {
                     name: #resolver_name,
-                    implementation: ::unchained_macros_kismet::KismetReflectionResolver::new(#owner, #method_name),
+                    implementation: #constructor,
                     filter: #filter,
                 }
             };

@@ -12,14 +12,18 @@ use widestring::U16CString;
 
 pub(crate) struct EngineReflection;
 
-unsafe fn find(owner: &str, member: &str) -> Result<*const UFunction, String> {
+unsafe fn class(owner: &str) -> Result<*const UClass, String> {
     let path = U16CString::from_str(owner).map_err(|_| "Reflected class path contains NUL")?;
     let object = unsafe { StaticFindObject(ptr::null_mut(), ptr::null_mut(), path.as_ptr(), false) };
     let object = unsafe { UObject::from_ptr(object) }.ok_or_else(|| format!("Class {owner} is not loaded"))?;
     if !unsafe { object.inherits_from("Class") } {
         return Err(format!("{owner} is not a UClass"));
     }
-    unsafe { UClass::find_function((object as *const UObject).cast::<UClass>(), member) }
+    Ok((object as *const UObject).cast())
+}
+
+unsafe fn find(owner: &str, member: &str) -> Result<*const UFunction, String> {
+    unsafe { UClass::find_function(class(owner)?, member) }
         .ok_or_else(|| format!("Function {owner}::{member} was not found"))
 }
 
@@ -37,6 +41,18 @@ unsafe fn metadata(function: *const UFunction) -> FunctionMetadata {
 unsafe impl Reflection for EngineReflection {
     unsafe fn find_function(&self, owner: &str, member: &str) -> Result<FunctionMetadata, String> {
         Ok(unsafe { metadata(find(owner, member)?) })
+    }
+
+    unsafe fn default_object_slot(&self, owner: &str, slot: usize) -> Result<usize, String> {
+        let object = unsafe { UClass::GetDefaultObject(class(owner)?, false) };
+        if object.is_null() || slot % size_of::<usize>() != 0 {
+            return Err(format!("Invalid default object or vtable slot for {owner}"));
+        }
+        let table = unsafe { object.cast::<*const usize>().read() };
+        if table.is_null() {
+            return Err(format!("Null vtable for {owner}"));
+        }
+        Ok(unsafe { table.add(slot / size_of::<usize>()).read() })
     }
 
     unsafe fn find_exec_schema(&self, owner: &str, member: &str) -> Result<(FunctionMetadata, FunctionSchema), String> {

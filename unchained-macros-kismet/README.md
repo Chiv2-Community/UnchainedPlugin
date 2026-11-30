@@ -81,8 +81,11 @@ branches before the native call, and contradictory frame-step calls.
 Inlined bodies and shipping-folded leaf stubs are unsupported.
 There is **no fallback to the exec thunk**, whose ABI is different.
 Generalized VM argument marshalling and interface/vtable recovery are not included.
-Virtual/interface native calls are unsupported by this decoder; use a separately
-verified rust-ctables declaration, never an inferred C++ ABI.
+For verified context-object virtual calls, `#[kismet_virtual(0x…)]` declares
+the primary-vtable byte offset. The resolver checks the stepped thunk's call
+operand and reads the concrete entry from the class default object. An RPC
+method ending in `_Implementation` uses the reflected name without that suffix.
+Interface subobjects require a separately verified receiver.
 
 ## Dummy entry listeners
 

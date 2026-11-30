@@ -39,6 +39,13 @@ pub unsafe trait Reflection {
     /// Call on the game thread after the host's reflection prerequisites are ready.
     unsafe fn find_function(&self, owner: &str, member: &str) -> Result<FunctionMetadata, String>;
 
+    /// Read a verified primary-vtable slot from the reflected class default object.
+    /// # Safety
+    /// `slot` must be an aligned, in-bounds byte offset for this concrete class.
+    unsafe fn default_object_slot(&self, _owner: &str, _slot: usize) -> Result<usize, String> {
+        Err("No default object receiver adapter".into())
+    }
+
     /// Return metadata and parameter layout from the same reflected UFunction.
     ///
     /// # Safety
@@ -162,6 +169,7 @@ pub struct KismetReflectionResolver<S = ()> {
     pub owner: &'static str,
     pub member: &'static str,
     exec: bool,
+    slot: Option<usize>,
     address: OnceLock<NonZeroUsize>,
     lock: Mutex<()>,
 }
@@ -173,9 +181,18 @@ impl<S> KismetReflectionResolver<S> {
             owner,
             member,
             exec: false,
+            slot: None,
             address: OnceLock::new(),
             lock: Mutex::new(()),
         }
+    }
+    /// # Safety
+    /// The reflected thunk must dispatch on its context object's primary vtable
+    /// at this verified byte offset, with the declared native ABI.
+    pub const unsafe fn virtual_slot(owner: &'static str, member: &'static str, slot: usize) -> Self {
+        let mut resolver = Self::new(owner, member);
+        resolver.slot = Some(slot);
+        resolver
     }
     pub const fn exec(owner: &'static str, member: &'static str) -> Self {
         let mut resolver = Self::new(owner, member);
@@ -195,7 +212,20 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             return Ok(*address);
         }
 
-        let address = if self.exec {
+        let address = if let Some(slot) = self.slot {
+            let function = unsafe { context.reflection.find_function(self.owner, self.member)? };
+            function.arguments()?;
+            let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
+            unsafe { exec_thunk::verify_virtual(function.exec_thunk, target, slot, context.environment)? };
+            unchained_log4rs::sinfo!(
+                "Reflected {}::{}: thunk {:#x}, native {:#x}",
+                self.owner,
+                self.member,
+                function.exec_thunk,
+                target
+            );
+            NonZeroUsize::new(target).ok_or("Null virtual target")?
+        } else if self.exec {
             let function = unsafe { context.reflection.find_function(self.owner, self.member)? };
             function.arguments()?;
             NonZeroUsize::new(function.exec_thunk).ok_or("Null exec thunk")?
