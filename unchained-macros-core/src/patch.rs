@@ -46,10 +46,7 @@ impl WriteValue {
 #[derive(Debug, Clone)]
 
 enum Operation {
-    AfterEngineInit {
-        build: unsafe fn(u64) -> Result<Vec<CheckedEdit>, String>,
-        address: std::sync::OnceLock<u64>,
-    },
+    CheckedEdits(unsafe fn(u64) -> Result<Vec<CheckedEdit>, String>),
     Bytes(Cow<'static, [u8]>),
     Nop(usize),
     Write(WriteValue),
@@ -89,17 +86,38 @@ unsafe fn apply_edits(base: u64, edits: &[CheckedEdit], writer: &mut impl PatchW
     Ok(())
 }
 
+/// When the registry applies a patch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PatchPhase {
+    #[default]
+    PreEngineInit,
+    PostEngineInit,
+}
+
 /// A memory edit relative to a resolved native address.
 #[derive(Debug, Clone)]
 
 pub struct Patch {
+    phase: PatchPhase,
+    deferred_address: std::sync::OnceLock<u64>,
     offset: u64,
     operation: Operation,
 }
 
 impl Patch {
     const fn new(offset: u64, operation: Operation) -> Self {
-        Self { offset, operation }
+        Self {
+            offset,
+            operation,
+            phase: PatchPhase::PreEngineInit,
+            deferred_address: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Select the application phase for any operation.
+    pub const fn with_phase(mut self, phase: PatchPhase) -> Self {
+        self.phase = phase;
+        self
     }
 
     pub const fn bytes(offset: u64, bytes: &'static [u8]) -> Self {
@@ -110,18 +128,11 @@ impl Patch {
         Self::new(offset, Operation::Bytes(Cow::Owned(bytes)))
     }
 
-    /// Prepare edits on the game thread after engine initialization. Register this static
-    /// with `register_patch` and its usual condition. Offsets are relative to the resolved entry.
+    /// Build checked edits at application time. Offsets are relative to the resolved entry.
     /// # Safety
     /// The builder must return readable executable ranges valid for the lifetime of application.
-    pub const unsafe fn after_engine_init(build: unsafe fn(u64) -> Result<Vec<CheckedEdit>, String>) -> Self {
-        Self::new(
-            0,
-            Operation::AfterEngineInit {
-                build,
-                address: std::sync::OnceLock::new(),
-            },
-        )
+    pub const unsafe fn checked_edits(build: unsafe fn(u64) -> Result<Vec<CheckedEdit>, String>) -> Self {
+        Self::new(0, Operation::CheckedEdits(build))
     }
 
     pub const fn nop(offset: u64, count: usize) -> Self {
@@ -160,7 +171,7 @@ impl Patch {
             .ok_or_else(|| "Patch address overflow".to_string())?;
 
         match &self.operation {
-            Operation::AfterEngineInit { build, .. } => unsafe { apply_edits(address, &build(address)?, writer) },
+            Operation::CheckedEdits(build) => unsafe { apply_edits(address, &build(address)?, writer) },
             Operation::Bytes(bytes) => unsafe { writer.bytes(address, bytes) },
             Operation::Nop(count) => unsafe { writer.nop(address, *count) },
 
@@ -286,10 +297,10 @@ impl PatchState {
     ) -> Vec<(&'static str, Result<(), String>)> {
         crate::patch_inventory_for::<R>()
             .filter_map(|reg| {
-                let Operation::AfterEngineInit { address, .. } = &reg.patch.operation else {
+                if reg.patch.phase != PatchPhase::PostEngineInit {
                     return None;
-                };
-                let base = *address.get()?;
+                }
+                let base = *reg.patch.deferred_address.get()?;
                 self.completed
                     .insert(reg.name)
                     .then(|| (reg.name, unsafe { reg.patch.apply(base, writer) }))
@@ -338,8 +349,8 @@ pub unsafe fn apply_patches_for<R: crate::AddressResolver, W: PatchWriter>(
     let mut results = Vec::new();
     for (patch, address) in selected {
         if let Some(base) = address {
-            if let Operation::AfterEngineInit { address, .. } = &patch.patch.operation {
-                if *address.get_or_init(|| base) != base {
+            if patch.patch.phase == PatchPhase::PostEngineInit {
+                if *patch.patch.deferred_address.get_or_init(|| base) != base {
                     return Err(format!("Deferred patch {} resolved to a different address", patch.name));
                 }
                 continue;

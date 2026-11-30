@@ -165,9 +165,9 @@ Initialize registered values with `initialize_value_bindings::<Backend>`, passin
 Keep native spelling, synchronization, and declaring-header placement; never
 cache the pointee of a replaceable slot.
 
-For a registered patch that needs live engine objects, use a static
-`Patch::after_engine_init(builder)` with the usual `#[register_patch(...)]`
-condition. The builder receives the resolved base address and returns
+Registered patches default to `PatchPhase::PreEngineInit`. Use
+`.with_phase(PatchPhase::PostEngineInit)` on any operation that needs live engine objects.
+For computed replacements, `Patch::checked_edits(builder)` takes a builder that receives the resolved base address and returns
 `CheckedEdit` values: relative offset, expected bytes, and equal-length replacement.
 The host calls `PatchState::finish_engine_init_for::<Backend>` on the game thread after binding
 initialization. All preimages and ranges in one plan are validated before any

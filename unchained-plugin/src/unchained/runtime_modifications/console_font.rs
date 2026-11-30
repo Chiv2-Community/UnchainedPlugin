@@ -4,11 +4,12 @@ use unchained_sdk::Chivalry2::Engine::{EFindName, FName, FString, GUObjectArray,
 mod sites;
 
 use sites::ConsoleScrollback;
-use unchained_macros_core::{register_patch, CheckedEdit, Patch};
+use unchained_macros_core::{register_patch, CheckedEdit, Patch, PatchPhase};
 use unchained_sdk::Chivalry2::Engine::{FVector2D, UCanvas};
 
 #[register_patch(ConsoleScrollback)]
-static MONO_SCROLLBACK: Patch = unsafe { Patch::after_engine_init(|base| prepare(base).map_err(|e| e.to_string())) };
+static MONO_SCROLLBACK: Patch = unsafe { Patch::checked_edits(|base| prepare(base).map_err(|e| e.to_string())) }
+    .with_phase(PatchPhase::PostEngineInit);
 
 unsafe fn prepare(base: u64) -> Result<Vec<CheckedEdit>> {
     let sites = sites::Sites::locate(base)?;

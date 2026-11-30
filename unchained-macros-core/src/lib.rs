@@ -34,8 +34,8 @@ pub use listener::{
 };
 
 pub use patch::{
-    apply_patches_for, validate_patch_registrations, CheckedEdit, Patch, PatchApplication, PatchState, PatchWriter,
-    WriteValue,
+    apply_patches_for, validate_patch_registrations, CheckedEdit, Patch, PatchApplication, PatchPhase, PatchState,
+    PatchWriter, WriteValue,
 };
 
 pub use registry::{detour_inventory_for, patch_inventory_for, DetourInfo, DetourRegistration, PatchRegistration};
