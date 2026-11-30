@@ -7,6 +7,7 @@ pub mod Runtime;
 
 pub use self::Plugins::Online::OnlineSubsystemUtils::IpConnection::*;
 pub use self::Plugins::Online::OnlineSubsystemUtils::IpNetDriver::*;
+pub use self::Runtime::ApplicationCore::Windows::WindowsPlatformApplicationMisc::*;
 pub use self::Runtime::AssetRegistry::AssetData::*;
 pub use self::Runtime::AssetRegistry::AssetRegistry::*;
 pub use self::Runtime::AssetRegistry::AssetRegistryHelpers::*;
