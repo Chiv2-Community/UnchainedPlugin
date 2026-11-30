@@ -8,6 +8,9 @@ use unchained_sdk::Chivalry2::Engine::Runtime::Launch::LaunchEngineLoop::FEngine
 unsafe fn engine_loop_init_detour(engine: *mut FEngineLoop) -> i32 {
     unsafe { initialize(); }
     let result = unsafe { engine.Init() };
+    if crate::NATIVE_READY.get() == Some(&true) {
+        if let Err(error) = unsafe { super::super::console_font::install() } { swarn!("Mono scrollback: {error}"); }
+    }
     // Retry only unresolved work if some classes were unavailable at entry.
     unsafe { initialize(); }
     if crate::NATIVE_READY.set(false).is_ok() {

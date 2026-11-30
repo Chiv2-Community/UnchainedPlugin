@@ -2,6 +2,7 @@
 pub mod build_info;
 mod storage;
 pub use build_info::BuildInfo;
+pub(crate) use storage::executable_crc;
 use unchained_macros_patternsleuth::ScanRoot;
 use unchained_sdk::PlatformType;
 
