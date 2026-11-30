@@ -1,20 +1,13 @@
 //! Client-only PoC for the two verified 2.11.4 scrollback sites. Game thread at engine init return.
 use anyhow::{ensure, Context, Result};
-use unchained_sdk::{
-    current_platform,
-    Chivalry2::Engine::{EFindName, FName, FString, GUObjectArray, UClass, UObject},
-    PlatformType,
-};
+use unchained_sdk::Chivalry2::Engine::{EFindName, FName, FString, GUObjectArray, UClass, UObject};
 mod sites;
 
 use sites::ConsoleScrollback;
 use unchained_macros_core::{register_patch, CheckedEdit, Patch};
 use unchained_sdk::Chivalry2::Engine::{FVector2D, UCanvas};
 
-#[register_patch(ConsoleScrollback, || {
-    let args = crate::unchained::tools::hook_globals::cli_args();
-    !args.is_server() && !args.is_headless && !args.disable_mono_scrollback && matches!(current_platform(), PlatformType::STEAM | PlatformType::EGS)
-})]
+#[register_patch(ConsoleScrollback)]
 static MONO_SCROLLBACK: Patch = unsafe { Patch::after_engine_init(|base| prepare(base).map_err(|e| e.to_string())) };
 
 unsafe fn prepare(base: u64) -> Result<Vec<CheckedEdit>> {

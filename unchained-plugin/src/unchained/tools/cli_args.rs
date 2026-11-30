@@ -48,8 +48,6 @@ pub struct CLIArgs {
     // //
     #[arg(long = "desync-patch")]
     pub apply_desync_patch: bool,
-    #[arg(long)]
-    pub disable_mono_scrollback: bool,
     // //
     
     #[cfg(feature="move-autonomous-desync")]
@@ -200,7 +198,7 @@ impl std::fmt::Debug for CLIArgs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // No `..`: new fields must receive an explicit logging decision.
         let Self {
-            server_mods, ini_overrides, is_unchained, rcon_port, apply_desync_patch, disable_mono_scrollback,
+            server_mods, ini_overrides, is_unchained, rcon_port, apply_desync_patch,
             #[cfg(feature = "move-autonomous-desync")]
             tick_actor_patch,
             use_backend_banlist, is_headless, next_map, launched_profile,
@@ -217,8 +215,7 @@ impl std::fmt::Debug for CLIArgs {
             .field("ini_overrides", &format_args!("[REDACTED; {} files]", ini_overrides.len()))
             .field("is_unchained", is_unchained)
             .field("rcon_port", rcon_port)
-            .field("apply_desync_patch", apply_desync_patch)
-            .field("disable_mono_scrollback", disable_mono_scrollback);
+            .field("apply_desync_patch", apply_desync_patch);
         #[cfg(feature = "move-autonomous-desync")]
         debug.field("tick_actor_patch", tick_actor_patch);
         debug
