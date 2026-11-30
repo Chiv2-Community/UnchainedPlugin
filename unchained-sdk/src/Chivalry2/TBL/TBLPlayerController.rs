@@ -12,6 +12,11 @@ use crate::Chivalry2::TBL::FOwnershipResponse;
 use crate::PlatformType;
 use std::os::raw::c_void;
 
+// The reflected exec wrapper tail-jumps to ListPlayers; Kismet recovery rejects external tail branches.
+define_pattern_resolver!(ATBLPlayerController__ListPlayers, [
+    "48 8B C4 55 48 8D 68 A1 48 81 EC F0 00 00 00 48 89 58 F0 48 89 70 E8 48 89 78 E0 33 FF 4C 89 60 D8 4C 89 70 C8 4C 8B F1 48 8B 01 89 7D 67 FF 90 50 01 00 00"
+]);
+
 // Methods to enable customization / loadout on custom servers
 
 define_pattern_resolver!(ATBLPlayerController__GetOwnershipFromPlayerControllerAndState, {
@@ -58,6 +63,11 @@ pub struct ATBLPlayerController {
 
 #[unchained_macros_core::runtime_bindings]
 impl ATBLPlayerController {
+    /// # Safety
+    /// Call on the game thread with a live controller.
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ListPlayers)]
+    pub unsafe fn ListPlayers(self: *mut Self) {}
+
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__GetOwnershipFromPlayerControllerAndState)]
     pub unsafe fn GetOwnershipFromPlayerControllerAndState(
         result: *mut FOwnershipResponse,
