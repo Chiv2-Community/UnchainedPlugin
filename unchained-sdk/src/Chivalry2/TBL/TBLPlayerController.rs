@@ -4,6 +4,8 @@
 use crate::Chivalry2::Engine::FPrimaryAssetId;
 use crate::Chivalry2::Engine::FString;
 use crate::Chivalry2::Engine::FText;
+#[cfg(feature = "server_registration")]
+use crate::Chivalry2::Engine::FUniqueNetIdRepl;
 use crate::Chivalry2::Engine::TSubclassOfAInventoryItem;
 use crate::Chivalry2::Engine::TSubclassOfATBLCharacter;
 use crate::Chivalry2::Engine::TSubclassOfULoadoutSelection;
@@ -11,6 +13,9 @@ use crate::Chivalry2::TBL::ATBLPlayerState;
 use crate::Chivalry2::TBL::FOwnershipResponse;
 use crate::PlatformType;
 use std::os::raw::c_void;
+define_pattern_resolver!(ATBLPlayerController__ServerSetPlatformOSSUniqueId_Implementation, [
+    "48 89 5C 24 08 57 48 83 EC 20 48 8B 99 60 02 00 00 48 8B FA 48 85 DB 74 2F E8 ?? ?? ?? ?? 48 8B 4B 10 4C 8D 40 30"
+]);
 
 // The reflected exec wrapper tail-jumps to ListPlayers; Kismet recovery rejects external tail branches.
 define_pattern_resolver!(ATBLPlayerController__ListPlayers, [
@@ -63,6 +68,9 @@ pub struct ATBLPlayerController {
 
 #[unchained_macros_core::runtime_bindings]
 impl ATBLPlayerController {
+    #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSetPlatformOSSUniqueId_Implementation)]
+    pub unsafe fn ServerSetPlatformOSSUniqueId_Implementation(self: *mut Self, id: *const FUniqueNetIdRepl) {}
     /// # Safety
     /// Call on the game thread with a live controller.
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ListPlayers)]

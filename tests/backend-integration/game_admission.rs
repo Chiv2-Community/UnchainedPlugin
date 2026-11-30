@@ -2,6 +2,8 @@
 mod admission;
 #[path = "../../unchained-plugin/src/unchained/features/server_browser/join_options.rs"]
 mod join_options;
+#[path = "../../unchained-plugin/src/unchained/features/server_browser/join_protocol.rs"]
+mod join_protocol;
 
 use admission::HostAdmissions;
 use admission_sdk::admission::AdmissionError;

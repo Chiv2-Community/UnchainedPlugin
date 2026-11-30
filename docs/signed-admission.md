@@ -1,7 +1,40 @@
-# Signed admission (draft, server only)
+# Signed admission and validated player identity
+
+`--validated-player-identity` enables the full signed browser path on clients
+and identity-authoritative admission on hosts. It requires the compiled
+`server_registration` feature (enabled by default). Hosts also need `--register`.
+Use `--server-browser-backend` as the sole backend URL on both sides.
+
+- The client intercepts normal native browser travel, reads its PlayFab session
+  locally and copies an EOS Connect identity-only token through the public SDK.
+- The reusable PlayFab credential goes only to fixed PlayFab HTTPS APIs. A
+  reserved public commitment proves account control to the independently
+  provisioned backend verifier. Cleanup is attempted and its result checked.
+- Generated admission bindings request the backend's short-lived JWT. Rejection,
+  including `Account Mismatch`, cancels travel without an opaque-grant fallback.
+  Async issuance never blocks the game thread. Travel resumes only if its
+  controller/world are still live and no newer travel superseded it.
+- Full-mode `PreLogin` rejects malformed options without spending the token.
+  Native identity completion synchronously consumes the JWT against cached keys,
+  the confirmed registration lease and replay state, with no network I/O.
+  A weak connection/PlayerState witness must still identify the same live pair.
+- The host constructs all native typed IDs from verified claims before assigning
+  base EOS, PlayFab and platform IDs through native setters. Native completion
+  runs only after those assignments. The platform-ID RPC server implementation
+  is blocked in full mode; property replication remains intact.
+- Reconnecting connections cannot reuse an inactive PlayerState's cached proof.
+  Missing completion paths fail closed through native rejection. The
+  process-local verified-connection cache is bounded at 1,024 live entries.
+- Missing required hooks/EOS capture support fails startup rather than silently
+  downgrading. Unsupported native ID factories reject admission.
+
+The port's older `--require-signed-admission` option remains **gate-only**:
+it consumes at `PreLogin` and does not establish authoritative native IDs.
+When both flags are supplied, full mode consumes only at native completion.
+Do not use gate-only mode for platform-ID authorization.
 
 `--require-signed-admission` adds a check before native `PreLogin`. Leave it off
-on public servers until the browser and issuing backend support signed joins.
+on public servers until the issuing backend supports signed joins.
 With it on, an unregistered host or a host without fresh signing keys rejects
 joins. Passing the check still requires passing native login and existing bans.
 Enable host registration separately with `--register` and point
@@ -16,7 +49,7 @@ expiration and replay state; the host requires the signed subject to match the
 single account option. A ticket is spent even if a later check rejects the join.
 Key refresh and lease renewal retain replay state for the current registration.
 
-## Deployment blocker and remaining work
+## Deployment and remaining validation
 
 The released registration SDK (`v1.3.0-alpha.3`) does not expose the admission
 API. The plugin keeps it for registration and imports only the verifier and its
@@ -26,13 +59,39 @@ deployed issuer. On 2026-11-30 the default backend returned HTTP 404 for
 published API spec. An admission-capable backend with trusted signing keys and
 account-proof issuance is required for a real browser join.
 
-The gate authenticates a ticket presented at `PreLogin`. It does not establish
-the identity of the eventual native PlayerState. Before treating player IDs as
-authoritative, port browser ticket acquisition, bind accepted claims to the
-live connection through completion and reconnect, assign verified native IDs,
-and prevent subsequent client updates from replacing them. Validate fresh
-joins, reconnect, account mismatch, and server travel on supported game builds.
-Do not use this draft alone for platform-ID authorization.
+The client proof/travel adapter, native completion witness, typed-ID assignment,
+reconnect confirmation and platform RPC protection are now ported. This is not
+an end-to-end runtime pass. Repeat real Steam/Epic browser joins, native ID
+inspection/replication, mismatch, spoofing, reconnect and server-travel checks
+before merging. Same-process UI leave/rejoin remains user-operated. Provisioning
+and renewing an independent PlayFab verifier login remains an operator task.
+The original branch's passes do not automatically validate this refactor.
+
+### Native evidence for the port
+
+Fresh read-only scans of the installed Steam and Epic executables found exactly
+one match at an unwind-function entry for each of the nine reused native targets.
+Steam SHA-256 is
+`d82b5eaa122aaee15366499bbce34e325741fecd06d6b7b5490fc650b5afb48b`;
+Epic SHA-256 is
+`43f864ae0c7af4f14b995ca4d59a17cdeed67ff66b7978a67831ff4066a6fd48`.
+The current Steam executable was opened separately in Binary Ninja; the older
+Downloads analysis copy has a different hash and was not used as current evidence.
+
+Reused entries: initialization `0x14193b120`, shared-ID setter `0x140a5b420`,
+native confirmation setup `0x141a22590`, PlayFab helper `0x1414f0c70`,
+subsystem lookup `0x140a440e0`, base setter `0x143575f30`, PlayFab setter
+`0x141a51ac0`, platform setter `0x141a51970`, RPC implementation `0x141a00290`.
+The five-argument helper's return indicates operation-started, not acceptance.
+Its private native class/header spelling remains unknown: `PlayFabJoinInterop`
+is an explicit integration namespace, not a fabricated C++ class declaration.
+
+Sparse native views preserve the original verified slots: identity interface
+`+0x80`, FString ID constructor `+0x100`, auth-token getter `+0x130`, actor
+connection `+0x4b0`, bool delegate bound/destructor/copy/execute
+`+0x28/+0x38/+0x40/+0x50`. The owning delegate and shared-pointer references
+remain on the game thread. EOS structures use the public version-1 C ABI.
+Evidence: `~/.cache/opencode/validated-identity-validation-20261130/port-resolver-evidence.json`.
 
 ## Local backend protocol smoke
 
@@ -84,4 +143,27 @@ Private synthetic keys and fixture tokens remain in the selected output director
 - Evidence: `~/.cache/opencode/validated-identity-validation-20261130/evidence/`.
 
 No provider-proof issuance, network-player admission or browser join is claimed
-by these checks. The client and native authority work listed above remains.
+by these checks. The full-mode runtime matrix listed above remains.
+
+### Full-mode port checks
+
+The full-mode implementation passes 83 host tests, including the original
+backend proof-hash vector, bounded URL parsing/replacement and the explicit CLI
+opt-in. The backend protocol smoke also passed again after the port.
+Final Windows DLL builds passed with default features and with
+`server_registration` disabled, using separate output directories.
+
+An isolated Steam host ran with `--register --validated-player-identity`, without
+the gate-only flag. All three identity detours attached, the EOS adapter installed,
+`FFA_Courtyard` loaded, registration returned HTTP 201, heartbeat returned HTTP 200,
+and the host fetched JWKS twice. No player join was attempted. The precommit DLL
+for this run was
+`8e66b85735ef5b6106a0ffa5083f7eacc2e9a790e344810958beee945690995a`.
+Evidence: `~/.cache/opencode/validated-identity-validation-20261130/port-native-full/`.
+The game/backend were stopped, and the installed DLL was not replaced.
+
+This establishes startup/registration under the full flag, not successful client
+proof retrieval, admission completion, native identity authority, or spoof
+resistance in the port. Those require new real browser-join runs with an
+independently provisioned verifier; no raw joining-player credential may be used
+as a backend verifier provisioning shortcut.

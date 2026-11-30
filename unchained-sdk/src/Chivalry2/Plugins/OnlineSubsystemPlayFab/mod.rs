@@ -1,5 +1,7 @@
 //! Native sources: TBL/Plugins/OnlineSubsystemPlayFab/Source.
 
+#[cfg(feature = "server_registration")]
+pub mod IdentityInterop;
 pub mod OnlineAuthInterfacePlayFab;
 pub mod OnlineSessionInterfacePlayFab;
 pub mod OpenAPIMerged;

@@ -94,8 +94,7 @@ impl Registration {
             ports: server_metadata::ports(None, args.game_port, args.game_server_ping_port, query_address.port()),
         };
         let shutdown = CancellationToken::new();
-        let admissions = args
-            .require_signed_admission
+        let admissions = (args.require_signed_admission || args.validated_player_identity)
             .then(|| Arc::new(HostAdmissions::default()));
         let transport = ObservedTransport::new(super::http::client().clone(), admissions.clone());
         let task = TOKIO_RUNTIME.spawn(collector.run(shutdown.clone(), transport));
@@ -111,6 +110,12 @@ impl Registration {
         !self.shutdown.is_cancelled()
             && !self.task.is_finished()
             && self.admissions.as_ref().is_some_and(|state| state.accepts(options))
+    }
+
+    pub(crate) fn consume_admission(&self, token: &str) -> Result<admission_sdk::models::GameAdmissionClaims, admission_sdk::admission::AdmissionError> {
+        use admission_sdk::admission::AdmissionError;
+        if self.shutdown.is_cancelled() || self.task.is_finished() { return Err(AdmissionError::KeysUnavailable); }
+        self.admissions.as_ref().ok_or(AdmissionError::KeysUnavailable)?.consume(token)
     }
 
     /// Replace advertised active mods without waiting for an A2S refresh.

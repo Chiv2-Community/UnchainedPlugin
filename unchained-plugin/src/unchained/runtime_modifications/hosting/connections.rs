@@ -25,15 +25,21 @@ pub(crate) unsafe fn pre_login_detour(
 ) {
     let this_ptr = this;
     let options_string = unsafe { options.as_ref() }
-        .filter(|o| !cli_args().require_signed_admission || o.len() <= 16 * 1024 + 1)
+        .filter(|o| !(cli_args().require_signed_admission || cli_args().validated_player_identity) || o.len() <= 16 * 1024 + 1)
         .and_then(|o| o.copy_to_string().ok())
         .unwrap_or_else(|| "<empty-string>".to_string());
 
-    if cli_args().require_signed_admission {
+    if cli_args().require_signed_admission || cli_args().validated_player_identity {
         #[cfg(feature = "server_registration")]
-        let accepted = globals().registration.lock().ok().is_some_and(|registration| {
-            registration.as_ref().is_some_and(|r| r.accepts(&options_string))
-        });
+        let accepted = if cli_args().validated_player_identity {
+            // Full mode consumes once during connection-bound native completion,
+            // not here and again later. PreLogin only rejects malformed inputs.
+            crate::unchained::features::server_browser::join_options::admission(&options_string).is_some()
+        } else {
+            globals().registration.lock().ok().is_some_and(|registration| {
+                registration.as_ref().is_some_and(|r| r.accepts(&options_string))
+            })
+        };
         #[cfg(not(feature = "server_registration"))]
         let accepted = false;
         if !accepted {

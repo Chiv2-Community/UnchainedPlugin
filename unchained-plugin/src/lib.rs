@@ -104,6 +104,25 @@ fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
             serror!("Failed to initialize native runtime: {error}");
             std::process::exit(-67);
         });
+    if cli_args().validated_player_identity {
+        #[cfg(not(feature = "server_registration"))]
+        {
+            serror!("Validated player identity requires the server_registration feature");
+            std::process::exit(-67);
+        }
+        #[cfg(feature = "server_registration")]
+        {
+            use unchained::runtime_modifications::networking::{eos_identity, validated_identity};
+            if !validated_identity::host_hooks_available() {
+                serror!("Required validated identity hooks did not attach");
+                std::process::exit(-67);
+            }
+            if let Err(error)=unsafe {eos_identity::install()} {
+                serror!("Failed to initialize EOS identity adapter: {error}");
+                std::process::exit(-67);
+            }
+        }
+    }
     if cli_args().require_signed_admission
         && !unchained_macros_core::detour_is_attached("pre_login_detour")
     {

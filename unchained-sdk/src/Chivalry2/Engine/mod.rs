@@ -67,6 +67,7 @@ pub use self::Runtime::Engine::Engine::EngineBaseTypes::*;
 pub use self::Runtime::Engine::Engine::EngineTypes::*;
 pub use self::Runtime::Engine::Engine::GameEngine::*;
 pub use self::Runtime::Engine::Engine::LocalPlayer::*;
+pub use self::Runtime::Engine::Engine::NetConnection::*;
 pub use self::Runtime::Engine::Engine::NetDriver::*;
 pub use self::Runtime::Engine::Engine::Player::*;
 pub use self::Runtime::Engine::Engine::World::*;

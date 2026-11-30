@@ -8,7 +8,13 @@ use crate::Chivalry2::Engine::UObjectType;
 
 use bitflags::bitflags;
 
+#[cfg(feature = "server_registration")]
+use crate::Chivalry2::Plugins::OnlineSubsystemPlayFab::IdentityInterop::OnlineSharedPtr;
 use std::ffi::c_void;
+
+define_pattern_resolver!(APlayerState__SetUniqueId, [
+    "48 89 5C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9 8B 49 28 BA 13 00 00 00 E8 ?? ?? ?? ?? 48 8D 8B 88 02 00 00 48 8B D7 48 8B 01"
+]);
 bitflags! {
     #[derive(Debug, Clone, Copy)]
     pub struct PlayerFlags: u8 {
@@ -97,4 +103,11 @@ impl APlayerState {
     /// Self must be live on the engine thread; output must be writable native
     /// FString return storage, whose result the caller owns.
     pub unsafe fn GetPlayerName<'a>(self: *const Self, output: &'a mut FString) -> &'a mut FString {}
+}
+
+#[cfg(feature = "server_registration")]
+#[unchained_macros_core::runtime_bindings]
+impl APlayerState {
+    #[unchained_macros_core::bind_resolved_func(APlayerState__SetUniqueId)]
+    pub unsafe fn SetUniqueId(self: *mut Self, id: *const OnlineSharedPtr) {}
 }

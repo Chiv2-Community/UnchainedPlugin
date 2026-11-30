@@ -13,3 +13,7 @@ pub(crate) mod admission;
 pub(crate) mod admission_transport;
 #[cfg(feature = "server_registration")]
 pub(crate) mod join_options;
+#[cfg(feature = "server_registration")]
+pub(crate) mod join_protocol;
+#[cfg(feature = "server_registration")]
+pub(crate) mod playfab_proof;

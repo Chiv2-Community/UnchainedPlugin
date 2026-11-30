@@ -14,21 +14,10 @@ pub(crate) unsafe fn client_travel_internal_detour(
     seamless: bool,
     guid: *mut FGuid,
 ) -> c_void {
-    #[derive(Debug, serde::Deserialize)]
-    #[allow(dead_code)]
-    struct ConnectionInfo {
-        Address: String,
-        PartyId: Option<String>,
-        PartySize: Option<u32>,
-        PlayFabId: Option<String>,
-        UnofficialTicket: Option<String>,
+    #[cfg(feature = "server_registration")]
+    if unsafe { super::validated_identity::intercept_travel(this, url, travel_type, seamless, guid) } {
+        return unsafe { std::mem::zeroed() };
     }
-    fn parse_connection_info(raw: &str) -> Result<ConnectionInfo, Box<dyn std::error::Error>> {
-        sinfo!("raw: {}", raw);
-        let query = raw.replace('?', "&");
-        Ok(serde_urlencoded::from_str(&format!("Address={query}"))?)
-    }
-    let string_ref = unsafe { &*url };
     let previous_world = globals().world();
     globals().set_world(std::ptr::null_mut());
     match previous_world {
@@ -37,9 +26,7 @@ pub(crate) unsafe fn client_travel_internal_detour(
         ),
         None => sdebug!("map travel started with globals.world already None; world-dependent operations remain skipped until post-load world is set"),
     }
-    match parse_connection_info(string_ref.to_string().as_str()) {
-        Ok(info) => sinfo!("info: {:#?}", info),
-        Err(error) => serror!("Error: {}", error),
-    }
+    // Native travel options can contain bearer admissions. Never log the URL,
+    // parsed fields, or deserialization errors containing its contents.
     unsafe { this.ClientTravelInternal(url, travel_type, seamless, guid) }
 }
