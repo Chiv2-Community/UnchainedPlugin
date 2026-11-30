@@ -70,6 +70,17 @@ Private synthetic keys and fixture tokens remain in the selected output director
 - Backend: 765 tests passed, 5 skipped.
 - Cross-language protocol smoke passed against the real local backend and signer,
   including old/new signing keys from its rotated JWKS.
+- Native Steam host: fresh isolated prefix/cache, exact merged DLL, explicit
+  `--register --require-signed-admission`. Required hook attached and
+  `FFA_Courtyard` loaded. Backend returned registration HTTP 201, heartbeat HTTP
+  200, and two host JWKS requests HTTP 200. This proves host fetching, not token
+  consumption by a network connection. The first harness run omitted `--register`;
+  it only demonstrated startup and was not counted as registration validation.
+- DLL SHA-256:
+  `f77e7928cc8323bcf1a04d6752f501c2a7582e0875da8c40e0a5ea82ffa68d30`.
+- Native evidence:
+  `~/.cache/opencode/validated-identity-validation-20261130/native-run-registered/`.
+  The private game and backend were stopped; no installed DLL was replaced.
 - Evidence: `~/.cache/opencode/validated-identity-validation-20261130/evidence/`.
 
 No provider-proof issuance, network-player admission or browser join is claimed
