@@ -9,10 +9,6 @@ mod binding;
 mod detour;
 mod listener;
 mod patch;
-#[cfg(windows)]
-mod windows_writer;
-#[cfg(windows)]
-pub use windows_writer::WindowsPatchWriter;
 mod registry;
 mod resolver;
 mod selection;
@@ -34,8 +30,7 @@ pub use listener::{
 };
 
 pub use patch::{
-    apply_patches_for, validate_patch_registrations, CheckedEdit, Patch, PatchApplication, PatchPhase, PatchState,
-    PatchWriter, WriteValue,
+    apply_patches_for, validate_patch_registrations, Patch, PatchApplication, PatchState, PatchWriter, WriteValue,
 };
 
 pub use registry::{detour_inventory_for, patch_inventory_for, DetourInfo, DetourRegistration, PatchRegistration};

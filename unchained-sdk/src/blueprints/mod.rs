@@ -36,13 +36,7 @@ pub(crate) unsafe fn initialize(
     };
     unsafe {
         initialize_bindings_for::<KismetReflectionResolver<crate::PlatformType>>(&context, platform)?;
-        apply_patches_for::<KismetReflectionResolver<crate::PlatformType>, _>(
-            &context,
-            platform,
-            unchained_macros_core::PatchPhase::PostEngineInit,
-            writer,
-            patches,
-        )?;
+        apply_patches_for::<KismetReflectionResolver<crate::PlatformType>, _>(&context, platform, writer, patches)?;
         unchained_macros_core::attach_hooks_for::<KismetReflectionResolver<crate::PlatformType>>(platform)
             .map_err(|e| e.to_string())?;
         initialize_bindings_for::<KismetExecResolver<crate::PlatformType>>(&context, platform)?;

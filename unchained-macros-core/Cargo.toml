@@ -20,7 +20,3 @@ retour = { workspace = true }
 [dev-dependencies]
 log.workspace = true
 test-case = { workspace = true }
-
-[target.'cfg(windows)'.dependencies]
-region = "3"
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Threading"] }

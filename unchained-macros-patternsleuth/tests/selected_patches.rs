@@ -29,9 +29,6 @@ define_pattern_resolver!(Restricted, {
 
 static SHARED: Patch = Patch::bytes(1, &[0x77]);
 
-#[register_patch(Universal)]
-static LATE: Patch = Patch::bytes(8, &[0x99]).with_phase(unchained_macros_core::PatchPhase::PostEngineInit);
-
 #[register_patch(Universal, Key::First)]
 
 static FIRST: Patch = Patch::bytes(2, &[0xAA]);
@@ -165,7 +162,6 @@ fn registered_application_selects_named_patches_and_preserves_conditions(key: Ke
         apply_patches_for::<PatternsleuthResolver<Key>, _>(
             &ScanContext::new(1000, &offsets),
             key,
-            unchained_macros_core::PatchPhase::PreEngineInit,
             &mut writer,
             &mut PatchState::default(),
         )
@@ -204,7 +200,6 @@ fn missing_addresses_fail_before_writes() {
         apply_patches_for::<PatternsleuthResolver<Key>, _>(
             &ScanContext::new(1000, &HashMap::new()),
             key,
-            unchained_macros_core::PatchPhase::PreEngineInit,
             &mut writer,
             &mut PatchState::default(),
         )
@@ -214,28 +209,6 @@ fn missing_addresses_fail_before_writes() {
     assert!(error.contains("No address for patch"), "{error}");
 
     assert!(writer.0.is_empty());
-}
-
-#[test]
-fn post_phase_only_resolves_its_targets_and_writes_once() {
-    use unchained_macros_core::PatchPhase;
-    // Restricted is required in the pre pass but absent here.
-    let context = ScanContext::new(1000, &HashMap::from([("Universal".into(), 10)]));
-    let mut state = PatchState::default();
-    let mut writer = Writer::default();
-    for _ in 0..2 {
-        unsafe {
-            apply_patches_for::<PatternsleuthResolver<Key>, _>(
-                &context,
-                Key::First,
-                PatchPhase::PostEngineInit,
-                &mut writer,
-                &mut state,
-            )
-        }
-        .unwrap();
-    }
-    assert_eq!(writer.0, [(1018, vec![0x99])]);
 }
 
 #[test]

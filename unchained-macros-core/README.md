@@ -51,7 +51,7 @@ The host chooses when each backend's context is valid:
 ```rust,ignore
 unsafe {
     initialize_bindings_for::<Backend>(&context, &selectors)?;
-    apply_patches_for::<Backend, _>(&context, selector, PatchPhase::PreEngineInit, &mut writer, &mut patch_state)?;
+    apply_patches_for::<Backend, _>(&context, selector, &mut writer, &mut patch_state)?;
 }
 for hook in detour_inventory_for::<Backend>() {
     if hook.resolver().supports(&selectors) && !hook.is_attached() {
@@ -164,11 +164,3 @@ the native type's ordinary methods. No target opt-in or generated forwarding is 
 Initialize registered values with `initialize_value_bindings::<Backend>`, passing the selector value.
 Keep native spelling, synchronization, and declaring-header placement; never
 cache the pointee of a replaceable slot.
-
-Registered patches default to `PatchPhase::PreEngineInit`. Use
-`.with_phase(PatchPhase::PostEngineInit)` on any operation that needs live engine objects.
-For computed replacements, `Patch::checked_edits(builder)` takes a builder that receives the resolved base address and returns
-`CheckedEdit` values: relative offset, expected bytes, and equal-length replacement.
-The host calls `apply_patches_for` with the current phase. Only matching patches
-are selected, resolved, and applied. All preimages and ranges in one plan are validated before any
-write; overlapping edits are rejected. Writer failures do not roll back prior writes.
