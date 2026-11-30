@@ -99,7 +99,6 @@ pub enum PatchPhase {
 
 pub struct Patch {
     phase: PatchPhase,
-    deferred_address: std::sync::OnceLock<u64>,
     offset: u64,
     operation: Operation,
 }
@@ -110,7 +109,6 @@ impl Patch {
             offset,
             operation,
             phase: PatchPhase::PreEngineInit,
-            deferred_address: std::sync::OnceLock::new(),
         }
     }
 
@@ -287,41 +285,20 @@ pub struct PatchState {
     completed: BTreeSet<&'static str>,
 }
 
-impl PatchState {
-    /// Apply enabled, previously resolved late patches for this backend once per session.
-    /// # Safety
-    /// Run after engine initialization on the game thread with callers quiescent.
-    pub unsafe fn finish_engine_init_for<R: crate::AddressResolver>(
-        &mut self,
-        writer: &mut impl PatchWriter,
-    ) -> Vec<(&'static str, Result<(), String>)> {
-        crate::patch_inventory_for::<R>()
-            .filter_map(|reg| {
-                if reg.patch.phase != PatchPhase::PostEngineInit {
-                    return None;
-                }
-                let base = *reg.patch.deferred_address.get()?;
-                self.completed
-                    .insert(reg.name)
-                    .then(|| (reg.name, unsafe { reg.patch.apply(base, writer) }))
-            })
-            .collect()
-    }
-}
-
 /// # Safety
 /// Each resolved address and edit must satisfy its native contract.
 /// Keep one state for the initialization session; serialize calls with that state.
 pub unsafe fn apply_patches_for<R: crate::AddressResolver, W: PatchWriter>(
     context: &R::Context,
     selector: R::Selector,
+    phase: PatchPhase,
     writer: &mut W,
     state: &mut PatchState,
 ) -> Result<Vec<PatchApplication>, String> {
     validate_patch_registrations::<R>()?;
 
     let selected = crate::patch_inventory_for::<R>()
-        .filter(|patch| patch.supports(selector) && !state.completed.contains(patch.name))
+        .filter(|patch| patch.patch.phase == phase && patch.supports(selector) && !state.completed.contains(patch.name))
         .map(|patch| {
             if !patch.resolver.supports(selector) {
                 return Err(format!(
@@ -349,12 +326,6 @@ pub unsafe fn apply_patches_for<R: crate::AddressResolver, W: PatchWriter>(
     let mut results = Vec::new();
     for (patch, address) in selected {
         if let Some(base) = address {
-            if patch.patch.phase == PatchPhase::PostEngineInit {
-                if *patch.patch.deferred_address.get_or_init(|| base) != base {
-                    return Err(format!("Deferred patch {} resolved to a different address", patch.name));
-                }
-                continue;
-            }
             unsafe { patch.patch.apply(base, writer) }.map_err(|e| format!("Patch {}: {e}", patch.name))?;
         }
         state.completed.insert(patch.name);

@@ -1,55 +1,38 @@
 //! Resolve runtime bindings and attach their hooks during game-thread initialization.
 
 use std::sync::{Mutex, OnceLock};
-use unchained_macros_core::PatchState;
-use unchained_sdk::Chivalry2::Engine::Runtime::Launch::LaunchEngineLoop::FEngineLoop;
+use unchained_macros_core::{PatchPhase, PatchState, WindowsPatchWriter};
+use unchained_macros_patternsleuth::PatternsleuthResolver;
+use unchained_sdk::{PlatformType, Chivalry2::Engine::Runtime::Launch::LaunchEngineLoop::FEngineLoop};
 
 #[unchained_macros_core::bind_func_detour(FEngineLoop::Init)]
 unsafe fn engine_loop_init_detour(engine: *mut FEngineLoop) -> i32 {
-    unsafe { initialize(); }
+    unsafe { enter_phase(PatchPhase::PreEngineInit); }
     let result = unsafe { engine.Init() };
-    // Retry only unresolved work if some classes were unavailable at entry.
-    unsafe { initialize(); }
-    if crate::NATIVE_READY.get() == Some(&true) {
-        type Backend = unchained_macros_patternsleuth::PatternsleuthResolver<unchained_sdk::PlatformType>;
-        let mut state = STATE.get_or_init(Default::default).lock().expect("runtime binding state");
-        for (name, result) in unsafe { state.patches.finish_engine_init_for::<Backend>(&mut unchained_macros_core::WindowsPatchWriter) } {
-            match result { Ok(()) => sinfo!("Patch applied: {name}"), Err(error) => swarn!("Patch {name}: {error}") }
-        }
-    }
+    unsafe { enter_phase(PatchPhase::PostEngineInit); }
     if crate::NATIVE_READY.set(false).is_ok() {
         serror!("Native initialization failed; dependent features will not start");
     }
     result
 }
 
-static STATE: OnceLock<Mutex<State>> = OnceLock::new();
-
-#[derive(Default)]
-struct State {
-    patches: PatchState,
-    last_error: Option<String>,
-}
-
-/// # Safety
-/// Invoke on the game thread at startup while native callers are quiescent.
-pub(super) unsafe fn initialize() {
-    let Ok(mut state) = STATE.get_or_init(Default::default).try_lock() else { return };
-    if crate::NATIVE_READY.get().is_some() { return; }
+unsafe fn enter_phase(phase: PatchPhase) {
+    static PATCHES: OnceLock<Mutex<PatchState>> = OnceLock::new();
+    let mut patches = PATCHES.get_or_init(Default::default).lock().expect("runtime patch state");
     let platform = unchained_sdk::current_platform();
-    let result = unsafe { unchained_sdk::blueprints::initialize(
-        *crate::unchained::startup::BASE_ADDR, platform, &mut crate::NativePatchWriter, &mut state.patches,
-    ) };
-    match result {
-        Ok(()) => {
+    let result = (|| -> Result<(),String> {
+        let context = unsafe { unchained_sdk::blueprints::context(*crate::unchained::startup::BASE_ADDR)? };
+        if crate::NATIVE_READY.get().is_none() {
+            unsafe { unchained_sdk::blueprints::initialize(&context, platform)?; }
             let _ = crate::NATIVE_READY.set(true);
             sinfo!("Runtime native bindings initialized.");
         }
-        Err(error) => {
-            if state.last_error.as_ref() != Some(&error) {
-                swarn!("Runtime native initialization pending: {}", error);
-                state.last_error = Some(error);
-            }
+        unsafe { unchained_sdk::blueprints::apply_patches(&context, platform, phase, &mut WindowsPatchWriter, &mut patches)?; }
+        if phase == PatchPhase::PostEngineInit {
+            let scan = crate::unchained::startup::SCAN_CONTEXT.get().ok_or("missing native scan context")?;
+            unsafe { crate::apply_patches::<PatternsleuthResolver<PlatformType>>(scan, platform, phase, &mut WindowsPatchWriter, &mut patches)?; }
         }
-    }
+        Ok(())
+    })();
+    if let Err(error) = result { swarn!("{phase:?} runtime initialization: {error}"); }
 }
