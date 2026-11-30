@@ -21,13 +21,13 @@ unsafe fn enter_phase(phase: PatchPhase) {
     let mut patches = PATCHES.get_or_init(Default::default).lock().expect("runtime patch state");
     let platform = unchained_sdk::current_platform();
     let result = (|| -> Result<(),String> {
-        let context = unsafe { unchained_sdk::blueprints::context(*crate::unchained::startup::BASE_ADDR)? };
-        if crate::NATIVE_READY.get().is_none() {
-            unsafe { unchained_sdk::blueprints::initialize(&context, platform)?; }
-            let _ = crate::NATIVE_READY.set(true);
+        unsafe { unchained_sdk::blueprints::initialize(
+            *crate::unchained::startup::BASE_ADDR, platform, phase, crate::NATIVE_READY.get() == Some(&true),
+            &mut WindowsPatchWriter, &mut patches,
+        )?; }
+        if crate::NATIVE_READY.set(true).is_ok() {
             sinfo!("Runtime native bindings initialized.");
         }
-        unsafe { unchained_sdk::blueprints::apply_patches(&context, platform, phase, &mut WindowsPatchWriter, &mut patches)?; }
         if phase == PatchPhase::PostEngineInit {
             let scan = crate::unchained::startup::SCAN_CONTEXT.get().ok_or("missing native scan context")?;
             unsafe { crate::apply_patches::<PatternsleuthResolver<PlatformType>>(scan, platform, phase, &mut WindowsPatchWriter, &mut patches)?; }
