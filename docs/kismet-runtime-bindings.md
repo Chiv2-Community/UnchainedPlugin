@@ -131,7 +131,7 @@ is Steam-only; other storefronts are skipped pending verification.
 
 ## Initialization and backend integration
 
-The plugin calls `unchained_sdk::blueprints::initialize` on the game thread at
+The plugin calls `BlueprintInitialization::pre_engine_initialize` and `post_engine_initialize` on the game thread at
 `FEngineLoop::Init` entry and retries unresolved work at return. The SDK owns
 reflection lookup and listener attachment. It attaches the verified dummy listeners on Steam.
 
