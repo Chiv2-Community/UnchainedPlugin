@@ -15,6 +15,15 @@ pub struct UObjectBaseUtility {
 
 #[unchained_macros_core::runtime_bindings]
 impl UObjectBaseUtility {
+    /// UE inlines this method; reimplemented here so SDK callers can use it.
+    ///
+    /// # Safety
+    /// The object must remain live in GUObjectArray throughout this call.
+    #[inline]
+    pub unsafe fn AddToRoot(&self) {
+        unsafe { (&*GUObjectArray.read()).add_to_root(self.uobject_base.internal_index) };
+    }
+
     /// # Safety
     /// Self and any stop object must be live; output must be writable native storage.
     #[unchained_macros_core::bind_resolved_func(self::UObjectBaseUtilityGetPathName)]

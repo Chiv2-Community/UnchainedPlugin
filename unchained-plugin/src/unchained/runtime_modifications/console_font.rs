@@ -3,7 +3,7 @@ use anyhow::{ensure, Result};
 use std::ptr;
 use unchained_sdk::Chivalry2::Engine::Runtime::Engine::Kismet::KismetSystemLibrary::UKismetSystemLibrary;
 use unchained_sdk::Chivalry2::Engine::{
-    EFindName, FIntPoint, FLinearColor, FName, FString, FVector2D, GUObjectArray, UCanvas, UConsole, UEngine,
+    EFindName, FIntPoint, FLinearColor, FName, FString, FVector2D, UCanvas, UConsole, UEngine,
     UFont, UObject,
 };
 
@@ -108,7 +108,6 @@ unsafe fn create_font() -> Result<*mut UFont> {
     let stock = UEngine::GetLargeFont();
     ensure!(!stock.is_null(), "large font unavailable");
     let size = (*stock).LegacyFontSize;
-    ensure!((1..=128).contains(&size), "unexpected font size {size}");
     let mono = FName::with_type("Mono", EFindName::Add);
     let font = UEngine::InitializeObjectReferences_CreateFontObjectFromDefaultFont(
         &0,
@@ -122,17 +121,7 @@ unsafe fn create_font() -> Result<*mut UFont> {
             && (*font).LegacyFontName == mono,
         "failed to create console Mono font"
     );
-    // Mirror UObjectBaseUtility::AddToRoot, for the lifetime of the renderer.
-    let objects = &*GUObjectArray.read();
-    ensure!(objects.is_live(font.cast()), "new font missing from object registry");
-    let index = (*font).base.uobject_base_utility.uobject_base.internal_index;
-    {
-        let mut guard = objects.objects();
-        let item = guard.item_mut(index);
-        ensure!(item.object == font.cast(), "font registry slot changed");
-        std::sync::atomic::AtomicI32::from_ptr(&raw mut item.flags)
-            .fetch_or(1 << 30, std::sync::atomic::Ordering::SeqCst);
-    }
+    (*font).base.uobject_base_utility.AddToRoot();
 
     Ok(font.cast())
 }
