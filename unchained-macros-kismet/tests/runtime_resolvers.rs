@@ -352,7 +352,14 @@ fn typed_discovery_keeps_backend_lifecycles_separate_but_shares_native_address_o
 
     for _ in 0..2 {
         unsafe {
-            bindings::apply_patches_for::<GameResolver, _>(&context, selector, &mut writer, &mut state).unwrap();
+            bindings::apply_patches_for::<GameResolver, _>(
+                &context,
+                selector,
+                unchained_macros_core::PatchPhase::PreEngineInit,
+                &mut writer,
+                &mut state,
+            )
+            .unwrap();
         }
     }
 

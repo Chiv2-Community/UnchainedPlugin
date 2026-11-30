@@ -101,13 +101,13 @@ fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
         return;
     }
     let offsets = info.offsets();
-    let context = unchained_macros_patternsleuth::ScanContext::new(*unchained::startup::BASE_ADDR, offsets);
+    let context = unchained::startup::SCAN_CONTEXT.get_or_init(|| unchained_macros_patternsleuth::ScanContext::new(*unchained::startup::BASE_ADDR, offsets));
     unsafe { unchained_macros_core::initialize_value_bindings::<PatternsleuthResolver<PlatformType>>(*unchained::startup::BASE_ADDR, offsets, platform); }
-    if let Err(error) = unsafe { unchained_macros_core::initialize_bindings_for::<PatternsleuthResolver<PlatformType>>(&context, platform) } {
+    if let Err(error) = unsafe { unchained_macros_core::initialize_bindings_for::<PatternsleuthResolver<PlatformType>>(context, platform) } {
         serror!("Failed to bind native functions: {}", error);
         std::process::exit(-67);
     }
-    if let Err(error) = unsafe { apply_patches::<PatternsleuthResolver<PlatformType>>(&context, platform, &mut unchained_macros_core::PatchState::default()) } {
+    if let Err(error) = unsafe { apply_patches::<PatternsleuthResolver<PlatformType>>(context, platform, unchained_macros_core::PatchPhase::PreEngineInit, &mut unchained_macros_core::WindowsPatchWriter, &mut unchained_macros_core::PatchState::default()) } {
         serror!("Failed to apply patches: {}", error);
         std::process::exit(-67);
     }
@@ -316,27 +316,10 @@ pub fn world_init() {
     }
 }
 
-struct NativePatchWriter;
-
-impl unchained_macros_core::PatchWriter for NativePatchWriter {
-    unsafe fn bytes(&mut self, address: u64, bytes: &[u8]) -> Result<(), String> {
-        unsafe { tools::memtools::patch(address as *mut u8, bytes); }
-        Ok(())
-    }
-    unsafe fn nop(&mut self, address: u64, count: usize) -> Result<(), String> {
-        unsafe { tools::memtools::nop(address as *mut u8, count); }
-        Ok(())
-    }
-    unsafe fn write(&mut self, address: u64, value: &unchained_macros_core::WriteValue) -> Result<(), String> {
-        unsafe { tools::memtools::write_raw(address as *mut u8, value.as_ptr(), value.size()); }
-        Ok(())
-    }
-}
-
 /// Apply named patches through the existing native memory-protection backend.
-unsafe fn apply_patches<R: unchained_macros_core::AddressResolver>(context: &R::Context, platform: R::Selector, state: &mut unchained_macros_core::PatchState) -> Result<(), String> {
+unsafe fn apply_patches<R: unchained_macros_core::AddressResolver>(context: &R::Context, platform: R::Selector, phase: unchained_macros_core::PatchPhase, writer: &mut impl unchained_macros_core::PatchWriter, state: &mut unchained_macros_core::PatchState) -> Result<(), String> {
     let results = unsafe { unchained_macros_core::apply_patches_for::<R, _>(
-        context, platform, &mut NativePatchWriter, state,
+        context, platform, phase, writer, state,
     ) }?;
     for result in results {
         if result.applied {
