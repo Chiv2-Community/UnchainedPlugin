@@ -1,19 +1,111 @@
-//! Client-only PoC for the two verified 2.11.4 scrollback sites. Game thread at engine init return.
+//! Open console scrollback renderer. The input line remains engine-owned.
 use anyhow::{ensure, Context, Result};
-use unchained_sdk::Chivalry2::Engine::{EFindName, FName, FString, GUObjectArray, UClass, UObject};
-mod sites;
+use std::ptr;
+use unchained_sdk::Chivalry2::Engine::Runtime::Engine::Kismet::KismetSystemLibrary::UKismetSystemLibrary;
+use unchained_sdk::Chivalry2::Engine::{
+    EFindName, FIntPoint, FLinearColor, FName, FString, FVector2D, GUObjectArray, UCanvas, UClass, UConsole, UEngine,
+    UFont, UObject,
+};
 
-use sites::ConsoleScrollback;
-use unchained_macros_core::{register_patch, CheckedEdit, Patch, PatchPhase};
-use unchained_sdk::Chivalry2::Engine::{FVector2D, UCanvas};
+#[unchained_macros_core::bind_func_detour(UConsole::PostRender_Console_Open)]
+unsafe fn render_open(console: *mut UConsole, canvas: *mut UCanvas) {
+    if canvas.is_null() || console.is_null() {
+        return;
+    }
+    if crate::NATIVE_READY.get() != Some(&true) {
+        return console.PostRender_Console_Open(canvas);
+    }
+    thread_local! { static FONT: std::cell::OnceCell<*mut UFont> = const { std::cell::OnceCell::new() }; }
+    let font = FONT.with(|cache| {
+        *cache.get_or_init(|| {
+            create_font(canvas).unwrap_or_else(|error| {
+                swarn!("Console font unavailable: {error}");
+                ptr::null_mut()
+            })
+        })
+    });
+    let Some(dpi) = (*canvas).dpi_scale().filter(|s| s.is_finite() && *s > 0.) else {
+        return;
+    };
+    if font.is_null() || (*console).settings.is_null() {
+        return console.PostRender_Console_Open(canvas);
+    }
+    let measure = |text: &FString| {
+        let (mut x, mut y) = (0., 0.);
+        canvas.StrLen(font, text, &mut x, &mut y, true);
+        y / dpi
+    };
+    let line = measure(&FString::from("M"));
+    if !line.is_finite() || line <= 0. {
+        return console.PostRender_Console_Open(canvas);
+    }
+    let cvar = |name: &str| UKismetSystemLibrary::GetConsoleVariableIntValue(&FString::from(name));
+    let (left, height) = if cvar("console.position.enable") != 0 {
+        (
+            cvar("console.position.x") as f32,
+            (*canvas).clip_y - cvar("console.position.y") as f32,
+        )
+    } else {
+        (0., ((*canvas).clip_y * 0.75).floor())
+    };
+    let zero = FVector2D::default();
+    let one = FVector2D { x: 1., y: 1. };
+    let transparent = FLinearColor::default();
+    let white = FLinearColor {
+        r: 1.,
+        g: 1.,
+        b: 1.,
+        a: 1.,
+    };
+    let mut y = height - line;
+    canvas.K2_DrawTexture(
+        ptr::null_mut(),
+        FVector2D { x: left, y: 0. },
+        FVector2D { x: (*canvas).clip_x, y },
+        zero,
+        one,
+        FLinearColor {
+            a: (*(*console).settings).background_opacity_percentage / 100.,
+            ..transparent
+        },
+        2,
+        0.,
+        zero,
+    );
+    let start = (*console).sb_head.saturating_sub((*console).sb_pos);
+    let lines = (*console).scrollback.as_slice();
+    for text in lines.iter().take(start.saturating_add(1).max(0) as usize).rev() {
+        if y <= -line {
+            break;
+        }
+        y -= (measure(text) - line).max(0.);
+        canvas.K2_DrawText(
+            font,
+            text,
+            FVector2D { x: left, y },
+            one,
+            white,
+            0.,
+            transparent,
+            zero,
+            false,
+            false,
+            false,
+            transparent,
+        );
+        y -= line;
+    }
+    console.PostRender_InputLine(
+        canvas,
+        FIntPoint {
+            x: left as i32,
+            y: (height + 6.) as i32,
+        },
+    );
+}
 
-#[register_patch(ConsoleScrollback)]
-static MONO_SCROLLBACK: Patch = unsafe { Patch::checked_edits(|base| prepare(base).map_err(|e| e.to_string())) }
-    .with_phase(PatchPhase::PostEngineInit);
-
-unsafe fn prepare(base: u64) -> Result<Vec<CheckedEdit>> {
-    let sites = sites::Sites::locate(base)?;
-    let stock = unchained_sdk::Chivalry2::Engine::UEngine::GetLargeFont().cast::<UObject>();
+unsafe fn create_font(canvas: *mut UCanvas) -> Result<*mut UFont> {
+    let stock = UEngine::GetLargeFont().cast::<UObject>();
     ensure!(!stock.is_null(), "large font unavailable");
     let class = (*stock).uobject_base_utility.uobject_base.class_private;
     let size_prop = UClass::find_property(class, "LegacyFontSize").context("font size property missing")?;
@@ -39,17 +131,10 @@ unsafe fn prepare(base: u64) -> Result<Vec<CheckedEdit>> {
         "failed to create console Mono font"
     );
     // Check the live UE font cache rather than accepting the face name alone.
-    let canvas_class = UObject::get_uobject_from_path("/Script/Engine.Canvas", false);
-    ensure!(
-        canvas_class.as_ref().is_some_and(|o| o.inherits_from("Class")),
-        "Canvas unavailable"
-    );
-    let canvas = UClass::GetDefaultObject(canvas_class.cast(), false);
-    ensure!(!canvas.is_null(), "Canvas CDO unavailable");
     let widths = ["iiii", "WWWW", "    "].map(|text| {
         let mut output = FVector2D::default();
         UCanvas::K2_TextSize(
-            canvas.cast(),
+            canvas,
             &mut output,
             font.cast(),
             &FString::from(text),
@@ -61,7 +146,7 @@ unsafe fn prepare(base: u64) -> Result<Vec<CheckedEdit>> {
         widths[0] > 0. && widths.iter().all(|w| w.is_finite() && (w - widths[0]).abs() <= 1.),
         "Mono face width mismatch: {widths:?}"
     );
-    // Mirror UObjectBaseUtility::AddToRoot, for the lifetime of the process patch.
+    // Mirror UObjectBaseUtility::AddToRoot, for the lifetime of the renderer.
     let objects = &*GUObjectArray.read();
     ensure!(objects.is_live(font.cast()), "new font missing from object registry");
     let index = (*font).uobject_base_utility.uobject_base.internal_index;
@@ -74,5 +159,5 @@ unsafe fn prepare(base: u64) -> Result<Vec<CheckedEdit>> {
     }
 
     sinfo!("Validated Mono scrollback font at size {size}; measured iiii/WWWW/spaces {widths:?}");
-    sites.edits(font as usize)
+    Ok(font.cast())
 }
