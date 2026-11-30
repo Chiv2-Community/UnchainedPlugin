@@ -5,6 +5,7 @@ pub mod blueprint_prints;
 #[cfg(feature = "kismet_server_identity_hooks")]
 mod blueprint_identity;
 pub mod config_overrides;
+pub(super) mod console_font;
 pub mod custom_loading_screens;
 pub mod damage_events;
 pub mod diagnostics;

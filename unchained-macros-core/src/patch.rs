@@ -260,23 +260,22 @@ pub unsafe fn apply_patches_for<R: crate::AddressResolver, W: PatchWriter>(
         })
         .collect::<Result<Vec<_>, String>>()?;
 
-    selected
-        .into_iter()
-        .map(|(patch, address)| {
-            if let Some(address) = address {
-                unsafe { patch.patch.apply(address, writer) }
-                    .map_err(|error| format!("Patch {}: {error}", patch.name))?;
-            }
-
-            state.completed.insert(patch.name);
-
-            Ok(PatchApplication {
-                name: patch.name,
-                resolver: patch.resolver.name,
-                applied: address.is_some(),
-            })
-        })
-        .collect()
+    let mut results = Vec::new();
+    for (patch, address) in selected {
+        if let Some(base) = address {
+            unsafe { patch.patch.apply(base, writer) }.map_err(|e| format!("Patch {}: {e}", patch.name))?;
+            unchained_log4rs::sinfo!("Patch applied: {} ({})", patch.name, patch.resolver.name);
+        } else {
+            unchained_log4rs::sdebug!("Patch skipped: {} ({})", patch.name, patch.resolver.name);
+        }
+        state.completed.insert(patch.name);
+        results.push(PatchApplication {
+            name: patch.name,
+            resolver: patch.resolver.name,
+            applied: address.is_some(),
+        });
+    }
+    Ok(results)
 }
 
 #[cfg(test)]

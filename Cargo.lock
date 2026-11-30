@@ -4080,6 +4080,7 @@ dependencies = [
  "bitflags 2.11.0",
  "inventory",
  "patternsleuth",
+ "region",
  "rust-ctables",
  "serde",
  "strum 0.26.3",
