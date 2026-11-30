@@ -16,7 +16,7 @@ unsafe fn engine_loop_init_detour(engine: *mut FEngineLoop) -> i32 {
             .lock()
             .expect("runtime state")
             .0
-            .pre_engine_initialize(base, platform, &mut WindowsPatchWriter)
+            .pre_engine_initialize(base, platform)
     };
     publish_readiness(pre);
     let result = unsafe { engine.Init() };

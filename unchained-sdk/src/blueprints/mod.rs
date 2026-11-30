@@ -21,9 +21,9 @@ impl BlueprintInitialization {
         &mut self,
         module_base: usize,
         platform: crate::PlatformType,
-        writer: &mut impl PatchWriter,
     ) -> Result<(), String> {
-        unsafe { self.initialize(module_base, platform, PatchPhase::PreEngineInit, writer) }
+        let context = unsafe { Self::context(module_base)? };
+        unsafe { self.bind(&context, platform) }
     }
 
     /// # Safety
@@ -34,16 +34,21 @@ impl BlueprintInitialization {
         platform: crate::PlatformType,
         writer: &mut impl PatchWriter,
     ) -> Result<(), String> {
-        unsafe { self.initialize(module_base, platform, PatchPhase::PostEngineInit, writer) }
+        let context = unsafe { Self::context(module_base)? };
+        unsafe {
+            self.bind(&context, platform)?;
+            apply_patches_for::<KismetReflectionResolver<crate::PlatformType>, _>(
+                &context,
+                platform,
+                PatchPhase::PostEngineInit,
+                writer,
+                &mut self.patches,
+            )?;
+        }
+        Ok(())
     }
 
-    unsafe fn initialize(
-        &mut self,
-        module_base: usize,
-        platform: crate::PlatformType,
-        phase: PatchPhase,
-        writer: &mut impl PatchWriter,
-    ) -> Result<(), String> {
+    unsafe fn context(module_base: usize) -> Result<KismetContext, String> {
         let environment = ExecEnvironment {
             module_base,
             frame_step: FFrame::__UNCHAINED_TARGET_Step
@@ -58,27 +63,21 @@ impl BlueprintInitialization {
                 .get(),
             frame_code_offset: std::mem::offset_of!(FFrame, code),
         };
-        let context = unsafe {
+        Ok(unsafe {
             KismetContext::new(reflection::EngineReflection, environment)
                 .with_dummy_dispatch(dummy_exec::dispatch_dummy_exec)
-        };
+        })
+    }
+
+    unsafe fn bind(&mut self, context: &KismetContext, platform: crate::PlatformType) -> Result<(), String> {
+        if self.bindings_ready {
+            return Ok(());
+        }
         unsafe {
-            if !self.bindings_ready {
-                initialize_bindings_for::<KismetReflectionResolver<crate::PlatformType>>(&context, platform)?;
-            }
-            apply_patches_for::<KismetReflectionResolver<crate::PlatformType>, _>(
-                &context,
-                platform,
-                phase,
-                writer,
-                &mut self.patches,
-            )?;
-            if self.bindings_ready {
-                return Ok(());
-            }
+            initialize_bindings_for::<KismetReflectionResolver<crate::PlatformType>>(context, platform)?;
             unchained_macros_core::attach_hooks_for::<KismetReflectionResolver<crate::PlatformType>>(platform)
                 .map_err(|e| e.to_string())?;
-            initialize_bindings_for::<KismetExecResolver<crate::PlatformType>>(&context, platform)?;
+            initialize_bindings_for::<KismetExecResolver<crate::PlatformType>>(context, platform)?;
             unchained_macros_core::attach_hooks_for::<KismetExecResolver<crate::PlatformType>>(platform)
                 .map_err(|e| e.to_string())?;
         }
