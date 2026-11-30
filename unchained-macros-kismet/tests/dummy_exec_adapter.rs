@@ -8,7 +8,7 @@ mod Chivalry2 {
         use std::ffi::c_void;
         pub struct UObject;
         #[derive(Default)]
-        pub struct FLinearColor([f32; 4]);
+        pub struct FLinearColor;
         pub type FString = String;
         pub struct FText;
         impl FText {
