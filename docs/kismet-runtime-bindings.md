@@ -131,11 +131,11 @@ is Steam-only; other storefronts are skipped pending verification.
 
 ## Initialization and backend integration
 
-The plugin calls `BlueprintInitialization::pre_engine_initialize` and `post_engine_initialize` on the game thread at
-`FEngineLoop::Init` entry and return. Entry initializes bindings and hooks. On
-return, the SDK retries unfinished binding initialization and applies only
-`PostEngineInit` reflection patches. The SDK owns
-reflection lookup and listener attachment. It attaches the verified dummy listeners on Steam.
+The plugin calls `unchained_sdk::initialize` with the module base, cached offsets,
+and platform before engine startup. The SDK initializes early native bindings,
+patches and hooks, and returns a one-shot `PostEngineInitCallback`. Run it on the
+game thread after `FEngineLoop::Init` returns to bind reflected functions, attach
+listeners and apply post-init patches. Dummy print listeners are Steam-only.
 
 For backend work:
 

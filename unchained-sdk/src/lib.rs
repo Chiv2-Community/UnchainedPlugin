@@ -6,7 +6,9 @@
 extern crate unchained_macros_patternsleuth;
 
 pub mod Chivalry2;
-pub mod blueprints;
+mod blueprints;
+mod bootstrap;
+pub use bootstrap::{initialize, PostEngineInitCallback};
 pub mod platform;
 pub use platform::{current_platform, PlatformType, PLATFORM};
 
