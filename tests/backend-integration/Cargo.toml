@@ -23,6 +23,10 @@ path = "backend_transport.rs"
 required-features = ["server_registration"]
 
 [[test]]
+name = "join_options"
+path = "join_options.rs"
+
+[[test]]
 name = "registration_metadata"
 path = "registration_metadata.rs"
 
