@@ -51,7 +51,7 @@ The host chooses when each backend's context is valid:
 ```rust,ignore
 unsafe {
     initialize_bindings_for::<Backend>(&context, &selectors)?;
-    apply_patches_for::<Backend, _>(&context, &selectors, &mut writer, &mut patch_state)?;
+    apply_patches_for::<Backend, _>(&context, selector, &mut writer, &mut patch_state)?;
 }
 for hook in detour_inventory_for::<Backend>() {
     if hook.resolver().supports(&selectors) && !hook.is_attached() {

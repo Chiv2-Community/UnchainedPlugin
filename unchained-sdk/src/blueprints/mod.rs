@@ -10,7 +10,7 @@ use unchained_macros_kismet::{ExecEnvironment, KismetContext, KismetExecResolver
 /// # Safety
 /// Call on the game thread with callers quiescent after the early native bindings
 /// and hooks are installed. Reuse `patches` when retrying after classes load.
-pub unsafe fn initialize(
+pub(crate) unsafe fn initialize(
     module_base: usize,
     platform: crate::PlatformType,
     writer: &mut impl PatchWriter,

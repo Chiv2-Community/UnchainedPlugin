@@ -14,6 +14,7 @@ members = [
     "tests/backend-integration"]
 
 [workspace.dependencies]
+tabled = { version = "0.22", default-features = false, features = ["std"] }
 unchained-log4rs = { path = "unchained-log4rs" }
 unchained-sdk = { path = "unchained-sdk" }
 a2s = { git = "https://github.com/Knutschbert/a2s-rs.git", rev = "0376331", features = ["async"] }
