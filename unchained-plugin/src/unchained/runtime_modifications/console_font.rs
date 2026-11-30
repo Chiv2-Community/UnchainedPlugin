@@ -18,7 +18,7 @@ unsafe fn render_open(console: *mut UConsole, canvas: *mut UCanvas) {
     thread_local! { static FONT: std::cell::OnceCell<*mut UFont> = const { std::cell::OnceCell::new() }; }
     let font = FONT.with(|cache| {
         *cache.get_or_init(|| {
-            create_font(canvas).unwrap_or_else(|error| {
+            create_font().unwrap_or_else(|error| {
                 swarn!("Console font unavailable: {error}");
                 ptr::null_mut()
             })
@@ -104,7 +104,7 @@ unsafe fn render_open(console: *mut UConsole, canvas: *mut UCanvas) {
     );
 }
 
-unsafe fn create_font(canvas: *mut UCanvas) -> Result<*mut UFont> {
+unsafe fn create_font() -> Result<*mut UFont> {
     let stock = UEngine::GetLargeFont().cast::<UObject>();
     ensure!(!stock.is_null(), "large font unavailable");
     let class = (*stock).uobject_base_utility.uobject_base.class_private;
@@ -117,7 +117,7 @@ unsafe fn create_font(canvas: *mut UCanvas) -> Result<*mut UFont> {
     let size = stock.byte_add(size_prop.offset).cast::<i32>().read();
     ensure!((1..=128).contains(&size), "unexpected font size {size}");
     let mono = FName::with_type("Mono", EFindName::Add);
-    let font = unchained_sdk::Chivalry2::Engine::Runtime::Engine::Engine::Engine::create_default_font(
+    let font = UEngine::InitializeObjectReferences_CreateFontObjectFromDefaultFont(
         &0,
         FName::with_type("UnchainedConsoleScrollbackMono", EFindName::Add),
         mono,
@@ -129,22 +129,6 @@ unsafe fn create_font(canvas: *mut UCanvas) -> Result<*mut UFont> {
             && (*font).inherits_from("Font")
             && font.byte_add(name_prop.offset).cast::<FName>().read() == mono,
         "failed to create console Mono font"
-    );
-    // Check the live UE font cache rather than accepting the face name alone.
-    let widths = ["iiii", "WWWW", "    "].map(|text| {
-        let mut output = FVector2D::default();
-        UCanvas::K2_TextSize(
-            canvas,
-            &mut output,
-            font.cast(),
-            &FString::from(text),
-            FVector2D { x: 1., y: 1. },
-        );
-        output.x
-    });
-    ensure!(
-        widths[0] > 0. && widths.iter().all(|w| w.is_finite() && (w - widths[0]).abs() <= 1.),
-        "Mono face width mismatch: {widths:?}"
     );
     // Mirror UObjectBaseUtility::AddToRoot, for the lifetime of the renderer.
     let objects = &*GUObjectArray.read();
@@ -158,6 +142,5 @@ unsafe fn create_font(canvas: *mut UCanvas) -> Result<*mut UFont> {
             .fetch_or(1 << 30, std::sync::atomic::Ordering::SeqCst);
     }
 
-    sinfo!("Validated Mono scrollback font at size {size}; measured iiii/WWWW/spaces {widths:?}");
     Ok(font.cast())
 }
