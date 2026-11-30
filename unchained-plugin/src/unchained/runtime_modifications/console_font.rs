@@ -1,9 +1,9 @@
 //! Open console scrollback renderer. The input line remains engine-owned.
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use std::ptr;
 use unchained_sdk::Chivalry2::Engine::Runtime::Engine::Kismet::KismetSystemLibrary::UKismetSystemLibrary;
 use unchained_sdk::Chivalry2::Engine::{
-    EFindName, FIntPoint, FLinearColor, FName, FString, FVector2D, GUObjectArray, UCanvas, UClass, UConsole, UEngine,
+    EFindName, FIntPoint, FLinearColor, FName, FString, FVector2D, GUObjectArray, UCanvas, UConsole, UEngine,
     UFont, UObject,
 };
 
@@ -105,16 +105,9 @@ unsafe fn render_open(console: *mut UConsole, canvas: *mut UCanvas) {
 }
 
 unsafe fn create_font() -> Result<*mut UFont> {
-    let stock = UEngine::GetLargeFont().cast::<UObject>();
+    let stock = UEngine::GetLargeFont();
     ensure!(!stock.is_null(), "large font unavailable");
-    let class = (*stock).uobject_base_utility.uobject_base.class_private;
-    let size_prop = UClass::find_property(class, "LegacyFontSize").context("font size property missing")?;
-    let name_prop = UClass::find_property(class, "LegacyFontName").context("font face property missing")?;
-    ensure!(
-        size_prop.type_name == "IntProperty" && name_prop.type_name == "NameProperty",
-        "unexpected font properties"
-    );
-    let size = stock.byte_add(size_prop.offset).cast::<i32>().read();
+    let size = (*stock).LegacyFontSize;
     ensure!((1..=128).contains(&size), "unexpected font size {size}");
     let mono = FName::with_type("Mono", EFindName::Add);
     let font = UEngine::InitializeObjectReferences_CreateFontObjectFromDefaultFont(
@@ -122,18 +115,17 @@ unsafe fn create_font() -> Result<*mut UFont> {
         FName::with_type("UnchainedConsoleScrollbackMono", EFindName::Add),
         mono,
         size,
-    )
-    .cast::<UObject>();
+    );
     ensure!(
         !font.is_null()
-            && (*font).inherits_from("Font")
-            && font.byte_add(name_prop.offset).cast::<FName>().read() == mono,
+            && (*font.cast::<UObject>()).inherits_from("Font")
+            && (*font).LegacyFontName == mono,
         "failed to create console Mono font"
     );
     // Mirror UObjectBaseUtility::AddToRoot, for the lifetime of the renderer.
     let objects = &*GUObjectArray.read();
     ensure!(objects.is_live(font.cast()), "new font missing from object registry");
-    let index = (*font).uobject_base_utility.uobject_base.internal_index;
+    let index = (*font).base.uobject_base_utility.uobject_base.internal_index;
     {
         let mut guard = objects.objects();
         let item = guard.item_mut(index);
