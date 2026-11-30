@@ -13,11 +13,16 @@ unsafe fn protect(addr: *mut u8, size: usize, new_protect: PAGE_PROTECTION_FLAGS
 }
 
 /// Overwrite memory with custom bytes.
-pub unsafe fn patch(addr: *mut u8, data: &[u8]) {
-    let size = data.len();
-    let old = protect(addr, size, PAGE_EXECUTE_READWRITE);
-    ptr::copy_nonoverlapping(data.as_ptr(), addr, size);
-    protect(addr, size, old);
+pub unsafe fn patch(addr: *mut u8, data: &[u8]) -> windows::core::Result<()> {
+    use windows::Win32::System::{Diagnostics::Debug::FlushInstructionCache, Threading::GetCurrentProcess};
+    if data.is_empty() { return Ok(()); }
+    let mut old = PAGE_PROTECTION_FLAGS(0);
+    VirtualProtect(addr.cast(), data.len(), PAGE_EXECUTE_READWRITE, &mut old)?;
+    ptr::copy_nonoverlapping(data.as_ptr(), addr, data.len());
+    let mut unused = PAGE_PROTECTION_FLAGS(0);
+    let restored = VirtualProtect(addr.cast(), data.len(), old, &mut unused);
+    FlushInstructionCache(GetCurrentProcess(), Some(addr.cast()), data.len())?;
+    restored
 }
 
 /// Fill memory with NOPs (0x90).

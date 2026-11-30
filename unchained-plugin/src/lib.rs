@@ -5,7 +5,7 @@ use unchained_macros_patternsleuth::PatternsleuthResolver;
 #[macro_use]
 extern crate unchained_log4rs;
 pub mod unchained;
-use unchained_sdk::{PlatformType, PLATFORM};
+use unchained_sdk::{BindingSelector, PlatformType, PLATFORM};
 use unchained::{features, resolver_cache::{self, BuildInfo}, tools};
 #[cfg(windows)]
 use unchained::seh;
@@ -320,8 +320,7 @@ struct NativePatchWriter;
 
 impl unchained_macros_core::PatchWriter for NativePatchWriter {
     unsafe fn bytes(&mut self, address: u64, bytes: &[u8]) -> Result<(), String> {
-        unsafe { tools::memtools::patch(address as *mut u8, bytes); }
-        Ok(())
+        unsafe { tools::memtools::patch(address as *mut u8, bytes) }.map_err(|e| e.to_string())
     }
     unsafe fn nop(&mut self, address: u64, count: usize) -> Result<(), String> {
         unsafe { tools::memtools::nop(address as *mut u8, count); }

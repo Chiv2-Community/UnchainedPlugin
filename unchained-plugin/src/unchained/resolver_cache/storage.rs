@@ -10,7 +10,7 @@ use std::{
 pub(super) const FORMAT_VERSION: u32 = 3;
 use unchained_sdk::PlatformType;
 
-pub(crate) fn executable_crc() -> std::io::Result<u32> {
+pub(super) fn executable_crc() -> std::io::Result<u32> {
     let file = File::open(env::current_exe()?)?;
     let mmap = unsafe { memmap2::Mmap::map(&file)? };
     Ok(crc32c::crc32c(&mmap))
