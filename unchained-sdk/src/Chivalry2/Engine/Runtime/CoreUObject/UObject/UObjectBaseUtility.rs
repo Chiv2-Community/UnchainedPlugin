@@ -21,7 +21,11 @@ impl UObjectBaseUtility {
     /// The object must remain live in GUObjectArray throughout this call.
     #[inline]
     pub unsafe fn AddToRoot(&self) {
-        unsafe { (&*GUObjectArray.read()).add_to_root(self.uobject_base.internal_index) };
+        unsafe {
+            (&*GUObjectArray.read())
+                .IndexToObject(self.uobject_base.internal_index)
+                .SetRootSet()
+        };
     }
 
     /// # Safety
