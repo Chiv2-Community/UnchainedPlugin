@@ -4,6 +4,9 @@
 on public servers until the browser and issuing backend support signed joins.
 With it on, an unregistered host or a host without fresh signing keys rejects
 joins. Passing the check still requires passing native login and existing bans.
+Enable host registration separately with `--register` and point
+`--server-browser-backend` at the admission-capable backend. The admission flag
+does not implicitly enable registration.
 
 The host uses its configured registration backend as issuer and its confirmed
 registration UUID as audience. It fetches public keys in the registration task,
@@ -30,3 +33,44 @@ live connection through completion and reconnect, assign verified native IDs,
 and prevent subsequent client updates from replacing them. Validate fresh
 joins, reconnect, account mismatch, and server travel on supported game builds.
 Do not use this draft alone for platform-ID authorization.
+
+## Local backend protocol smoke
+
+The admission-capable backend remains on `investigate/session-validation`
+(`2cd0304`), not backend `main`. It requires an explicitly provisioned signing
+keyring, persistent account database and separate `GAME_ACCOUNT_HMAC_KEY_FILE`.
+The HMAC storage change does not change the admission wire contract.
+
+Run the cross-language smoke with that backend's virtualenv Python:
+
+```sh
+CARGO_TARGET_DIR=/path/to/isolated/host-target \
+  /path/to/backend/.venv/bin/python scripts/validate-signed-admission.py \
+  --backend /path/to/backend --output /path/to/new/private/run-directory
+```
+
+The runner compiles first, starts the real backend on an ephemeral loopback port,
+registers a synthetic server through HTTP, fetches published JWKS, and passes
+short-lived tokens from the real backend signer to the plugin's offline verifier.
+It covers signature tampering, expiry, issuer/audience/subject mismatches, unknown
+keys, replay, signing-key rotation, lease pause/renewal/expiry and a changed
+registration. The registration response is also decoded using the port's released
+registration models. The runner stops its backend in cleanup.
+
+This is a protocol test, **not a provider-proof or game-join test**. Identities are
+synthetic and supplied directly to the signer; no PlayFab/EOS proof is submitted,
+no account pin is established, and no native PlayerState is authenticated.
+Private synthetic keys and fixture tokens remain in the selected output directory.
+
+### Checks on 2026-11-30
+
+- Plugin merge `6ccb6d1`, backend `2cd0304`.
+- Windows debug DLL built; 78 plugin host tests passed (protocol smoke ignored in
+  the default run, passed separately). Macro-core tests and doctests also passed.
+- Backend: 765 tests passed, 5 skipped.
+- Cross-language protocol smoke passed against the real local backend and signer,
+  including old/new signing keys from its rotated JWKS.
+- Evidence: `~/.cache/opencode/validated-identity-validation-20261130/evidence/`.
+
+No provider-proof issuance, network-player admission or browser join is claimed
+by these checks. The client and native authority work listed above remains.
