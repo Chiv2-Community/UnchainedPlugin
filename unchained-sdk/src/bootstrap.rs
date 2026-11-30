@@ -23,7 +23,13 @@ pub unsafe fn initialize(
     unsafe {
         initialize_value_bindings::<Native>(module_base, offsets, platform);
         initialize_bindings_for::<Native>(&scan, platform)?;
-        apply_native_patches(&scan, platform, PatchPhase::PreEngineInit, &mut patches)?;
+        apply_patches_for::<Native, _>(
+            &scan,
+            platform,
+            PatchPhase::PreEngineInit,
+            &mut WindowsPatchWriter,
+            &mut patches,
+        )?;
         attach_hooks_for::<Native>(platform).map_err(|e| e.to_string())?;
     }
     Ok(PostEngineInitCallback {
@@ -51,23 +57,14 @@ impl PostEngineInitCallback {
                 &mut WindowsPatchWriter,
                 &mut self.patches,
             )?;
-            apply_native_patches(&self.scan, self.platform, PatchPhase::PostEngineInit, &mut self.patches)
+            apply_patches_for::<Native, _>(
+                &self.scan,
+                self.platform,
+                PatchPhase::PostEngineInit,
+                &mut WindowsPatchWriter,
+                &mut self.patches,
+            )?;
         }
+        Ok(())
     }
-}
-
-unsafe fn apply_native_patches(
-    scan: &ScanContext,
-    platform: PlatformType,
-    phase: PatchPhase,
-    patches: &mut PatchState,
-) -> Result<(), String> {
-    for result in unsafe { apply_patches_for::<Native, _>(scan, platform, phase, &mut WindowsPatchWriter, patches)? } {
-        if result.applied {
-            unchained_log4rs::sinfo!("Patch applied: {} ({})", result.name, result.resolver);
-        } else {
-            unchained_log4rs::sdebug!("Patch skipped: {} ({})", result.name, result.resolver);
-        }
-    }
-    Ok(())
 }
