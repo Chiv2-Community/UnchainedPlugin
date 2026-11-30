@@ -23,10 +23,6 @@ path = "backend_transport.rs"
 required-features = ["server_registration"]
 
 [[test]]
-name = "join_options"
-path = "join_options.rs"
-
-[[test]]
 name = "registration_metadata"
 path = "registration_metadata.rs"
 
@@ -45,7 +41,16 @@ move-autonomous-desync = []
 [dependencies]
 testcontainers = { workspace = true, optional = true }
 
+[[test]]
+name = "game_admission"
+path = "game_admission.rs"
+
 [dev-dependencies]
+admission-sdk.workspace = true
+base64.workspace = true
+jsonwebtoken = { version = "9.3", default-features = false }
+rsa = "0.9"
+serde_json.workspace = true
 clap = { workspace = true }
 censor = { workspace = true }
 serde = { workspace = true }

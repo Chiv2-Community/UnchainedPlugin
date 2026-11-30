@@ -1,14 +1,16 @@
+use super::{
+    admission::HostAdmissions,
+    admission_transport::{refresh_keys, ObservedTransport},
+};
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::features::Mod;
 use a2s::info::Info;
 use server_browser_client::models::{Chivalry2Ports, ServerRegistrationRequest};
-use server_browser_client_sdk::{
-    Event, Policy, Registration as SdkRegistration, RegistrationControl,
-};
+use server_browser_client_sdk::{Event, Policy, Registration as SdkRegistration, RegistrationControl};
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -18,8 +20,8 @@ use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
 use crate::globals;
 use crate::unchained::tools::hook_globals::cli_args;
 
-use super::{a2s_query, server_metadata};
 use super::server_metadata::ServerStatus;
+use super::{a2s_query, server_metadata};
 
 const METADATA_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const A2S_MAX_ATTEMPTS: NonZeroUsize = NonZeroUsize::new(3).unwrap();
@@ -48,6 +50,7 @@ pub(crate) struct Registration {
     shutdown: CancellationToken,
     task: JoinHandle<()>,
     active_mods: watch::Sender<Vec<Mod>>,
+    admissions: Option<Arc<HostAdmissions>>,
 }
 
 #[derive(Debug)]
@@ -70,15 +73,10 @@ impl Registration {
         all_mods: Vec<Mod>,
         active_mods: Vec<Mod>,
     ) -> Self {
-        let advertised_local_ip = local_ip
-            .filter(|address| !address.is_empty())
-            .map(str::to_string);
+        let advertised_local_ip = local_ip.filter(|address| !address.is_empty()).map(str::to_string);
 
         if let Some(address) = advertised_local_ip.as_deref() {
-            sinfo!(
-                "Advertising server-browser registration with local address {}",
-                address
-            );
+            sinfo!("Advertising server-browser registration with local address {}", address);
         }
 
         let args = cli_args();
@@ -93,20 +91,26 @@ impl Registration {
                 .map(str::to_owned),
             password_protected: args.server_password.is_some(),
             headless: args.is_headless,
-            ports: server_metadata::ports(
-                None,
-                args.game_port,
-                args.game_server_ping_port,
-                query_address.port(),
-            ),
+            ports: server_metadata::ports(None, args.game_port, args.game_server_ping_port, query_address.port()),
         };
         let shutdown = CancellationToken::new();
-        let task = TOKIO_RUNTIME.spawn(collector.run(shutdown.clone()));
+        let admissions = args
+            .require_signed_admission
+            .then(|| Arc::new(HostAdmissions::default()));
+        let transport = ObservedTransport::new(super::http::client().clone(), admissions.clone());
+        let task = TOKIO_RUNTIME.spawn(collector.run(shutdown.clone(), transport));
         Self {
             shutdown,
             task,
+            admissions,
             active_mods,
         }
+    }
+
+    pub(crate) fn accepts(&self, options: &str) -> bool {
+        !self.shutdown.is_cancelled()
+            && !self.task.is_finished()
+            && self.admissions.as_ref().is_some_and(|state| state.accepts(options))
     }
 
     /// Replace advertised active mods without waiting for an A2S refresh.
@@ -123,7 +127,7 @@ impl Drop for Registration {
 }
 
 impl MetadataCollector {
-    async fn run(mut self, shutdown: CancellationToken) {
+    async fn run(mut self, shutdown: CancellationToken, transport: ObservedTransport) {
         let info = loop {
             if let Some(info) = Self::query(self.query_address, &shutdown).await {
                 break info;
@@ -139,21 +143,21 @@ impl MetadataCollector {
             return;
         }
         let status = self.metadata(&info);
-        let mut registration = match SdkRegistration::new(
-            super::http::client().clone(),
-            self.request(&info, &status),
-            Policy::default(),
-        ) {
-            Ok(registration) => registration,
-            Err(error) => {
-                swarn!("Server-browser lifecycle halted: {}", error);
-                return;
-            }
-        };
+        let mut registration =
+            match SdkRegistration::new(transport.clone(), self.request(&info, &status), Policy::default()) {
+                Ok(registration) => registration,
+                Err(error) => {
+                    swarn!("Server-browser lifecycle halted: {}", error);
+                    return;
+                }
+            };
         let control = RegistrationControl::default();
         let latest = Mutex::new(status);
         let result = {
-            let driver = registration.run(&control, |event| Self::observe(event, &latest));
+            let driver = registration.run(&control, |event| {
+                transport.observe(event);
+                Self::observe(event, &latest);
+            });
             tokio::pin!(driver);
             tokio::select! {
                 biased;
@@ -162,8 +166,12 @@ impl MetadataCollector {
                     driver.await
                 }
                 result = &mut driver => result,
+                () = refresh_keys(&transport) => unreachable!(),
             }
         };
+        if let Some(state) = &transport.admissions {
+            state.pause();
+        }
         if let Err(error) = result {
             swarn!("Server-browser lifecycle halted: {}", error);
             if let Err(error) = registration.stop().await {
@@ -205,10 +213,7 @@ impl MetadataCollector {
                     Some(info)
                 }
             };
-            let mut status = latest
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
+            let mut status = latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
             if let Some(info) = info {
                 status.current_map = info.map;
                 (status.player_count, status.max_players) =
@@ -216,9 +221,7 @@ impl MetadataCollector {
             }
             status.active_mods = self.active_mods.borrow_and_update().clone();
             let update = status.update_request();
-            *latest
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
+            *latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = status;
             if !control.publish(update) {
                 return;
             }
@@ -246,10 +249,7 @@ impl MetadataCollector {
         match event {
             Event::Registered { server_id } => {
                 sinfo!("Registered server-browser identity: {}", server_id);
-                let status = latest
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
+                let status = latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
                 EVENT_SYSTEM
                     .game_event_publisher
                     .publish(GameEvent::ServerStatusEvent(status));
@@ -267,12 +267,8 @@ impl MetadataCollector {
     }
 
     fn metadata(&mut self, info: &Info) -> ServerStatus {
-        let description = format!(
-            "{} (build {})\n{} server",
-            info.game, info.version, info.folder
-        );
-        let (player_count, max_players) =
-            server_metadata::player_counts(info.players, info.max_players, self.headless);
+        let description = format!("{} (build {})\n{} server", info.game, info.version, info.folder);
+        let (player_count, max_players) = server_metadata::player_counts(info.players, info.max_players, self.headless);
         ServerStatus {
             name: self.name.clone().unwrap_or_else(|| info.name.clone()),
             description,
@@ -303,6 +299,7 @@ mod tests {
         let registration = Registration {
             shutdown: shutdown.clone(),
             task: tokio::spawn(std::future::pending()),
+            admissions: None,
             active_mods,
         };
         let mut collector = MetadataCollector {

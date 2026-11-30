@@ -75,7 +75,10 @@ pub struct CLIArgs {
     /// Register the server with the server browser backend (servers only).
     #[arg(long = "register")]
     pub register: bool,
-    // //
+    /// Require a registration-bound signed browser ticket at server PreLogin.
+    #[arg(long)]
+    pub require_signed_admission: bool,
+
     #[arg(
         long = "server-browser-backend",
         default_value = "https://servers.polehammer.net"
@@ -202,7 +205,7 @@ impl std::fmt::Debug for CLIArgs {
             #[cfg(feature = "move-autonomous-desync")]
             tick_actor_patch,
             use_backend_banlist, is_headless, next_map, launched_profile,
-            unchained_profile_location, playable_listen, register, server_browser_backend: _,
+            unchained_profile_location, playable_listen, register, require_signed_admission, server_browser_backend: _,
             local_ip, server_password, platform, saved_dir_suffix, log4rs_yaml, attach_stdio, no_spawn_console,
             game_server_ping_port, game_server_query_port, game_port, mod_map_batch, mod_asset_registry_only,
             discord_admin_channel_id, discord_general_channel_id, discord_dashboard_channel_id,
@@ -226,6 +229,7 @@ impl std::fmt::Debug for CLIArgs {
             .field("unchained_profile_location", unchained_profile_location)
             .field("playable_listen", playable_listen)
             .field("register", register)
+            .field("require_signed_admission", require_signed_admission)
             // URLs may contain credentials in userinfo, query strings or paths.
             .field("server_browser_backend", &"[REDACTED]")
             .field("local_ip", local_ip)

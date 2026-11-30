@@ -1,5 +1,4 @@
 //! Structural checks only. A parsed account and ticket still require verification.
-use std::net::SocketAddr;
 
 const OPTIONS_BUDGET: usize = 16 * 1024;
 
@@ -17,20 +16,8 @@ fn account(options: &str) -> Option<&str> {
     (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
 }
 
-pub(crate) fn target(url: &str) -> Option<(SocketAddr, &str)> {
-    if url.len() > OPTIONS_BUDGET {
-        return None;
-    }
-    let (address, options) = url.split_once('?')?;
-    let address: SocketAddr = address.parse().ok()?;
-    if address.port() == 0 {
-        return None;
-    }
-    Some((address, account(options)?))
-}
-
 pub(crate) fn admission(options: &str) -> Option<(&str, &str)> {
-    if options.len() > OPTIONS_BUDGET {
+    if options.len() > OPTIONS_BUDGET || options.bytes().any(|b| b.is_ascii_control()) {
         return None;
     }
     let account = account(options)?;
@@ -53,12 +40,7 @@ mod tests {
     #[test]
     fn accepts_bounded_unambiguous_inputs() {
         let options = "?PlayFabId=abc123?UnofficialTicket=h.p.s";
-        assert_eq!(
-            target(&format!("[::1]:7777{options}")),
-            Some(("[::1]:7777".parse().unwrap(), "abc123"))
-        );
         assert_eq!(admission(options), Some(("abc123", "h.p.s")));
-        assert!(target(&format!("[::1]:0{options}")).is_none());
         let mut full = format!("{options}?Padding=");
         full.push_str(&"x".repeat(OPTIONS_BUDGET - full.len()));
         assert!(admission(&full).is_some());
@@ -81,7 +63,7 @@ mod tests {
             assert!(admission(&format!("PlayFabId=abc?UnofficialTicket={ticket}")).is_none());
         }
         for id in ["", "nonhex", &"a".repeat(65)] {
-            assert!(target(&format!("127.0.0.1:7777?PlayFabId={id}")).is_none());
+            assert!(admission(&format!("?PlayFabId={id}?UnofficialTicket=h.p.s")).is_none());
         }
     }
 }

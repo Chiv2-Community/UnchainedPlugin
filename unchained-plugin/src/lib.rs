@@ -115,6 +115,12 @@ fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
         serror!("Failed to attach hooks: {}", error);
         std::process::exit(-67);
     }
+    if cli_args().require_signed_admission
+        && !unchained_macros_core::detour_is_attached("pre_login_detour")
+    {
+        serror!("Required signed-admission hook did not attach");
+        std::process::exit(-67);
+    }
     sinfo!("Applied patches and hooks in preinit");
 }
 
