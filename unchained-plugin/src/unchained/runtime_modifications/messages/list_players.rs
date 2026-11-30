@@ -26,8 +26,8 @@ unsafe fn list_players(controller: *mut ATBLPlayerController) {
     }
     for line in output.lines() {
         // Log locally; the broadcast bus also distributes to game chat and Discord.
-        sinfo!(target: "chat_log::system", chat = "ServerSay", faction = "System", label = "SYSTEM",
-            chat_kind = "system", source = "Native", sender = "";
+        sinfo!(target: "chat_log::system::sender", chat = "ServerSay", faction = "System", label = "SYSTEM",
+            chat_kind = "system", source = "Native", sender = "Console Output";
             "{}", line);
     }
     let text: Vec<u16> = output.encode_utf16().chain(Some(0)).collect();
@@ -72,7 +72,11 @@ unsafe fn player_output(world: Option<&UWorld>) -> String {
             ]
         })
         .collect();
-    format!("ServerName - {name} {address}\n{}", render(&rows))
+    format!("{}\n{}", server_header(&name, &address), render(&rows))
+}
+
+fn server_header(name: &str, address: &str) -> String {
+    format!("ServerName - {} {address}", single_line(name))
 }
 
 const HEADERS: [&str; 7] = [
@@ -92,6 +96,10 @@ fn cell(value: &str) -> String {
     if value.is_empty() {
         return "NULL".into();
     }
+    single_line(value)
+}
+
+fn single_line(value: &str) -> String {
     value.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
@@ -131,6 +139,11 @@ mod tests {
                 cursor = start + value.len();
             }
         }
+    }
+
+    #[test]
+    fn server_name_cannot_split_the_header_or_truncate_clipboard_text() {
+        assert_eq!(server_header("Test\nServer\0EU", "localhost:7777"), "ServerName - Test Server EU localhost:7777");
     }
 
     #[test]
