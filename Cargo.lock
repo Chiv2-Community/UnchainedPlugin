@@ -3984,13 +3984,11 @@ dependencies = [
  "inventory",
  "log",
  "paste",
- "region",
  "retour",
  "test-case",
  "unchained-build-plan",
  "unchained-log4rs",
  "unchained-macros-core-impl",
- "windows 0.52.0",
 ]
 
 [[package]]
@@ -4082,6 +4080,7 @@ dependencies = [
  "bitflags 2.11.0",
  "inventory",
  "patternsleuth",
+ "region",
  "rust-ctables",
  "serde",
  "strum 0.26.3",

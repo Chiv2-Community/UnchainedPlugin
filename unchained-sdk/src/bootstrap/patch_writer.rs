@@ -1,8 +1,8 @@
 //! In-process Windows backend for the patch API.
-use crate::{PatchWriter, WriteValue};
+use unchained_macros_core::{PatchWriter, WriteValue};
 use windows::Win32::System::{Diagnostics::Debug::FlushInstructionCache, Threading::GetCurrentProcess};
 
-pub struct WindowsPatchWriter;
+pub(super) struct NativePatchWriter;
 
 unsafe fn edit(address: u64, len: usize, write: impl FnOnce(*mut u8)) -> Result<(), String> {
     if len == 0 {
@@ -15,7 +15,7 @@ unsafe fn edit(address: u64, len: usize, write: impl FnOnce(*mut u8)) -> Result<
     unsafe { FlushInstructionCache(GetCurrentProcess(), Some(dst.cast()), len) }.map_err(|e| e.to_string())
 }
 
-impl PatchWriter for WindowsPatchWriter {
+impl PatchWriter for NativePatchWriter {
     unsafe fn bytes(&mut self, address: u64, bytes: &[u8]) -> Result<(), String> {
         unsafe {
             edit(address, bytes.len(), |dst| {

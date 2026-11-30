@@ -1,8 +1,9 @@
 use crate::{blueprints, PlatformType};
+mod patch_writer;
+use patch_writer::NativePatchWriter;
 use std::collections::HashMap;
 use unchained_macros_core::{
-    apply_patches_for, attach_hooks_for, initialize_bindings_for, initialize_value_bindings, PatchPhase, PatchState,
-    WindowsPatchWriter,
+    apply_patches_for, attach_hooks_for, initialize_bindings_for, initialize_value_bindings, PatchState,
 };
 use unchained_macros_patternsleuth::{PatternsleuthResolver, ScanContext};
 
@@ -23,17 +24,11 @@ pub unsafe fn initialize(
     unsafe {
         initialize_value_bindings::<Native>(module_base, offsets, platform);
         initialize_bindings_for::<Native>(&scan, platform)?;
-        apply_patches_for::<Native, _>(
-            &scan,
-            platform,
-            PatchPhase::PreEngineInit,
-            &mut WindowsPatchWriter,
-            &mut patches,
-        )?;
+        apply_patches_for::<Native, _>(&scan, platform, &mut NativePatchWriter, &mut patches)?;
         attach_hooks_for::<Native>(platform).map_err(|e| e.to_string())?;
     }
     Ok(PostEngineInitCallback {
-        scan,
+        module_base,
         platform,
         patches,
     })
@@ -41,7 +36,7 @@ pub unsafe fn initialize(
 
 #[must_use = "run this callback on the game thread after engine initialization"]
 pub struct PostEngineInitCallback {
-    scan: ScanContext,
+    module_base: usize,
     platform: PlatformType,
     patches: PatchState,
 }
@@ -52,16 +47,9 @@ impl PostEngineInitCallback {
     pub unsafe fn run(mut self) -> Result<(), String> {
         unsafe {
             blueprints::initialize(
-                self.scan.base,
+                self.module_base,
                 self.platform,
-                &mut WindowsPatchWriter,
-                &mut self.patches,
-            )?;
-            apply_patches_for::<Native, _>(
-                &self.scan,
-                self.platform,
-                PatchPhase::PostEngineInit,
-                &mut WindowsPatchWriter,
+                &mut NativePatchWriter,
                 &mut self.patches,
             )?;
         }
