@@ -7,8 +7,10 @@ use unchained_sdk::Chivalry2::Engine::{
     UFont, UObject,
 };
 
+/// Reimplements UConsole::PostRender_Console_Open to substitute the scrollback font
+/// without complicated, build-specific byte-level rewrites.
 #[unchained_macros_core::bind_func_detour(UConsole::PostRender_Console_Open)]
-unsafe fn render_open(console: *mut UConsole, canvas: *mut UCanvas) {
+unsafe fn post_render_console_open_detour(console: *mut UConsole, canvas: *mut UCanvas) {
     if canvas.is_null() || console.is_null() {
         return;
     }
@@ -18,7 +20,7 @@ unsafe fn render_open(console: *mut UConsole, canvas: *mut UCanvas) {
     thread_local! { static FONT: std::cell::OnceCell<*mut UFont> = const { std::cell::OnceCell::new() }; }
     let font = FONT.with(|cache| {
         *cache.get_or_init(|| {
-            create_font().unwrap_or_else(|error| {
+            create_console_font().unwrap_or_else(|error| {
                 swarn!("Console font unavailable: {error}");
                 ptr::null_mut()
             })
@@ -104,7 +106,7 @@ unsafe fn render_open(console: *mut UConsole, canvas: *mut UCanvas) {
     );
 }
 
-unsafe fn create_font() -> Result<*mut UFont> {
+unsafe fn create_console_font() -> Result<*mut UFont> {
     let stock = UEngine::GetLargeFont();
     ensure!(!stock.is_null(), "large font unavailable");
     let size = (*stock).LegacyFontSize;
