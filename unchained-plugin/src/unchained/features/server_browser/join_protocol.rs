@@ -90,22 +90,11 @@ pub fn admission_ticket(value: &str) -> bool {
 }
 
 pub fn replace_ticket(url: &str, ticket: &str) -> Option<String> {
-    target(url)?;
+    let address = target(url)?;
     if !admission_ticket(ticket) {
         return None;
     }
-    let mut parts = url.split('?');
-    let mut result = parts.next()?.to_owned();
-    for option in parts.filter(|part| {
-        !part
-            .split('=')
-            .next()
-            .unwrap_or_default()
-            .eq_ignore_ascii_case("UnofficialTicket")
-    }) {
-        result.push('?');
-        result.push_str(option);
-    }
+    let mut result = format!("{address}?PlayFabId={}", claimed_account(url)?.to_ascii_uppercase());
     result.push_str("?UnofficialTicket=");
     result.push_str(ticket);
     (result.len() <= OPTIONS_BUDGET).then_some(result)
@@ -152,12 +141,12 @@ mod tests {
         let url = "127.0.0.1:7777?PlayFabId=ABC?UnofficialTicket=old?UNOFFICIALTICKET=other?Name=player";
         assert_eq!(
             replace_ticket(url, "h.p.s").as_deref(),
-            Some("127.0.0.1:7777?PlayFabId=ABC?Name=player?UnofficialTicket=h.p.s")
+            Some("127.0.0.1:7777?PlayFabId=ABC?UnofficialTicket=h.p.s")
         );
         assert!(replace_ticket(url, "ucj1.server.ticket").is_none());
         assert!(replace_ticket(url, "a..b").is_none());
         let full = format!("127.0.0.1:7777?PlayFabId=ABC?{}", "x".repeat(OPTIONS_BUDGET - 30));
-        assert!(replace_ticket(&full, "header.payload.signature").is_none());
+        assert!(replace_ticket(&full, &format!("h.{}.s", "x".repeat(OPTIONS_BUDGET-4))).is_none());
     }
     #[test]
     fn proof_commitment_binds_origin_server_account_and_challenge() {

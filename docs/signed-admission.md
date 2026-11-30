@@ -33,6 +33,24 @@ it consumes at `PreLogin` and does not establish authoritative native IDs.
 When both flags are supplied, full mode consumes only at native completion.
 Do not use gate-only mode for platform-ID authorization.
 
+### Credential boundary
+
+The configured issuer sees the challenge secret and EOS Connect identity JWT.
+These are sensitive proofs: never log request bodies. The EOS JWT can be
+presented again during its provider lifetime; it does not itself authorize
+PlayFab account access. The PlayFab session goes only to the fixed PlayFab
+HTTPS endpoint. The validated client rebuilds signed travel from the endpoint,
+canonical PlayFab ID and newly issued admission; arbitrary travel options
+(including name, password and party options) are not copied by this adapter.
+This may affect joins that require those options. Native Unreal login can add
+its own fields after travel; verify the final login message on both storefronts.
+
+The host sees a sensitive single-registration bearer JWT, not the provider
+proofs. JWKS verification attests what the trusted issuer verified; it does
+not prevent first use of a stolen admission. Steam has an independent provider
+mapping check; Epic uses independent account-control proofs plus first-use
+pinning. Neither establishes current game ownership.
+
 `--require-signed-admission` adds a check before native `PreLogin`. Leave it off
 on public servers until the issuing backend supports signed joins.
 With it on, an unregistered host or a host without fresh signing keys rejects

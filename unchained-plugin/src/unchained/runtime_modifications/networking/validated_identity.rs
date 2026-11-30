@@ -188,7 +188,9 @@ pub unsafe fn intercept_travel(
             .is_some_and(|key| key.eq_ignore_ascii_case("PlayFabId"))
     });
     if !has_account {
-        return false;
+        // Let local map travel proceed, but never send unsigned IP-targeted
+        // browser travel options when validation is enabled.
+        return raw.split('?').next().is_some_and(|s| s.parse::<std::net::SocketAddr>().is_ok());
     }
     let Some(target) = protocol::target(&raw) else {
         return true;
