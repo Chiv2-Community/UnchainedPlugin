@@ -32,7 +32,7 @@ impl UGameplayStatics {
 Generated Kismet targets use the declaring crate’s `BindingSelector` type alias.
 Pass the same selector value to `KismetReflectionResolver<S>` and `KismetExecResolver<S>` initialization.
 
-For Chivalry 2, use [`BlueprintInitialization::pre_engine_initialize` and `post_engine_initialize`](../unchained-sdk/src/blueprints/mod.rs).
+For Chivalry 2, use [`unchained_sdk::initialize` and its post-engine callback](../unchained-sdk/src/bootstrap.rs).
 For another game, pass these two arguments to `KismetContext::new`:
 
 - **`Reflection`:** Implement `find_function(owner, member)` to look up a `UFunction` and return

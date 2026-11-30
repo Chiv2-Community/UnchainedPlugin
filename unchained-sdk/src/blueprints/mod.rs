@@ -4,84 +4,50 @@ mod dummy_exec;
 mod reflection;
 
 use crate::Chivalry2::Engine::FFrame;
-use unchained_macros_core::{apply_patches_for, initialize_bindings_for, PatchPhase, PatchState, PatchWriter};
+use unchained_macros_core::{apply_patches_for, initialize_bindings_for, PatchState, PatchWriter};
 use unchained_macros_kismet::{ExecEnvironment, KismetContext, KismetExecResolver, KismetReflectionResolver};
 
-/// Reuse across both calls for one engine initialization.
-#[derive(Default)]
-pub struct BlueprintInitialization {
-    bindings_ready: bool,
-    patches: PatchState,
-}
-
-impl BlueprintInitialization {
-    /// # Safety
-    /// Call on the game thread before FEngineLoop::Init, after early bindings are ready.
-    pub unsafe fn pre_engine_initialize(
-        &mut self,
-        module_base: usize,
-        platform: crate::PlatformType,
-    ) -> Result<(), String> {
-        let context = unsafe { Self::context(module_base)? };
-        unsafe { self.bind(&context, platform) }
+/// # Safety
+/// Call on the game thread with callers quiescent after the early native bindings
+/// and hooks are installed. Reuse `patches` when retrying after classes load.
+pub(crate) unsafe fn initialize(
+    module_base: usize,
+    platform: crate::PlatformType,
+    writer: &mut impl PatchWriter,
+    patches: &mut PatchState,
+) -> Result<(), String> {
+    let environment = ExecEnvironment {
+        module_base,
+        frame_step: FFrame::__UNCHAINED_TARGET_Step
+            .binding()
+            .entry_address()
+            .ok_or("FFrame::Step is unbound")?
+            .get(),
+        frame_step_explicit: FFrame::__UNCHAINED_TARGET_StepExplicitProperty
+            .binding()
+            .entry_address()
+            .ok_or("FFrame::StepExplicitProperty is unbound")?
+            .get(),
+        frame_code_offset: std::mem::offset_of!(FFrame, code),
+    };
+    let context = unsafe {
+        KismetContext::new(reflection::EngineReflection, environment)
+            .with_dummy_dispatch(dummy_exec::dispatch_dummy_exec)
+    };
+    unsafe {
+        initialize_bindings_for::<KismetReflectionResolver<crate::PlatformType>>(&context, platform)?;
+        apply_patches_for::<KismetReflectionResolver<crate::PlatformType>, _>(
+            &context,
+            platform,
+            unchained_macros_core::PatchPhase::PostEngineInit,
+            writer,
+            patches,
+        )?;
+        unchained_macros_core::attach_hooks_for::<KismetReflectionResolver<crate::PlatformType>>(platform)
+            .map_err(|e| e.to_string())?;
+        initialize_bindings_for::<KismetExecResolver<crate::PlatformType>>(&context, platform)?;
+        unchained_macros_core::attach_hooks_for::<KismetExecResolver<crate::PlatformType>>(platform)
+            .map_err(|e| e.to_string())?;
     }
-
-    /// # Safety
-    /// Call on the game thread after FEngineLoop::Init returns, with callers quiescent.
-    pub unsafe fn post_engine_initialize(
-        &mut self,
-        module_base: usize,
-        platform: crate::PlatformType,
-        writer: &mut impl PatchWriter,
-    ) -> Result<(), String> {
-        let context = unsafe { Self::context(module_base)? };
-        unsafe {
-            self.bind(&context, platform)?;
-            apply_patches_for::<KismetReflectionResolver<crate::PlatformType>, _>(
-                &context,
-                platform,
-                PatchPhase::PostEngineInit,
-                writer,
-                &mut self.patches,
-            )?;
-        }
-        Ok(())
-    }
-
-    unsafe fn context(module_base: usize) -> Result<KismetContext, String> {
-        let environment = ExecEnvironment {
-            module_base,
-            frame_step: FFrame::__UNCHAINED_TARGET_Step
-                .binding()
-                .entry_address()
-                .ok_or("FFrame::Step is unbound")?
-                .get(),
-            frame_step_explicit: FFrame::__UNCHAINED_TARGET_StepExplicitProperty
-                .binding()
-                .entry_address()
-                .ok_or("FFrame::StepExplicitProperty is unbound")?
-                .get(),
-            frame_code_offset: std::mem::offset_of!(FFrame, code),
-        };
-        Ok(unsafe {
-            KismetContext::new(reflection::EngineReflection, environment)
-                .with_dummy_dispatch(dummy_exec::dispatch_dummy_exec)
-        })
-    }
-
-    unsafe fn bind(&mut self, context: &KismetContext, platform: crate::PlatformType) -> Result<(), String> {
-        if self.bindings_ready {
-            return Ok(());
-        }
-        unsafe {
-            initialize_bindings_for::<KismetReflectionResolver<crate::PlatformType>>(context, platform)?;
-            unchained_macros_core::attach_hooks_for::<KismetReflectionResolver<crate::PlatformType>>(platform)
-                .map_err(|e| e.to_string())?;
-            initialize_bindings_for::<KismetExecResolver<crate::PlatformType>>(context, platform)?;
-            unchained_macros_core::attach_hooks_for::<KismetExecResolver<crate::PlatformType>>(platform)
-                .map_err(|e| e.to_string())?;
-        }
-        self.bindings_ready = true;
-        Ok(())
-    }
+    Ok(())
 }
