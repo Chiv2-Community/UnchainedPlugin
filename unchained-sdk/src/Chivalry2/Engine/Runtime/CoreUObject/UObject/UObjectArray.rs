@@ -48,21 +48,19 @@ pub struct FUObjectArray {
     master_serial_number: AtomicI32,
 }
 
+#[unchained_macros_core::runtime_bindings]
 impl FUObjectArray {
+    /// UE inlines this method; reimplemented here so SDK callers can use it.
     /// # Safety
-    /// `index` must identify a live object for the duration of the call.
+    /// Call on the game thread or under native registry synchronization.
+    /// `index` must be nonnegative; returned storage is borrowed from the registry.
     #[inline]
-    pub(crate) unsafe fn add_to_root(&self, index: ObjectIndex) {
+    pub unsafe fn IndexToObject(&self, index: ObjectIndex) -> *mut FUObjectItem {
         let objects = unsafe { &*self.obj_objects.get() };
-        let item = objects.item_ptr(index).cast_mut();
-        let flags = unsafe { AtomicI32::from_ptr(&raw mut (*item).flags) };
-        const ROOT_SET: i32 = 1 << 30;
-        let mut current = flags.load(Ordering::SeqCst);
-        while current & ROOT_SET == 0 {
-            match flags.compare_exchange(current, current | ROOT_SET, Ordering::SeqCst, Ordering::SeqCst) {
-                Ok(_) => break,
-                Err(actual) => current = actual,
-            }
+        if index < objects.num_elements {
+            objects.item_ptr(index).cast_mut()
+        } else {
+            std::ptr::null_mut()
         }
     }
 
@@ -182,4 +180,24 @@ pub struct FUObjectItem {
     pub flags: i32,
     pub cluster_root_index: i32,
     pub serial_number: AtomicI32,
+}
+
+#[unchained_macros_core::runtime_bindings]
+impl FUObjectItem {
+    /// UE inlines this method; reimplemented here so SDK callers can use it.
+    ///
+    /// # Safety
+    /// `self` must point to a live registry slot throughout the call.
+    #[inline]
+    pub unsafe fn SetRootSet(self: *mut Self) {
+        let flags = unsafe { AtomicI32::from_ptr(&raw mut (*self).flags) };
+        const ROOT_SET: i32 = 1 << 30;
+        let mut current = flags.load(Ordering::SeqCst);
+        while current & ROOT_SET == 0 {
+            match flags.compare_exchange(current, current | ROOT_SET, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => break,
+                Err(actual) => current = actual,
+            }
+        }
+    }
 }
