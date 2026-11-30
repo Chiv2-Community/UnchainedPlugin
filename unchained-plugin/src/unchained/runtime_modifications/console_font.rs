@@ -1,5 +1,6 @@
-//! Open console scrollback renderer. The input line remains engine-owned.
+//! Monospaced console scrollback and engine-owned input rendering.
 use anyhow::{ensure, Result};
+use std::cell::{Cell, OnceCell};
 use std::ptr;
 use unchained_sdk::Chivalry2::Engine::Runtime::Engine::Kismet::KismetSystemLibrary::UKismetSystemLibrary;
 use unchained_sdk::Chivalry2::Engine::{
@@ -17,27 +18,19 @@ unsafe fn post_render_console_open_detour(console: *mut UConsole, canvas: *mut U
     if crate::NATIVE_READY.get() != Some(&true) {
         return console.PostRender_Console_Open(canvas);
     }
-    thread_local! { static FONT: std::cell::OnceCell<*mut UFont> = const { std::cell::OnceCell::new() }; }
-    let font = FONT.with(|cache| {
-        *cache.get_or_init(|| {
-            create_console_font().unwrap_or_else(|error| {
-                swarn!("Console font unavailable: {error}");
-                ptr::null_mut()
-            })
-        })
-    });
+    let font = console_font();
     let Some(dpi) = (*canvas).dpi_scale().filter(|s| s.is_finite() && *s > 0.) else {
         return;
     };
     if font.is_null() || (*console).settings.is_null() {
         return console.PostRender_Console_Open(canvas);
     }
-    let measure = |text: &FString| {
+    let measure = |font: *mut UFont, text: &FString| {
         let (mut x, mut y) = (0., 0.);
         canvas.StrLen(font, text, &mut x, &mut y, true);
         y / dpi
     };
-    let line = measure(&FString::from("M"));
+    let line = measure(font, &FString::from("M"));
     if !line.is_finite() || line <= 0. {
         return console.PostRender_Console_Open(canvas);
     }
@@ -59,11 +52,14 @@ unsafe fn post_render_console_open_detour(console: *mut UConsole, canvas: *mut U
         b: 1.,
         a: 1.,
     };
-    let mut y = height - line;
+    // PostRender_InputLine draws its background upward from height, not below it.
+    let input_height = measure(font, &FString::from("> "));
+    let scrollback_bottom = height - input_height;
+    let mut y = scrollback_bottom - line;
     canvas.K2_DrawTexture(
         ptr::null_mut(),
         FVector2D { x: left, y: 0. },
-        FVector2D { x: (*canvas).clip_x, y },
+        FVector2D { x: (*canvas).clip_x, y: scrollback_bottom },
         zero,
         one,
         FLinearColor {
@@ -80,7 +76,7 @@ unsafe fn post_render_console_open_detour(console: *mut UConsole, canvas: *mut U
         if y <= -line {
             break;
         }
-        y -= (measure(text) - line).max(0.);
+        y -= (measure(font, text) - line).max(0.);
         canvas.K2_DrawText(
             font,
             text,
@@ -97,13 +93,60 @@ unsafe fn post_render_console_open_detour(console: *mut UConsole, canvas: *mut U
         );
         y -= line;
     }
-    console.PostRender_InputLine(
+    draw_input(
+        console,
         canvas,
         FIntPoint {
             x: left as i32,
             y: (height + 6.) as i32,
         },
+        font,
     );
+}
+
+#[unchained_macros_core::bind_func_detour(UConsole::PostRender_InputLine)]
+unsafe fn post_render_input_line_detour(console: *mut UConsole, canvas: *mut UCanvas, position: FIntPoint) {
+    let font = if crate::NATIVE_READY.get() == Some(&true) {
+        console_font()
+    } else {
+        ptr::null_mut()
+    };
+    draw_input(console, canvas, position, font);
+}
+
+#[unchained_macros_core::bind_func_detour(UEngine::GetSmallFont)]
+unsafe fn get_small_font_detour() -> *mut UFont {
+    let font = CONSOLE_INPUT_FONT.get();
+    if font.is_null() { UEngine::GetSmallFont() } else { font }
+}
+
+#[unchained_macros_core::bind_func_detour(UEngine::GetLargeFont)]
+unsafe fn get_large_font_detour() -> *mut UFont {
+    let font = CONSOLE_INPUT_FONT.get();
+    if font.is_null() { UEngine::GetLargeFont() } else { font }
+}
+
+unsafe fn draw_input(console: *mut UConsole, canvas: *mut UCanvas, position: FIntPoint, font: *mut UFont) {
+    struct Restore(*mut UFont);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CONSOLE_INPUT_FONT.set(self.0);
+        }
+    }
+    let _restore = Restore(CONSOLE_INPUT_FONT.replace(font));
+    console.PostRender_InputLine(canvas, position);
+}
+
+unsafe fn console_font() -> *mut UFont {
+    CONSOLE_FONT.with(|cache| *cache.get_or_init(|| create_console_font().unwrap_or_else(|error| {
+        swarn!("Console font unavailable: {error}");
+        ptr::null_mut()
+    })))
+}
+
+thread_local! {
+    static CONSOLE_FONT: OnceCell<*mut UFont> = const { OnceCell::new() };
+    static CONSOLE_INPUT_FONT: Cell<*mut UFont> = const { Cell::new(ptr::null_mut()) };
 }
 
 unsafe fn create_console_font() -> Result<*mut UFont> {
