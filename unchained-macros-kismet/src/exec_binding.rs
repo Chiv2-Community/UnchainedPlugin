@@ -15,11 +15,15 @@ pub struct KismetExecResolver<S = ()> {
     pub member: &'static str,
     arguments: &'static [Parameter],
     result: Option<Parameter>,
-    address: OnceLock<NonZeroUsize>,
-    properties: OnceLock<Box<[usize]>>,
-    observation_thread: OnceLock<u32>,
-    dispatch: OnceLock<Option<crate::DummyDispatch>>,
+    resolved: OnceLock<ResolvedExec>,
     lock: Mutex<()>,
+}
+
+struct ResolvedExec {
+    address: NonZeroUsize,
+    properties: Box<[usize]>,
+    observation_thread: u32,
+    dispatch: Option<crate::DummyDispatch>,
 }
 
 impl<S> KismetExecResolver<S> {
@@ -43,49 +47,40 @@ impl<S> KismetExecResolver<S> {
             member,
             arguments,
             result,
-            address: OnceLock::new(),
-            properties: OnceLock::new(),
-            observation_thread: OnceLock::new(),
-            dispatch: OnceLock::new(),
+            resolved: OnceLock::new(),
             lock: Mutex::new(()),
         }
     }
 
-    pub fn properties(&'static self) -> &'static [usize] {
-        self.properties
-            .get()
-            .expect("Exec schema must be published before attachment")
-    }
-
     /// # Safety
     /// Inputs and trampoline must belong to this verified exec invocation.
-    pub unsafe fn dispatch_dummy(
+    unsafe fn dispatch_dummy(
         &'static self,
         frame: *mut std::ffi::c_void,
         entry: crate::observation::EntryCallback,
         original: impl FnOnce(),
     ) {
+        let state = self
+            .resolved
+            .get()
+            .expect("exec resolver must be initialized before attachment");
+        if state.observation_thread != current_thread_id() {
+            original();
+            return;
+        }
         if self.arguments.is_empty() {
             unsafe { entry(crate::observation::Inputs::from_slots(&[])) };
             original();
             return;
         }
-        match self.dispatch.get().expect("exec dispatcher not published") {
+        match state.dispatch {
             Some(adapter) => {
-                if self.result.is_some() || !unsafe { adapter(frame, self.arguments, self.properties(), entry) } {
+                if self.result.is_some() || !unsafe { adapter(frame, self.arguments, &state.properties, entry) } {
                     original();
                 }
             }
             None => original(),
         }
-    }
-
-    /// Foreign threads must forward the real wrapper without observing native
-    /// text/history or invoking entry callbacks.
-    pub fn is_observation_thread(&self) -> bool {
-        self.observation_thread
-            .get()
-            .is_some_and(|thread| *thread == current_thread_id())
     }
 }
 
@@ -96,8 +91,8 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
     unsafe fn resolve(&self, context: &KismetContext) -> Result<NonZeroUsize, String> {
         let _guard = self.lock.lock().map_err(|_| "Exec resolver lock poisoned")?;
 
-        if let Some(address) = self.address.get() {
-            return Ok(*address);
+        if let Some(state) = self.resolved.get() {
+            return Ok(state.address);
         }
 
         let thread = context.observation_thread;
@@ -115,20 +110,14 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
 
         let parameters = properties.len();
 
-        self.dispatch
-            .set(context.dummy_dispatch)
-            .map_err(|_| "Exec dispatcher already published")?;
-        self.properties
-            .set(properties.into_boxed_slice())
-            .map_err(|_| "Exec schema already published")?;
-
-        self.observation_thread
-            .set(thread)
-            .map_err(|_| "Exec observation thread already published")?;
-
-        self.address
-            .set(address)
-            .map_err(|_| "Exec address already published")?;
+        self.resolved
+            .set(ResolvedExec {
+                address,
+                properties: properties.into_boxed_slice(),
+                observation_thread: thread,
+                dispatch: context.dummy_dispatch,
+            })
+            .map_err(|_| "Exec resolver already initialized")?;
 
         unchained_log4rs::sinfo!(
             "Reflected exec {}::{}: thunk {:#x}, {} arguments",
@@ -170,11 +159,7 @@ impl<S: unchained_macros_core::Selector, E: Copy> DummyExecTarget<E, S> {
             unsafe { std::mem::transmute(self.binding.address().expect("exec trampoline was published").get()) };
         let forward = || unsafe { original(context, frame, result) };
         let resolver = &self.binding.resolver.implementation;
-        if resolver.is_observation_thread() {
-            unsafe { resolver.dispatch_dummy(frame, entry, forward) };
-        } else {
-            forward();
-        }
+        unsafe { resolver.dispatch_dummy(frame, entry, forward) };
     }
 
     /// # Safety
