@@ -21,8 +21,7 @@ pub(super) unsafe fn install() -> Result<()> {
     // UEngine::InitializeObjectReferences' CreateFontObjectFromDefaultFont lambda.
     // Its unused closure receiver precedes the two by-value FNames and the point size.
     let create: unsafe extern "C" fn(*const u8, FName, FName, i32) -> *mut UObject = std::mem::transmute(sites.create);
-    let get_large: unsafe extern "C" fn() -> *mut UObject = std::mem::transmute(sites.get_large);
-    let stock = get_large();
+    let stock = unchained_sdk::Chivalry2::Engine::UEngine::GetLargeFont().cast::<UObject>();
     ensure!(!stock.is_null(), "large font unavailable");
     let class = (*stock).uobject_base_utility.uobject_base.class_private;
     let size_prop = UClass::find_property(class, "LegacyFontSize").context("font size property missing")?;

@@ -67,6 +67,7 @@ pub use self::Runtime::Engine::Engine::LocalPlayer::*;
 pub use self::Runtime::Engine::Engine::NetDriver::*;
 pub use self::Runtime::Engine::Engine::Player::*;
 pub use self::Runtime::Engine::Engine::World::*;
+pub use self::Runtime::Engine::Engine::{Engine::UEngine, Font::UFont};
 pub use self::Runtime::Engine::EngineUtils::*;
 pub use self::Runtime::Engine::GameFramework::Actor::*;
 pub use self::Runtime::Engine::GameFramework::Character::*;

@@ -3,8 +3,10 @@
 pub mod AssetManager;
 pub mod Blueprint;
 pub mod BlueprintCore;
+pub mod Engine;
 pub mod EngineBaseTypes;
 pub mod EngineTypes;
+pub mod Font;
 pub mod GameEngine;
 pub mod LocalPlayer;
 pub mod NetDriver;

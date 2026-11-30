@@ -6,7 +6,6 @@ use unchained_macros_core::Patch;
 
 pub(super) struct Sites {
     pub create: usize,
-    pub get_large: usize,
     start: usize,
     draw_offset: usize,
     original: Vec<u8>,
@@ -32,7 +31,7 @@ unchained_macros_patternsleuth::define_custom_resolver!(CreateDefaultFont, {
 impl Sites {
     pub fn resolve() -> Result<Self> {
         let image = patternsleuth::process::internal::read_image()?;
-        patternsleuth::resolvers::eval(&image, |ctx| {
+        unchained_macros_patternsleuth::SelectorContextExt::eval((), &image, |ctx| {
             Box::pin(async move {
                 let measure = BinaryMatcher::patterns([MEASURE])?
                     .root_functions()
@@ -56,28 +55,11 @@ impl Sites {
                     "invalid scrollback patch extent"
                 );
                 let mem = &ctx.image().memory;
-                // Confirm both call targets are the engine's simple font accessors.
-                let getter = |site| -> Result<_> {
-                    let addr = mem.rip4(site + 1)?;
-                    let bytes = mem.array::<15>(addr)?;
-                    ensure!(
-                        bytes[..3] == [0x48, 0x8b, 0x05]
-                            && ((bytes[7..10] == [0x48, 0x8b, 0x40] && bytes[11] == 0xc3)
-                                || (bytes[7..10] == [0x48, 0x8b, 0x80] && bytes[14] == 0xc3)),
-                        "unrecognized font getter"
-                    );
-                    Ok((addr, mem.rip4(addr + 3)?))
-                };
-                let (small, engine) = getter(start)?;
-                let (large, other_engine) = getter(draw)?;
-                ensure!(
-                    engine == other_engine && small != large,
-                    "font getters do not share engine"
-                );
+                let (small, large) = unsafe { unchained_sdk::Chivalry2::Engine::Runtime::Engine::Engine::Engine::bind_font_accessors(ctx).await }.map_err(anyhow::Error::msg)?;
+                ensure!(mem.rip4(start+1)? == small && mem.rip4(draw+1)? == large, "scrollback calls unexpected font accessors");
                 let create = ctx.resolve(CreateDefaultFont::resolver()).await?.0;
                 Ok(Self {
                     create: create as usize,
-                    get_large: large as usize,
                     start: start as usize,
                     draw_offset: (draw - start) as usize,
                     original: mem.range(start..end)?.to_vec(),
