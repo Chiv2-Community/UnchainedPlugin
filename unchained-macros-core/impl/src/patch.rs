@@ -1,0 +1,145 @@
+use proc_macro2::TokenStream;
+use quote::quote;
+use syn::{
+    parse::{Parse, ParseStream},
+    Path, Token,
+};
+
+struct Arguments {
+    resolver: Path,
+    selection: Option<Path>,
+    condition: Option<syn::ExprClosure>,
+}
+
+impl Parse for Arguments {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let resolver: Path = input.parse()?;
+
+        if resolver
+            .segments
+            .iter()
+            .any(|segment| !matches!(segment.arguments, syn::PathArguments::None))
+        {
+            return Err(syn::Error::new_spanned(
+                resolver,
+                "patch targets must be non-generic resolver types",
+            ));
+        }
+
+        let mut selection = None;
+        let mut condition = None;
+        if !input.is_empty() {
+            input.parse::<Token![,]>()?;
+            if !input.is_empty() && !input.peek(Token![|]) {
+                selection = Some(input.parse()?);
+                if !input.is_empty() {
+                    input.parse::<Token![,]>()?;
+                }
+            }
+            if !input.is_empty() {
+                condition = Some(input.parse()?);
+                input.parse::<Option<Token![,]>>()?;
+            }
+        }
+
+        Ok(Self {
+            resolver,
+            selection,
+            condition,
+        })
+    }
+}
+
+pub(super) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
+    let Arguments {
+        resolver,
+        selection,
+        condition,
+    } = syn::parse2(args)?;
+    let condition = condition.map_or_else(|| quote!(|| true), |closure| quote!(#closure));
+
+    let declaration: syn::ItemStatic = syn::parse2(item)?;
+    if matches!(declaration.mutability, syn::StaticMutability::Mut(_)) {
+        return Err(syn::Error::new_spanned(
+            &declaration,
+            "registered patches must be immutable statics",
+        ));
+    }
+    let name = &declaration.ident;
+    let attributes = &declaration.attrs;
+
+    if attributes.iter().any(|attribute| {
+        attribute
+            .path()
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "register_patch")
+    }) {
+        return Err(syn::Error::new_spanned(
+            &declaration,
+            "register each patch item only once",
+        ));
+    }
+
+    let cfg: Vec<_> = crate::common::cfg_attributes(attributes).collect();
+
+    let (validation, applicability, coverage) = match selection {
+        None => (
+            quote!(
+                const _: () = assert!(
+                    <#resolver as ::unchained_macros_core::ResolverDeclaration>::UNRESTRICTED,
+                    "universal patch targets a restricted resolver; declare its selection explicitly"
+                );
+            ),
+            quote!(|_| true),
+            quote!(|_| Ok(())),
+        ),
+        Some(key) => (
+            quote! {
+                const _: () = (#key).__unchained_validate_patch(
+                    <#resolver as ::unchained_macros_core::ResolverDeclaration>::SELECTIONS,
+                    &[(#key, true)],
+                );
+            },
+            quote!(|selection| selection == #key),
+            quote!(::unchained_macros_core::__private::validate_patch_coverage::<#resolver>),
+        ),
+    };
+
+    Ok(quote! {
+        #declaration
+        #(#cfg)* #validation
+        #(#cfg)*
+        ::unchained_macros_core::__private::inventory::submit! {
+            &::unchained_macros_core::PatchRegistration {
+                name: stringify!(#name),
+                resolver: <#resolver as ::unchained_macros_core::ResolverDeclaration>::DESCRIPTOR,
+                patch: &#name,
+                condition: #condition,
+                applies_to: #applicability,
+                validate_group: #coverage,
+            } as &dyn ::unchained_macros_core::__private::PatchInfo
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+
+    use super::*;
+
+    #[test_case::test_case(quote!(Target), quote!(static PATCH: Patch = Patch::nop(0, 1);); "static")]
+    #[test_case::test_case(quote!(Target, Key::First), quote!(static PATCH: Patch = Patch::nop(0, 1);); "selected static")]
+    fn accepts_patch_items(args: TokenStream, item: TokenStream) {
+        syn::parse2::<syn::File>(expand(args, item).unwrap()).unwrap();
+    }
+
+    #[test_case::test_case(quote!(Target<u8>), quote!(static PATCH: Patch = value();); "generic resolver")]
+    #[test_case::test_case(quote!(Target, Key::First, Key::Second), quote!(static PATCH: Patch = value();); "multiple selections")]
+    #[test_case::test_case(quote!(Target), quote!(static mut PATCH: Patch = value();); "mutable static")]
+    #[test_case::test_case(quote!(Target), quote!(fn patch(address: u64) -> Patch { make(address) }); "function")]
+    #[test_case::test_case(quote!(Target), quote!(#[register_patch(Other)] static PATCH: Patch = value();); "duplicate attribute")]
+    fn rejects_invalid_patches(args: TokenStream, item: TokenStream) {
+        assert!(expand(args, item).is_err());
+    }
+}

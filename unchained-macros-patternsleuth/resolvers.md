@@ -1,0 +1,101 @@
+# Native resolvers
+
+Resolve a verified target beside its native declaration under `unchained-sdk/src/Chivalry2/*`.
+See [native ownership and paths](../docs/engine-sources.md),
+[binding contracts](../docs/native-bindings.md), and the
+[hook workflow](../CONTRIBUTING.md#creating-game-hooks).
+Do not infer an owner, receiver, or ABI from an SDK filename alone.
+
+Project method keys use `Class__Method`; free functions use `Function`.
+Preserve upstream names and native capitalization. Keys persist in address caches:
+renaming one requires updating every consumer and a fresh scan.
+
+## Startup roots
+
+`startup_resolvers(platform)` selects roots from compiled bindings and applicable patches, not
+Patternsleuth's entire inventory. Declarations alone are not roots; dependencies
+resolve automatically in the shared context.
+
+Add `unchained_macros_patternsleuth::require_resolver!(Name)` for required scan side effects,
+such as populating provider offsets. Declare those keys with
+`define_offset_resolver!(Key)` and bind them through `bind_resolved_func(Key)`.
+Offset-only declarations are typed resolvers but do not add scan roots.
+Scan roots use the registered address extractor. Adapt upstream globals with `delegate`, just like upstream functions. Host selection and cache
+filtering still apply; existing unrelated cache entries are retained.
+
+## Macros
+
+`define_pattern_resolver!` accepts:
+
+```rust,ignore
+define_pattern_resolver!(Name, ["AA BB CC"]);
+define_pattern_resolver!(Name, {
+    Mode::Read: ["AA BB"],
+    Mode::Write: ["CC DD"],
+    Mode::Other: ["EE FF"],
+});
+```
+
+These are syntax examples, not game signatures.
+
+The built-in scan requires one unique address across all selected patterns. For
+call targets, string references, or ordered matches, use a [custom resolver](#custom-resolvers).
+
+Selection dictionaries take a consumer-defined, non-generic fieldless enum
+annotated with `resolver_selection_key`. Qualified keys identify the selector type.
+Pass its value to discovery and scan evaluation. Use `fallback = Other` for a
+terminal fallback when a dictionary has no entry for the supplied value.
+Duplicate keys, empty lists, and unknown/mismatched variants are
+compile errors. Use `None` to disable a key, including its hooks/patches:
+
+```rust,ignore
+define_pattern_resolver!(ReadOnly, {
+    Mode::Read: ["AA BB"],
+    Mode::Write: None,
+    Mode::Other: ["CC DD"],
+});
+```
+
+Only a missing dictionary key advances to fallback. The first declared entry
+wins; `None` skips the scan. A declared list
+that fails to match the binary does not fall back. Exhausting the chain disables
+the resolver for that selection.
+
+Declare required keys with
+`#[resolver_selection_key(require = [Read, Write], fallback = Other)]`.
+Every dictionary must include required keys with nonempty patterns or `None`;
+omissions fail at compile time, even if a fallback exists.
+The trait exposes them as `Selector::REQUIRED`.
+Plain pattern lists are selector-independent and apply to every key.
+The qualified enum keys publish typed resolver availability for
+[compile-time patch compatibility checks](patches.md).
+
+## Custom resolvers
+
+The matcher must take no input and produce exactly one `u64` address:
+
+```rust
+pub type BindingSelector = ();
+use binary_bloodhound::BinaryMatcher;
+unchained_macros_patternsleuth::define_custom_resolver!(Example,
+    BinaryMatcher::address(1).ensure_one());
+```
+
+Use `using SelectorType, |key| ...` to read the explicit context selection.
+Use `delegate upstream::Resolver` to adapt an existing Patternsleuth resolver.
+Both forms retain transitive dependencies in the shared scan context; neither
+requires an independent scan.
+
+## Runtime support
+
+- [`src/backend.rs`](src/backend.rs): startup roots, scan context, and offset providers.
+- [`src/signatures.rs`](src/signatures.rs): pattern modes and declarations.
+- [`src/custom_resolver.rs`](src/custom_resolver.rs): BinaryBloodhound integration.
+- [`core binding`](../unchained-macros-core/src/binding.rs): address publication and native calls.
+- [`core registry`](../unchained-macros-core/src/registry.rs): typed hook and patch inventories.
+- [`core selection`](../unchained-macros-core/src/selection.rs): consumer-defined restrictions.
+- [`startup.rs`](../unchained-plugin/src/unchained/startup.rs): host executable-base discovery.
+
+Validate game targets with fresh binary scans, not snapshots asserting production
+patterns, addresses, keys, registrations, or signatures. Generic algorithm and
+local-fixture tests do not prove a native game's contract.

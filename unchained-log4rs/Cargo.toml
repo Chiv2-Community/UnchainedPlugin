@@ -1,0 +1,33 @@
+[package]
+name = "unchained-log4rs"
+version = "0.1.0"
+edition = "2021"
+build = "../build/build.rs"
+
+[package.metadata]
+pre-build-steps = ["format"]
+
+[build-dependencies]
+unchained-build-plan.workspace = true
+
+[features]
+syslog-client = []
+
+[dependencies]
+log = { workspace = true, features = ["kv"] }
+inventory.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+anyhow.workspace = true
+log4rs.workspace = true
+serde_yaml.workspace = true
+regex.workspace = true
+itertools.workspace = true
+unicode-segmentation.workspace = true
+emojis.workspace = true
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+test-case.workspace = true

@@ -1,0 +1,36 @@
+[package]
+name = "unchained-sdk"
+version = "0.1.0"
+edition = "2021"
+build = "../build/build.rs"
+
+[package.metadata]
+pre-build-steps = ["format", "generate-native-binding-docs"]
+
+[build-dependencies]
+unchained-build-plan.workspace = true
+unchained-macros-native-docs-generator.workspace = true
+
+[features]
+kismet_log = []
+loose_assets = []
+move-autonomous-desync = []
+server_registration = []
+
+[dependencies]
+unchained-log4rs.workspace = true
+unchained-macros-core.workspace = true
+unchained-macros-patternsleuth.workspace = true
+unchained-macros-kismet.workspace = true
+patternsleuth.workspace = true
+binary_bloodhound.workspace = true
+rust-ctables.workspace = true
+inventory.workspace = true
+serde.workspace = true
+widestring.workspace = true
+strum.workspace = true
+bitflags.workspace = true
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel"] }
+
+[dev-dependencies]
+test-case.workspace = true

@@ -1,0 +1,19 @@
+//! Unregister the server before engine shutdown.
+
+#[cfg(feature = "server_registration")]
+use unchained_sdk::Chivalry2::TBL::TBLEngine::UTBLEngine;
+
+#[cfg(feature = "server_registration")]
+#[unchained_macros_core::bind_func_detour(UTBLEngine::PreExit)]
+pub(crate) unsafe fn pre_exit_detour(this: *mut UTBLEngine) {
+    let result = std::panic::catch_unwind(|| {
+        crate::unchained::features::tokio_runtime::TOKIO_RUNTIME
+            .block_on(crate::unchained::features::server_browser::registration::shutdown());
+    });
+    if result.is_err() {
+        swarn!("Server-browser shutdown failed; continuing engine teardown");
+    }
+    unsafe {
+        this.PreExit();
+    }
+}

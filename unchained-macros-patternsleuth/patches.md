@@ -1,0 +1,132 @@
+Register an immutable `Patch` static against a resolver type.
+
+```rust
+# pub type BindingSelector = Key;
+use unchained_macros_core::{register_patch, Patch};
+#[unchained_macros_core::resolver_selection_key(require = [First, Second])]
+pub enum Key { First, Second }
+unchained_macros_patternsleuth::define_pattern_resolver!(Target, {
+    Key::First: ["AA BB"], Key::Second: ["CC DD"],
+});
+
+#[register_patch(Target, Key::First)]
+static FIRST_PATCH: Patch = Patch::nop(0x4D, 2);
+
+#[register_patch(Target, Key::Second)]
+static SECOND_PATCH: Patch = Patch::bytes(0x4D, &[0x90, 0xE9]);
+
+fn main() {
+    unchained_macros_core::validate_patch_registrations::<unchained_macros_patternsleuth::PatternsleuthResolver<Key>>().unwrap();
+}
+```
+
+- The item name is the patch ID; names must be unique. Multiple patches may target
+  one resolver. Import aliases retain the resolver's original cache key.
+  The registration holds the resolver descriptor, including its selection filter,
+  rather than looking it up by name.
+- `Patch::bytes(offset, static_bytes)` and `Patch::nop(offset, count)` are const
+  constructors. `Patch::write_ref(offset, &STATIC_VALUE)` copies the referenced value.
+- Use `#[register_patch(Target, || enabled())]` for a runtime condition. With a selector,
+  use `#[register_patch(Target, Key::First, || enabled())]`. A false condition skips
+  address lookup and writing during application. Coverage and scan roots are unchanged.
+- The host implements `PatchWriter` and calls `apply_patches_for::<PatternsleuthResolver, _>`
+  with a `ScanContext` and retained `PatchState`.
+  Its existing memory-protection backend remains responsible for writes.
+  Typed writes copy raw storage without reading potentially uninitialized padding
+  as a byte slice.
+
+## Coverage
+
+An optional enum variant limits applicability. Without one, a patch applies to
+every selection and therefore requires an unrestricted resolver.
+
+Required coverage is grouped **by resolver**, across all registered patch names.
+Only required keys enabled by that resolver need coverage. Conditions do not
+provide or remove coverage.
+
+```rust
+# pub type BindingSelector = Key;
+# use unchained_macros_core::{register_patch, Patch};
+#[unchained_macros_core::resolver_selection_key(require = [First, Second])]
+pub enum Key { First, Second }
+unchained_macros_patternsleuth::define_pattern_resolver!(Target, {
+    Key::First: ["AA BB"], Key::Second: None,
+});
+#[register_patch(Target, Key::First)]
+static FIRST_ONLY: Patch = Patch::nop(0, 2);
+fn main() {
+    // Second is not required here: the resolver explicitly disables it.
+    unchained_macros_core::validate_patch_registrations::<unchained_macros_patternsleuth::PatternsleuthResolver<Key>>().unwrap();
+}
+```
+
+Separate attributes cannot check aggregate inventory coverage at compile time.
+Missing coverage and duplicate patch IDs fail validation before scanning or
+applying any patches. All applicable targets are resolved before the first write;
+writer failures do not roll back earlier writes.
+
+```rust
+# pub type BindingSelector = Key;
+# use unchained_macros_core::{register_patch, Patch};
+#[unchained_macros_core::resolver_selection_key(require = [First, Second])]
+pub enum Key { First, Second }
+unchained_macros_patternsleuth::define_pattern_resolver!(Target, ["AA BB"]);
+#[register_patch(Target, Key::First)]
+static FIRST_ONLY: Patch = Patch::nop(0, 2);
+fn main() {
+    let error = unchained_macros_core::validate_patch_registrations::<unchained_macros_patternsleuth::PatternsleuthResolver<Key>>().unwrap_err();
+    assert!(error.contains("required selection Second"));
+}
+```
+
+## Compile-time compatibility
+
+A universal patch cannot target a restricted resolver:
+
+```compile_fail
+# pub type BindingSelector = Key;
+# fn main() {}
+# use unchained_macros_core::{register_patch, Patch};
+#[unchained_macros_core::resolver_selection_key]
+pub enum Key { First, Second }
+unchained_macros_patternsleuth::define_pattern_resolver!(Target, {
+    Key::First: ["AA BB"], Key::Second: None,
+});
+#[register_patch(Target)]
+static INVALID: Patch = Patch::bytes(0, &[0x90]);
+```
+
+An explicit key cannot be disabled by its resolver:
+
+```compile_fail
+# pub type BindingSelector = Key;
+# fn main() {}
+# use unchained_macros_core::{register_patch, Patch};
+#[unchained_macros_core::resolver_selection_key]
+pub enum Key { First, Second }
+unchained_macros_patternsleuth::define_pattern_resolver!(Target, {
+    Key::First: ["AA BB"], Key::Second: None,
+});
+#[register_patch(Target, Key::Second)]
+static INVALID: Patch = Patch::bytes(0, &[0x90]);
+```
+
+The resolver must exist:
+
+```compile_fail
+# fn main() {}
+#[unchained_macros_core::register_patch(MissingResolver)]
+static INVALID: unchained_macros_core::Patch = unchained_macros_core::Patch::nop(0, 1);
+```
+
+Functions cannot be registered:
+
+```compile_fail
+# pub type BindingSelector = ();
+# fn main() {}
+unchained_macros_patternsleuth::define_pattern_resolver!(Target, ["AA BB"]);
+#[unchained_macros_core::register_patch(Target)]
+fn invalid(address: u64) -> unchained_macros_core::Patch {
+    unchained_macros_core::Patch::nop(address, 1)
+}
+```

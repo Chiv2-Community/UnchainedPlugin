@@ -1,0 +1,22 @@
+[package]
+name = "unchained-macros-core"
+version = "0.1.0"
+edition = "2021"
+build = "../build/build.rs"
+
+[package.metadata]
+pre-build-steps = ["format"]
+
+[build-dependencies]
+unchained-build-plan.workspace = true
+
+[dependencies]
+unchained-log4rs.workspace = true
+unchained-macros-core-impl = { workspace = true }
+inventory = { workspace = true }
+paste = { workspace = true }
+retour = { workspace = true }
+
+[dev-dependencies]
+log.workspace = true
+test-case = { workspace = true }
