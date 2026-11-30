@@ -88,3 +88,5 @@ pub use self::Runtime::Engine::AI::Navigation::NavAgentInterface::*;
 pub use self::Runtime::Online::ICMP::Icmp::*;
 pub use self::Runtime::PakFile::IPlatformFilePak::*;
 pub use self::Runtime::Sockets::IPAddress::*;
+
+pub use self::Runtime::{Core::Math::Vector2D::FVector2D, Engine::Engine::Canvas::UCanvas};

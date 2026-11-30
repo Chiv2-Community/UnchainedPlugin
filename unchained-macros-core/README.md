@@ -164,3 +164,11 @@ the native type's ordinary methods. No target opt-in or generated forwarding is 
 Initialize registered values with `initialize_value_bindings::<Backend>`, passing the selector value.
 Keep native spelling, synchronization, and declaring-header placement; never
 cache the pointee of a replaceable slot.
+
+For a registered patch that needs live engine objects, use a static
+`Patch::after_engine_init(builder)` with the usual `#[register_patch(...)]`
+condition. The builder receives the resolved base address and returns
+`CheckedEdit` values: relative offset, expected bytes, and equal-length replacement.
+The host calls `PatchState::finish_engine_init` on the game thread after binding
+initialization. All preimages and ranges in one plan are validated before any
+write; overlapping edits are rejected. Writer failures do not roll back prior writes.

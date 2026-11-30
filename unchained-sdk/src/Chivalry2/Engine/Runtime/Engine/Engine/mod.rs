@@ -3,6 +3,7 @@
 pub mod AssetManager;
 pub mod Blueprint;
 pub mod BlueprintCore;
+pub mod Canvas;
 pub mod Engine;
 pub mod EngineBaseTypes;
 pub mod EngineTypes;

@@ -7,20 +7,18 @@ use unchained_sdk::{
 };
 mod sites;
 
-pub(super) unsafe fn install() -> Result<()> {
-    if crate::unchained::tools::hook_globals::cli_args().is_server()
-        || std::env::var_os("UNCHAINED_MONO_SCROLLBACK").as_deref() != Some(std::ffi::OsStr::new("1"))
-    {
-        return Ok(());
-    }
-    ensure!(
-        matches!(current_platform(), PlatformType::STEAM | PlatformType::EGS),
-        "unsupported platform"
-    );
-    let sites = sites::Sites::resolve()?;
-    // UEngine::InitializeObjectReferences' CreateFontObjectFromDefaultFont lambda.
-    // Its unused closure receiver precedes the two by-value FNames and the point size.
-    let create: unsafe extern "C" fn(*const u8, FName, FName, i32) -> *mut UObject = std::mem::transmute(sites.create);
+use sites::ConsoleScrollback;
+use unchained_macros_core::{register_patch, CheckedEdit, Patch};
+use unchained_sdk::Chivalry2::Engine::{FVector2D, UCanvas};
+
+#[register_patch(ConsoleScrollback, || {
+    let args = crate::unchained::tools::hook_globals::cli_args();
+    !args.is_server() && !args.is_headless && !args.disable_mono_scrollback && matches!(current_platform(), PlatformType::STEAM | PlatformType::EGS)
+})]
+static MONO_SCROLLBACK: Patch = unsafe { Patch::after_engine_init(|base| prepare(base).map_err(|e| e.to_string())) };
+
+unsafe fn prepare(base: u64) -> Result<Vec<CheckedEdit>> {
+    let sites = sites::Sites::locate(base)?;
     let stock = unchained_sdk::Chivalry2::Engine::UEngine::GetLargeFont().cast::<UObject>();
     ensure!(!stock.is_null(), "large font unavailable");
     let class = (*stock).uobject_base_utility.uobject_base.class_private;
@@ -33,12 +31,13 @@ pub(super) unsafe fn install() -> Result<()> {
     let size = stock.byte_add(size_prop.offset).cast::<i32>().read();
     ensure!((1..=128).contains(&size), "unexpected font size {size}");
     let mono = FName::with_type("Mono", EFindName::Add);
-    let font = create(
+    let font = unchained_sdk::Chivalry2::Engine::Runtime::Engine::Engine::Engine::create_default_font(
         &0,
         FName::with_type("UnchainedConsoleScrollbackMono", EFindName::Add),
         mono,
         size,
-    );
+    )
+    .cast::<UObject>();
     ensure!(
         !font.is_null()
             && (*font).inherits_from("Font")
@@ -52,31 +51,17 @@ pub(super) unsafe fn install() -> Result<()> {
         "Canvas unavailable"
     );
     let canvas = UClass::GetDefaultObject(canvas_class.cast(), false);
-    let measure_text =
-        UClass::find_function(canvas_class.cast(), "K2_TextSize").context("Canvas.K2_TextSize unavailable")?;
-    #[repr(C)]
-    struct TextSize {
-        font: *mut UObject,
-        text: FString,
-        scale: [f32; 2],
-        result: [f32; 2],
-    }
-    ensure!(
-        !canvas.is_null()
-            && (*measure_text).num_parms == 4
-            && usize::from((*measure_text).parms_size) == size_of::<TextSize>()
-            && usize::from((*measure_text).return_value_offset) == std::mem::offset_of!(TextSize, result),
-        "unexpected Canvas measurement schema"
-    );
+    ensure!(!canvas.is_null(), "Canvas CDO unavailable");
     let widths = ["iiii", "WWWW", "    "].map(|text| {
-        let mut args = TextSize {
-            font,
-            text: FString::from(text),
-            scale: [1., 1.],
-            result: [0.; 2],
-        };
-        canvas.ProcessEvent(measure_text.cast_mut(), (&raw mut args).cast());
-        args.result[0]
+        let mut output = FVector2D::default();
+        UCanvas::K2_TextSize(
+            canvas.cast(),
+            &mut output,
+            font.cast(),
+            &FString::from(text),
+            FVector2D { x: 1., y: 1. },
+        );
+        output.x
     });
     ensure!(
         widths[0] > 0. && widths.iter().all(|w| w.is_finite() && (w - widths[0]).abs() <= 1.),
@@ -93,7 +78,7 @@ pub(super) unsafe fn install() -> Result<()> {
         std::sync::atomic::AtomicI32::from_ptr(&raw mut item.flags)
             .fetch_or(1 << 30, std::sync::atomic::Ordering::SeqCst);
     }
-    sites.apply(font as usize)?;
-    sinfo!("Console scrollback uses Mono at size {size}; measured iiii/WWWW/spaces {widths:?}");
-    Ok(())
+
+    sinfo!("Validated Mono scrollback font at size {size}; measured iiii/WWWW/spaces {widths:?}");
+    sites.edits(font as usize)
 }

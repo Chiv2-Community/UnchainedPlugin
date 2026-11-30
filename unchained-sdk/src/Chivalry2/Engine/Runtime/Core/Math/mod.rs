@@ -7,3 +7,5 @@ pub mod Vector;
 pub use self::Color::*;
 pub use self::Rotator::*;
 pub use self::Vector::*;
+
+pub mod Vector2D;

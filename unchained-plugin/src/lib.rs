@@ -13,7 +13,7 @@ use unchained::seh;
 use std::time::Duration;
 use std::{env, thread};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(feature="cli_commands")]
 use crate::unchained::commands::spawn_cli_handler;
 #[cfg(feature="rcon_commands")]
@@ -95,6 +95,8 @@ fn rust_main(input: BuildInfo) {
     sinfo!("Unchained Sleuth initialized.");
 }
 
+static PATCHES: Mutex<unchained_macros_core::PatchState> = Mutex::new(unchained_macros_core::PatchState::new());
+
 fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
     if info.needs_scan(platform) {
         sinfo!("Missing signatures; deferring initialization until scan and restart");
@@ -107,7 +109,7 @@ fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
         serror!("Failed to bind native functions: {}", error);
         std::process::exit(-67);
     }
-    if let Err(error) = unsafe { apply_patches::<PatternsleuthResolver<PlatformType>>(&context, platform, &mut unchained_macros_core::PatchState::default()) } {
+    if let Err(error) = unsafe { apply_patches::<PatternsleuthResolver<PlatformType>>(&context, platform, &mut PATCHES.lock().expect("patch state")) } {
         serror!("Failed to apply patches: {}", error);
         std::process::exit(-67);
     }

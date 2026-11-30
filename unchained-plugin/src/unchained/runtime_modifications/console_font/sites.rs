@@ -1,11 +1,10 @@
-//! Resolve only when the scrollback feature is requested. Failure leaves startup unaffected.
+//! Locate the two checked edits within the registered scrollback function.
 use anyhow::{ensure, Context, Result};
-use binary_bloodhound::{BinaryMatcher, HasAddress};
-use patternsleuth::MemoryTrait;
-use unchained_macros_core::Patch;
+use binary_bloodhound::BinaryMatcher;
+
+use unchained_macros_core::CheckedEdit;
 
 pub(super) struct Sites {
-    pub create: usize,
     start: usize,
     draw_offset: usize,
     original: Vec<u8>,
@@ -18,59 +17,65 @@ const DRAW: &str = "E8 ?? ?? ?? ?? 48 8D 54 24 50 48 89 74 24 50 48 8D 4D 00 48 
 const MEASURE_LEN: usize = 15;
 const DRAW_LEN: usize = 31;
 
-// Decode both rel32 operands of the DefaultRegularFont construction call site.
-unchained_macros_patternsleuth::define_custom_resolver!(CreateDefaultFont, {
-    BinaryMatcher::capture_patterns(["48 8D 15 [ ?? ?? ?? ?? ] 48 8D 4C 24 ?? 48 8B 18 E8 ?? ?? ?? ?? 41 B9 ?? ?? ?? ?? 4C 8B C3 48 8B CF 48 8B 10 E8 [ ?? ?? ?? ?? ]"])?
-        .with_context().try_map_filter(|(ctx, node)| {
-            let name = ctx.image().memory.read_string(node.captures[0].rip4()?)?;
-            if name != "DefaultRegularFont" { return Ok(None); }
-            Ok(Some(node.captures[1].rip4()?))
-        }).ensure_one()
+unchained_macros_patternsleuth::define_custom_resolver!(ConsoleScrollback, {
+    BinaryMatcher::patterns([MEASURE])?
+        .root_functions()
+        .addresses()
+        .ensure_one()
 });
 
 impl Sites {
-    pub fn resolve() -> Result<Self> {
-        let image = patternsleuth::process::internal::read_image()?;
-        unchained_macros_patternsleuth::SelectorContextExt::eval((), &image, |ctx| {
-            Box::pin(async move {
-                let measure = BinaryMatcher::patterns([MEASURE])?
-                    .root_functions()
-                    .ensure_one()
-                    .resolve(ctx)
-                    .await?;
-                let draw = BinaryMatcher::patterns([DRAW])?
-                    .root_functions()
-                    .ensure_one()
-                    .resolve(ctx)
-                    .await?;
-                ensure!(
-                    measure.start == draw.start && measure.end == draw.end,
-                    "font selections in different functions"
-                );
-                let start = measure.parent().address();
-                let draw = draw.parent().address();
-                let end = draw.checked_add(DRAW_LEN as u64).context("draw extent overflow")?;
-                ensure!(
-                    measure.start <= start && start + MEASURE_LEN as u64 <= draw && end <= measure.end,
-                    "invalid scrollback patch extent"
-                );
-                let mem = &ctx.image().memory;
-                let (small, large) = unsafe { unchained_sdk::Chivalry2::Engine::Runtime::Engine::Engine::Engine::bind_font_accessors(ctx).await }.map_err(anyhow::Error::msg)?;
-                ensure!(mem.rip4(start+1)? == small && mem.rip4(draw+1)? == large, "scrollback calls unexpected font accessors");
-                let create = ctx.resolve(CreateDefaultFont::resolver()).await?.0;
-                Ok(Self {
-                    create: create as usize,
-                    start: start as usize,
-                    draw_offset: (draw - start) as usize,
-                    original: mem.range(start..end)?.to_vec(),
-                })
-            })
+    pub unsafe fn locate(base: u64) -> Result<Self> {
+        use patternsleuth::scanner::{scan_pattern, Pattern};
+        use unchained_sdk::Chivalry2::Engine::UEngine;
+        use windows::Win32::System::Diagnostics::Debug::RtlLookupFunctionEntry;
+        let mut module = 0;
+        let extent = RtlLookupFunctionEntry(base, &mut module, None)
+            .as_ref()
+            .context("no scrollback unwind entry")?;
+        ensure!(
+            base == module + u64::from(extent.BeginAddress) && extent.EndAddress > extent.BeginAddress,
+            "invalid scrollback entry"
+        );
+        let original =
+            std::slice::from_raw_parts(base as *const u8, (extent.EndAddress - extent.BeginAddress) as usize);
+        let patterns = [Pattern::new(MEASURE)?, Pattern::new(DRAW)?];
+        let matches = scan_pattern(&[&patterns[0], &patterns[1]], base as usize, original);
+        let ([measure], [draw]) = (matches[0].as_slice(), matches[1].as_slice()) else {
+            anyhow::bail!("scrollback edit sites missing or ambiguous")
+        };
+        let (m, d) = (*measure - base as usize, *draw - base as usize);
+        ensure!(
+            m + MEASURE_LEN <= d && d + DRAW_LEN <= original.len(),
+            "invalid scrollback ranges"
+        );
+        let target = |offset| {
+            (base + offset as u64 + 5).checked_add_signed(i64::from(i32::from_le_bytes(
+                original[offset + 1..offset + 5].try_into().unwrap(),
+            )))
+        };
+        ensure!(
+            target(m)
+                == UEngine::__UNCHAINED_TARGET_GetSmallFont
+                    .binding()
+                    .entry_address()
+                    .map(|p| p.get() as u64)
+                && target(d)
+                    == UEngine::__UNCHAINED_TARGET_GetLargeFont
+                        .binding()
+                        .entry_address()
+                        .map(|p| p.get() as u64),
+            "unexpected scrollback callees"
+        );
+        Ok(Self {
+            start: m,
+            draw_offset: d - m,
+            original: original[m..d + DRAW_LEN].to_vec(),
         })
     }
-
     /// Called while the game thread is quiescent. Both edits are prepared and
     /// validated before either becomes visible to the renderer.
-    pub unsafe fn apply(&self, font: usize) -> Result<()> {
+    pub fn edits(&self, font: usize) -> Result<Vec<CheckedEdit>> {
         let original = &self.original;
         let at = self.draw_offset;
         let displacement = i32::try_from(at + 2 - 7)?;
@@ -87,12 +92,13 @@ impl Sites {
         m[..3].copy_from_slice(&[0x4c, 0x8b, 0x25]); // mov r12,[rip+font literal]
         m[3..7].copy_from_slice(&displacement.to_le_bytes());
         m[7..14].copy_from_slice(&original[5..12]); // keep canvas field access
-        ensure!(
-            std::slice::from_raw_parts(self.start as *const u8, original.len()) == original,
-            "scrollback changed since resolution"
-        );
-        Patch::owned_bytes(0, bytes)
-            .apply(self.start as u64, &mut crate::NativePatchWriter)
-            .map_err(anyhow::Error::msg)
+        Ok([at..at + DRAW_LEN, 0..MEASURE_LEN]
+            .into_iter()
+            .map(|range| CheckedEdit {
+                offset: (self.start + range.start) as u64,
+                expected: original[range.clone()].to_vec(),
+                replacement: bytes[range].to_vec(),
+            })
+            .collect())
     }
 }

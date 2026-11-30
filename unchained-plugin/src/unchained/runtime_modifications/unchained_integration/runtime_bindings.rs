@@ -1,18 +1,18 @@
 //! Resolve runtime bindings and attach their hooks during game-thread initialization.
 
 use std::sync::{Mutex, OnceLock};
-use unchained_macros_core::PatchState;
 use unchained_sdk::Chivalry2::Engine::Runtime::Launch::LaunchEngineLoop::FEngineLoop;
 
 #[unchained_macros_core::bind_func_detour(FEngineLoop::Init)]
 unsafe fn engine_loop_init_detour(engine: *mut FEngineLoop) -> i32 {
     unsafe { initialize(); }
     let result = unsafe { engine.Init() };
-    if crate::NATIVE_READY.get() == Some(&true) {
-        if let Err(error) = unsafe { super::super::console_font::install() } { swarn!("Mono scrollback: {error}"); }
-    }
-    // Retry only unresolved work if some classes were unavailable at entry.
     unsafe { initialize(); }
+    if crate::NATIVE_READY.get() == Some(&true) {
+        for (name, result) in unsafe { crate::PATCHES.lock().expect("patch state").finish_engine_init(&mut crate::NativePatchWriter) } {
+            match result { Ok(()) => sinfo!("Patch applied: {name}"), Err(error) => swarn!("Patch {name}: {error}") }
+        }
+    }
     if crate::NATIVE_READY.set(false).is_ok() {
         serror!("Native initialization failed; dependent features will not start");
     }
@@ -21,7 +21,6 @@ unsafe fn engine_loop_init_detour(engine: *mut FEngineLoop) -> i32 {
 
 #[derive(Default)]
 struct State {
-    patches: PatchState,
     last_error: Option<String>,
 }
 
@@ -33,7 +32,7 @@ pub(super) unsafe fn initialize() {
     if crate::NATIVE_READY.get().is_some() { return; }
     let platform = unchained_sdk::current_platform();
     let result = unsafe { unchained_sdk::blueprints::initialize(
-        *crate::unchained::startup::BASE_ADDR, platform, &mut crate::NativePatchWriter, &mut state.patches,
+        *crate::unchained::startup::BASE_ADDR, platform, &mut crate::NativePatchWriter, &mut crate::PATCHES.lock().expect("patch state"),
     ) };
     match result {
         Ok(()) => {

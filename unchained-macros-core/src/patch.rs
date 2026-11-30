@@ -46,9 +46,44 @@ impl WriteValue {
 #[derive(Debug, Clone)]
 
 enum Operation {
+    AfterEngineInit(unsafe fn(u64) -> Result<Vec<CheckedEdit>, String>),
     Bytes(Cow<'static, [u8]>),
     Nop(usize),
     Write(WriteValue),
+}
+
+/// One fixed-length replacement. All expected ranges in a plan are checked before writing.
+#[derive(Debug, Clone)]
+pub struct CheckedEdit {
+    pub offset: u64,
+    pub expected: Vec<u8>,
+    pub replacement: Vec<u8>,
+}
+
+unsafe fn apply_edits(base: u64, edits: &[CheckedEdit], writer: &mut impl PatchWriter) -> Result<(), String> {
+    let mut ranges = Vec::new();
+    for edit in edits {
+        let start = base.checked_add(edit.offset).ok_or("patch address overflow")?;
+        let end = start
+            .checked_add(edit.expected.len() as u64)
+            .ok_or("patch range overflow")?;
+        if edit.expected.is_empty() || edit.expected.len() != edit.replacement.len() {
+            return Err("invalid edit length".into());
+        }
+        if ranges.iter().any(|&(lo, hi)| start < hi && lo < end) {
+            return Err("overlapping patch edits".into());
+        }
+        if unsafe { std::slice::from_raw_parts(start as *const u8, edit.expected.len()) } != edit.expected {
+            return Err("patch preimage changed".into());
+        }
+        ranges.push((start, end));
+    }
+    for (edit, (address, _)) in edits.iter().zip(ranges) {
+        unsafe {
+            writer.bytes(address, &edit.replacement)?;
+        }
+    }
+    Ok(())
 }
 
 /// A memory edit relative to a resolved native address.
@@ -70,6 +105,14 @@ impl Patch {
 
     pub fn owned_bytes(offset: u64, bytes: Vec<u8>) -> Self {
         Self::new(offset, Operation::Bytes(Cow::Owned(bytes)))
+    }
+
+    /// Prepare edits on the game thread after engine initialization. Register this static
+    /// with `register_patch` and its usual condition. Offsets are relative to the resolved entry.
+    /// # Safety
+    /// The builder must return readable executable ranges valid for the lifetime of application.
+    pub const unsafe fn after_engine_init(build: unsafe fn(u64) -> Result<Vec<CheckedEdit>, String>) -> Self {
+        Self::new(0, Operation::AfterEngineInit(build))
     }
 
     pub const fn nop(offset: u64, count: usize) -> Self {
@@ -108,6 +151,7 @@ impl Patch {
             .ok_or_else(|| "Patch address overflow".to_string())?;
 
         match &self.operation {
+            Operation::AfterEngineInit(build) => unsafe { apply_edits(address, &build(address)?, writer) },
             Operation::Bytes(bytes) => unsafe { writer.bytes(address, bytes) },
             Operation::Nop(count) => unsafe { writer.nop(address, *count) },
 
@@ -220,7 +264,29 @@ pub fn validate_patch_registrations<R: crate::AddressResolver>() -> Result<(), S
 #[derive(Default)]
 
 pub struct PatchState {
+    deferred: Vec<(&'static str, &'static Patch, u64)>,
     completed: BTreeSet<&'static str>,
+}
+
+impl PatchState {
+    pub const fn new() -> Self {
+        Self {
+            completed: BTreeSet::new(),
+            deferred: Vec::new(),
+        }
+    }
+    /// Run queued registrations once, after native and reflection bindings are available.
+    /// # Safety
+    /// Run on the game thread with callers quiescent. Writer failures are not rolled back.
+    pub unsafe fn finish_engine_init(
+        &mut self,
+        writer: &mut impl PatchWriter,
+    ) -> Vec<(&'static str, Result<(), String>)> {
+        self.deferred
+            .drain(..)
+            .map(|(name, patch, base)| (name, unsafe { patch.apply(base, writer) }))
+            .collect()
+    }
 }
 
 /// # Safety
@@ -260,23 +326,24 @@ pub unsafe fn apply_patches_for<R: crate::AddressResolver, W: PatchWriter>(
         })
         .collect::<Result<Vec<_>, String>>()?;
 
-    selected
-        .into_iter()
-        .map(|(patch, address)| {
-            if let Some(address) = address {
-                unsafe { patch.patch.apply(address, writer) }
-                    .map_err(|error| format!("Patch {}: {error}", patch.name))?;
+    let mut results = Vec::new();
+    for (patch, address) in selected {
+        if let Some(base) = address {
+            if matches!(patch.patch.operation, Operation::AfterEngineInit(_)) {
+                state.deferred.push((patch.name, patch.patch, base));
+                state.completed.insert(patch.name);
+                continue;
             }
-
-            state.completed.insert(patch.name);
-
-            Ok(PatchApplication {
-                name: patch.name,
-                resolver: patch.resolver.name,
-                applied: address.is_some(),
-            })
-        })
-        .collect()
+            unsafe { patch.patch.apply(base, writer) }.map_err(|e| format!("Patch {}: {e}", patch.name))?;
+        }
+        state.completed.insert(patch.name);
+        results.push(PatchApplication {
+            name: patch.name,
+            resolver: patch.resolver.name,
+            applied: address.is_some(),
+        });
+    }
+    Ok(results)
 }
 
 #[cfg(test)]
@@ -284,6 +351,31 @@ mod tests {
 
     use super::*;
     use crate::ResolverDeclaration;
+
+    #[test]
+    fn stale_second_edit_rejects_the_whole_plan_before_writing() {
+        struct NoWrites;
+        impl PatchWriter for NoWrites {
+            unsafe fn bytes(&mut self, _: u64, _: &[u8]) -> Result<(), String> {
+                panic!("partial write")
+            }
+            unsafe fn nop(&mut self, _: u64, _: usize) -> Result<(), String> {
+                unreachable!()
+            }
+            unsafe fn write(&mut self, _: u64, _: &WriteValue) -> Result<(), String> {
+                unreachable!()
+            }
+        }
+        let bytes = [1u8, 2];
+        let edit = |offset, expected| CheckedEdit {
+            offset,
+            expected: vec![expected],
+            replacement: vec![9],
+        };
+        let error =
+            unsafe { apply_edits(bytes.as_ptr() as u64, &[edit(0, 1), edit(1, 3)], &mut NoWrites) }.unwrap_err();
+        assert!(error.contains("preimage"));
+    }
 
     struct Mock;
 
