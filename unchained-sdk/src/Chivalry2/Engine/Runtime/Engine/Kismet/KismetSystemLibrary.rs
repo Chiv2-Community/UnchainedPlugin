@@ -12,6 +12,10 @@ pub struct UKismetSystemLibrary {
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/Engine.KismetSystemLibrary")]
 impl UKismetSystemLibrary {
     /// # Safety
+    /// Query a live engine console manager on the game thread.
+    pub unsafe fn GetConsoleVariableIntValue(name: *const FString) -> i32 {}
+
+    /// # Safety
     /// Run on the engine thread with a live world-context object.
     pub unsafe fn IsDedicatedServer(context: *mut UObject) -> bool {}
 
