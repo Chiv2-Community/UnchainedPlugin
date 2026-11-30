@@ -1,4 +1,4 @@
-//! Replace ListPlayers output in the invoking console and clipboard.
+//! Print ListPlayers in the invoking game console, system log, and clipboard.
 use tabled::{
     builder::Builder,
     settings::{Alignment, Padding, Style},
@@ -23,6 +23,12 @@ unsafe fn list_players(controller: *mut ATBLPlayerController) {
             // Bypass chat capture; player IDs belong only in the local console.
             controller.ClientMessage(&mut FString::from(line), FName::default(), 0.0);
         }
+    }
+    for line in output.lines() {
+        // Log locally; the broadcast bus also distributes to game chat and Discord.
+        sinfo!(target: "chat_log::system", chat = "ServerSay", faction = "System", label = "SYSTEM",
+            chat_kind = "system", source = "Native", sender = "";
+            "{}", line);
     }
     let text: Vec<u16> = output.encode_utf16().chain(Some(0)).collect();
     FWindowsPlatformApplicationMisc::ClipboardCopy(text.as_ptr());
