@@ -49,6 +49,23 @@ pub struct FUObjectArray {
 }
 
 impl FUObjectArray {
+    /// # Safety
+    /// `index` must identify a live object for the duration of the call.
+    #[inline]
+    pub(crate) unsafe fn add_to_root(&self, index: ObjectIndex) {
+        let objects = unsafe { &*self.obj_objects.get() };
+        let item = objects.item_ptr(index).cast_mut();
+        let flags = unsafe { AtomicI32::from_ptr(&raw mut (*item).flags) };
+        const ROOT_SET: i32 = 1 << 30;
+        let mut current = flags.load(Ordering::SeqCst);
+        while current & ROOT_SET == 0 {
+            match flags.compare_exchange(current, current | ROOT_SET, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => break,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
     pub fn objects(&self) -> CriticalSectionGuard<'_, '_, FChunkedFixedUObjectArray> {
         CriticalSectionGuard::lock(&self.obj_objects_critical, &self.obj_objects)
     }
