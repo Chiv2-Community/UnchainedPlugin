@@ -83,7 +83,6 @@ pub fn expand_method(
     let member = method_name.to_string();
     let prefix = format!("__UNCHAINED_EXEC_{class}_{method_name}");
     let resolver = format_ident!("{prefix}_RESOLVER");
-    let arguments = format_ident!("{prefix}_ARGUMENTS");
     let binding = format_ident!("{prefix}_BINDING");
     let descriptor = format_ident!("{prefix}_LISTENERS");
     let dispatch = format_ident!("{prefix}_dispatch");
@@ -166,9 +165,6 @@ pub fn expand_method(
         quote! {
             #(#attributes_cfg)*
             #[allow(non_upper_case_globals)]
-            static #arguments: &[::unchained_macros_kismet::schema::Parameter] = &[#(#parameters),*];
-            #(#attributes_cfg)*
-            #[allow(non_upper_case_globals)]
             static #resolver: ::unchained_macros_core::Resolver<::unchained_macros_kismet::KismetExecResolver<crate::BindingSelector>> = {
                 ::unchained_macros_core::__private::inventory::submit! {
                     &#resolver as &dyn ::unchained_macros_core::__private::ResolverInfo
@@ -176,7 +172,7 @@ pub fn expand_method(
                 ::unchained_macros_core::Resolver {
                     name: concat!(stringify!(#class), "__", #member, "__exec"),
                     implementation: unsafe { ::unchained_macros_kismet::KismetExecResolver::new(
-                        #owner, #member, #arguments, #result_parameter,
+                        #owner, #member, &[#(#parameters),*], #result_parameter,
                     ) },
                     filter: #filter,
                 }
@@ -207,19 +203,7 @@ pub fn expand_method(
             #(#attributes_cfg)*
             #[allow(non_snake_case)]
             unsafe extern "system" fn #dispatch(context: *mut ::core::ffi::c_void, frame: *mut ::core::ffi::c_void, result: *mut ::core::ffi::c_void) {
-                let original: unsafe extern "system" fn(*mut ::core::ffi::c_void, *mut ::core::ffi::c_void, *mut ::core::ffi::c_void) =
-                    unsafe { ::core::mem::transmute(#binding.address().expect("exec trampoline was published").get()) };
-                if !#resolver.implementation.is_observation_thread() {
-                    unsafe { original(context, frame, result); }
-                    return;
-                }
-
-                unsafe {
-                    #resolver.implementation.dispatch_dummy(
-                        frame, #entry,
-                        || original(context, frame, result),
-                    );
-                }
+                unsafe { #descriptor.dispatch(context, frame, result, #entry); }
             }
 
         },
@@ -248,9 +232,7 @@ mod tests {
 
         assert!(output.contains("DummyExecTarget"));
 
-        assert!(output.contains("dispatch_dummy"));
-
-        assert!(output.contains("original (context , frame , result)"));
+        assert!(output.contains(". dispatch (context , frame , result"));
 
         assert!(!output.contains("RawDetour"));
 

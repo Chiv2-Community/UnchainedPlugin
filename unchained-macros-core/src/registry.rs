@@ -54,15 +54,18 @@ impl<T: crate::SupportsDetour> DetourRegistration<T> {
     /// # Safety
     /// `attached` must be fresh, false, and reserved solely for this registration.
     #[doc(hidden)]
-    pub const unsafe fn with_inventory_state(
-        self,
+    pub const unsafe fn new_inventory(
+        name: &'static str,
+        target: &'static T,
+        callback: T::Callback,
+        condition: fn() -> bool,
         attached: &'static AtomicBool,
     ) -> DetourRegistration<T, &'static AtomicBool> {
         DetourRegistration {
-            name: self.name,
-            target: self.target,
-            callback: self.callback,
-            condition: self.condition,
+            name,
+            target,
+            callback,
+            condition,
             attached,
         }
     }

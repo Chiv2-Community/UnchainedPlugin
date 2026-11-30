@@ -156,6 +156,28 @@ type ExecDispatcher = unsafe extern "system" fn(*mut std::ffi::c_void, *mut std:
 
 impl<S: unchained_macros_core::Selector, E: Copy> DummyExecTarget<E, S> {
     /// # Safety
+    /// The arguments must come from this target's live VM invocation and
+    /// `entry` must decode its validated schema.
+    #[doc(hidden)]
+    pub unsafe fn dispatch(
+        &'static self,
+        context: *mut std::ffi::c_void,
+        frame: *mut std::ffi::c_void,
+        result: *mut std::ffi::c_void,
+        entry: crate::observation::EntryCallback,
+    ) {
+        let original: ExecDispatcher =
+            unsafe { std::mem::transmute(self.binding.address().expect("exec trampoline was published").get()) };
+        let forward = || unsafe { original(context, frame, result) };
+        let resolver = &self.binding.resolver.implementation;
+        if resolver.is_observation_thread() {
+            unsafe { resolver.dispatch_dummy(frame, entry, forward) };
+        } else {
+            forward();
+        }
+    }
+
+    /// # Safety
     /// The VM dispatcher must forward the real wrapper and invoke E only with verified live step locals.
     pub const unsafe fn new(
         binding: &'static unchained_macros_core::FunctionBinding<KismetExecResolver<S>>,

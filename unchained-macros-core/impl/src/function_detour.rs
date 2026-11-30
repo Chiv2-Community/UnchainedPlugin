@@ -176,12 +176,11 @@ pub(super) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         #[allow(non_upper_case_globals)]
         static #registration: &dyn ::unchained_macros_core::DetourInfo = {
             #signature_check
-            let registration = ::unchained_macros_core::DetourRegistration::new(
-                stringify!(#ident), #capability, #callback, #condition,
-            );
+            static INITIALIZED: ::core::sync::atomic::AtomicBool = ::core::sync::atomic::AtomicBool::new(false);
             &unsafe {
-                static INITIALIZED: ::core::sync::atomic::AtomicBool = ::core::sync::atomic::AtomicBool::new(false);
-                registration.with_inventory_state(&INITIALIZED)
+                ::unchained_macros_core::DetourRegistration::new_inventory(
+                    stringify!(#ident), #capability, #callback, #condition, &INITIALIZED,
+                )
             }
         };
 
