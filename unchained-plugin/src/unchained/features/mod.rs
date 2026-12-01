@@ -3,6 +3,7 @@ pub use mod_metadata::Mod;
 
 pub mod rcon;
 pub(crate) mod server_browser;
+#[expect(dead_code, reason = "Shared-store startup and native command dispatch are not wired yet.")]
 pub(crate) mod ban_lists;
 #[cfg(feature="mod_management")]
 #[macro_use]
