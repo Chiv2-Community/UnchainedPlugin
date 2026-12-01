@@ -1,7 +1,6 @@
 //! Native source: <https://github.com/EpicGames/UnrealEngine/blob/4.25-plus/Engine/Source/Runtime/Engine/Classes/GameFramework/PlayerState.h>.
 
 use crate::Chivalry2::Engine::APawn;
-use crate::Chivalry2::Engine::APlayerController;
 use crate::Chivalry2::Engine::FUniqueNetIdRepl;
 
 use crate::Chivalry2::Engine::FString;
@@ -77,14 +76,6 @@ impl APlayerState {
     /// UObjectType::from_ptr's game-thread and lifetime requirements apply.
     pub unsafe fn pawn(&self) -> Option<&APawn> {
         APawn::from_ptr(self.pawn_private)
-    }
-
-    /// The owning controller is normally available only on the server.
-    ///
-    /// # Safety
-    /// UObjectType::from_ptr's game-thread and lifetime requirements apply.
-    pub unsafe fn player_controller(&self) -> Option<&APlayerController> {
-        APlayerController::from_ptr(self.base.base.owner)
     }
 
     /// Call native GetPlayerName, including its custom-name handling.

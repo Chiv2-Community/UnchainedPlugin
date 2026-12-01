@@ -34,14 +34,6 @@ pub struct APlayerController {
 
 #[unchained_macros_core::runtime_bindings]
 impl APlayerController {
-    /// Returns None for local players or non-IP transports.
-    ///
-    /// # Safety
-    /// UObjectType::from_ptr's game-thread and lifetime requirements apply.
-    pub unsafe fn ip_connection(&self) -> Option<&UIpConnection> {
-        UIpConnection::from_ptr(self.player)
-    }
-
     /// Calls the generated RPC wrapper through ProcessEvent, not the implementation directly.
     /// Native RPC implementation: `APlayerController::ClientMessage_Implementation`
     ///

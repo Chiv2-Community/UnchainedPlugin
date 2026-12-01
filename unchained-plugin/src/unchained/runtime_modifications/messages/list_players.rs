@@ -87,8 +87,8 @@ unsafe fn player_output(world: Option<&UWorld>) -> String {
 }
 
 unsafe fn player_ip(player: &ATBLPlayerState) -> Option<String> {
-    let controller = player.base.player_controller()?;
-    let connection = controller.ip_connection()?;
+    let controller = APlayerController::from_ptr(player.base.base.base.owner)?;
+    let connection = UIpConnection::from_ptr(controller.player)?;
     Some(connection.remote_addr.as_ref()?.to_native_string(false))
 }
 
