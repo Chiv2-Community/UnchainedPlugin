@@ -12,6 +12,13 @@ pub struct Identity {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ForcedExpiration {
+    pub expired_by: Identity,
+    pub date: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Ban {
     pub offender: Identity,
     pub banned_by: Identity,
@@ -22,6 +29,8 @@ pub struct Ban {
     pub time_of_ban: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ban_duration: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forced_expiration: Option<ForcedExpiration>,
 }
 
 impl Identity {
@@ -32,7 +41,7 @@ impl Identity {
         }
     }
 
-    fn normalize(&mut self) -> Result<(), &'static str> {
+    pub(super) fn normalize(&mut self) -> Result<(), &'static str> {
         if self.name.as_ref().is_some_and(|s| s.len() > 512) || self.network_id.as_ref().is_some_and(|s| s.len() > 512)
         {
             return Err("identity field exceeds limit");
@@ -51,6 +60,12 @@ impl Ban {
     pub fn normalize(&mut self) -> Result<(), &'static str> {
         self.offender.normalize()?;
         self.banned_by.normalize()?;
+        if let Some(forced) = &mut self.forced_expiration {
+            forced.expired_by.normalize()?;
+            if forced.date < self.time_of_ban {
+                return Err("forced expiration precedes ban creation");
+            }
+        }
         if self.offender.playfab_id.is_none() {
             return Err("offender PlayFab ID is required");
         }
@@ -77,7 +92,17 @@ impl Ban {
     }
 
     pub fn is_active(&self, now: DateTime<Utc>) -> bool {
-        self.expiration.is_none_or(|expiration| expiration > now)
+        self.effective_expiration().is_none_or(|expiration| expiration > now)
+    }
+
+    pub fn effective_expiration(&self) -> Option<DateTime<Utc>> {
+        match (
+            self.expiration,
+            self.forced_expiration.as_ref().map(|forced| forced.date),
+        ) {
+            (Some(natural), Some(forced)) => Some(natural.min(forced)),
+            (natural, forced) => natural.or(forced),
+        }
     }
 
     pub fn playfab_id(&self) -> &str {

@@ -50,7 +50,9 @@ pub fn summary(entries: &[Entry], now: DateTime<Utc>) -> String {
             ),
             date(ban.time_of_ban),
             value(ban.ban_duration.as_deref()),
-            ban.expiration.map(date).unwrap_or_else(|| "Permanent".into()),
+            ban.effective_expiration()
+                .map(date)
+                .unwrap_or_else(|| "Permanent".into()),
             if ban.is_active(now) { "Active" } else { "Expired" }.into(),
         ]
     });
@@ -92,6 +94,37 @@ pub fn details(entries: &[Entry], query: &str, now: DateTime<Utc>) -> String {
             (
                 "Expiration",
                 ban.expiration.map(date).unwrap_or_else(|| "Permanent".into()),
+            ),
+            (
+                "Forced expiration",
+                ban.forced_expiration
+                    .as_ref()
+                    .map(|forced| date(forced.date))
+                    .unwrap_or_else(|| "-".into()),
+            ),
+            (
+                "Expired by",
+                value(
+                    ban.forced_expiration
+                        .as_ref()
+                        .and_then(|forced| forced.expired_by.name.as_deref()),
+                ),
+            ),
+            (
+                "Unbanning PlayFab ID",
+                value(
+                    ban.forced_expiration
+                        .as_ref()
+                        .and_then(|forced| forced.expired_by.playfab_id.as_deref()),
+                ),
+            ),
+            (
+                "Unbanning network ID",
+                value(
+                    ban.forced_expiration
+                        .as_ref()
+                        .and_then(|forced| forced.expired_by.network_id.as_deref()),
+                ),
             ),
             ("Status", if ban.is_active(now) { "Active" } else { "Expired" }.into()),
             ("File", cell(&entry.file)),

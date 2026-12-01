@@ -5,7 +5,7 @@ pub mod render;
 
 use chrono::{DateTime, Utc};
 use files::{Change, Entry};
-use model::Ban;
+use model::{Ban, ForcedExpiration, Identity};
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -48,11 +48,26 @@ fn watch_directory(
 #[derive(Default)]
 struct State {
     entries: Vec<Entry>,
-    active: HashMap<String, Option<DateTime<Utc>>>,
+    active: HashMap<String, Vec<Enforcement>>,
     pending: Vec<(u64, Change)>,
     next: u64,
     error: Option<String>,
     ready: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Enforcement {
+    created: DateTime<Utc>,
+    until: Option<DateTime<Utc>>,
+}
+
+impl From<&Ban> for Enforcement {
+    fn from(ban: &Ban) -> Self {
+        Self {
+            created: ban.time_of_ban,
+            until: ban.effective_expiration(),
+        }
+    }
 }
 
 pub struct Snapshot {
@@ -116,16 +131,7 @@ impl BanStore {
                                 state.active.clear();
                                 for entry in &entries {
                                     let id = entry.ban.playfab_id().to_owned();
-                                    state
-                                        .active
-                                        .entry(id)
-                                        .and_modify(|until| {
-                                            *until = match (*until, entry.ban.expiration) {
-                                                (Some(old), Some(new)) => Some(old.max(new)),
-                                                _ => None,
-                                            };
-                                        })
-                                        .or_insert(entry.ban.expiration);
+                                    state.active.entry(id).or_default().push(Enforcement::from(&entry.ban));
                                 }
                                 state.entries = entries;
                                 if let Some((last, _)) = pending.last() {
@@ -198,13 +204,17 @@ impl BanStore {
         self.queue(Change::Ban(ban))
     }
 
-    pub fn unban(&self, playfab_id: &str) -> Result<(), String> {
+    pub fn unban(&self, playfab_id: &str, mut expired_by: Identity) -> Result<(), String> {
         if playfab_id.is_empty() || playfab_id.len() > 64 || !playfab_id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Invalid PlayFab ID".into());
         }
+        expired_by.normalize()?;
         self.queue(Change::Unban {
             playfab_id: playfab_id.to_ascii_uppercase(),
-            time: Utc::now(),
+            forced_expiration: ForcedExpiration {
+                expired_by,
+                date: Utc::now(),
+            },
         })
     }
 
@@ -217,18 +227,26 @@ impl BanStore {
             return Err(state.error.clone().unwrap_or_else(|| "Ban lists are loading".into()));
         }
         let id = playfab_id.to_ascii_uppercase();
-        let mut active = state
-            .active
-            .get(&id)
-            .is_some_and(|until| until.is_none_or(|until| until > now));
+        let mut active = state.active.get(&id).cloned().unwrap_or_default();
         for (_, change) in &state.pending {
             match change {
-                Change::Ban(ban) if ban.playfab_id() == id => active |= ban.is_active(now),
-                Change::Unban { playfab_id, .. } if playfab_id == &id => active = false,
+                Change::Ban(ban) if ban.playfab_id() == id => active.push(Enforcement::from(ban)),
+                Change::Unban {
+                    playfab_id,
+                    forced_expiration,
+                } if playfab_id == &id => {
+                    for ban in &mut active {
+                        if ban.created <= forced_expiration.date
+                            && ban.until.is_none_or(|until| until > forced_expiration.date)
+                        {
+                            ban.until = Some(forced_expiration.date);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
-        Ok(active)
+        Ok(active.iter().any(|ban| ban.until.is_none_or(|until| until > now)))
     }
 
     pub fn snapshot(&self) -> Result<Snapshot, String> {
