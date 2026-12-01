@@ -780,6 +780,143 @@ fn ban_types_serialize_as_account_or_ip() {
 }
 
 #[test]
+fn history_shows_four_columns_and_all_ban_states_newest_first() {
+    let now = Utc::now();
+    let mut permanent = ban("ABC");
+    permanent.time_of_ban = now - TimeDelta::hours(3);
+    permanent.banned_by.name = Some("First moderator".into());
+    permanent.reason = None;
+    let mut expired = ban("ABC");
+    expired.time_of_ban = now - TimeDelta::hours(2);
+    expired.expiration = Some(expired.time_of_ban + TimeDelta::hours(1));
+    expired.banned_by.name = Some("Second moderator".into());
+    expired.reason = Some("Old reason".into());
+    let mut unbanned = ban("ABC");
+    unbanned.time_of_ban = now - TimeDelta::hours(1);
+    unbanned.expiration = Some(unbanned.time_of_ban + TimeDelta::hours(12));
+    unbanned.ban_duration = Some("12 hours".into());
+    unbanned.banned_by.name = Some("Third moderator".into());
+    unbanned.reason = Some("Original\nreason\x1b".into());
+    unbanned.forced_expiration = Some(ForcedExpiration {
+        expired_by: Identity::console(),
+        date: now,
+        reason: Some("Appeal accepted".into()),
+    });
+    let entries = vec![
+        files::Entry {
+            file: "First.ljson".into(),
+            ban: permanent,
+        },
+        files::Entry {
+            file: "Second.ljson".into(),
+            ban: expired,
+        },
+        files::Entry {
+            file: "Third.ljson".into(),
+            ban: unbanned,
+        },
+    ];
+    let output = ban_lists::render::history(&entries, "abc");
+    let lines: Vec<_> = output.lines().collect();
+    assert_eq!(lines.len(), 4);
+    assert_eq!(
+        lines[0].split_whitespace().collect::<Vec<_>>(),
+        ["Banned", "by", "Reason", "Date", "Duration"]
+    );
+    assert!(lines[1].contains("Third moderator"));
+    assert!(lines[1].contains("Original reason "));
+    assert!(lines[1].contains("12 hours"));
+    assert!(lines[2].contains("Second moderator"));
+    assert!(lines[2].contains("1h"));
+    assert!(lines[3].contains("First moderator"));
+    assert!(lines[3].contains("Permanent"));
+    for entry in &entries {
+        assert!(output.contains(&entry.ban.time_of_ban.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)));
+    }
+    for private in [
+        "ABC",
+        "network-at-ban",
+        "192.0.2.1",
+        "First.ljson",
+        "Appeal accepted",
+        "\x1b",
+    ] {
+        assert!(!output.contains(private), "{private}");
+    }
+    assert_eq!(ban_lists::render::history(&entries, "PLAYER"), output);
+    assert_eq!(ban_lists::render::history(&entries, "192.0.2.1"), output);
+    assert_eq!(ban_lists::render::history(&entries, "missing"), "No matching bans.");
+    assert_eq!(ban_lists::render::history(&entries, ""), "No matching bans.");
+}
+
+#[test]
+fn history_limits_output_and_reports_truncation() {
+    let now = Utc::now();
+    let entries: Vec<_> = (0..201)
+        .rev()
+        .map(|i| {
+            let mut record = ban("ABC");
+            record.time_of_ban = now - TimeDelta::seconds(i);
+            record.reason = Some(format!("reason-{i:03}"));
+            files::Entry {
+                file: "A.ljson".into(),
+                ban: record,
+            }
+        })
+        .collect();
+    let output = ban_lists::render::history(&entries, "ABC");
+    assert_eq!(output.lines().count(), 202);
+    assert!(output.lines().nth(1).unwrap().contains("reason-000"));
+    assert!(output.contains("reason-199"));
+    assert!(!output.contains("reason-200"));
+    assert!(output.ends_with("Showing 200 of 201 matching bans."));
+}
+
+#[test]
+fn history_command_parses_names_ids_and_ips_and_reads_the_store() {
+    use ban_lists::commands::HistoryCommand;
+    let dir = tempfile::tempdir().unwrap();
+    let store = BanStore::start(dir.path().into(), "A").unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    let mut record = ban("ABC");
+    record.offender.name = Some("Player One".into());
+    store.ban(record).unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    for command in [
+        "banhistory abc",
+        "BANHISTORY Player One",
+        " banhistory   \"Player One\"  ",
+        "banhistory ::ffff:c000:201",
+    ] {
+        let output = HistoryCommand::parse(command)
+            .unwrap()
+            .unwrap()
+            .execute(&store)
+            .unwrap();
+        assert!(output.contains("Moderator"));
+        assert!(output.contains("Controlled test"));
+    }
+    for command in [
+        "banhistory",
+        "banhistory   ",
+        "banhistory \"\"",
+        "banhistory \"Player One",
+    ] {
+        assert!(HistoryCommand::parse(command).is_err(), "{command}");
+    }
+    assert!(HistoryCommand::parse(&format!("banhistory {}", "x".repeat(513))).is_err());
+    assert!(HistoryCommand::parse("ListPlayers").unwrap().is_none());
+    assert_eq!(
+        HistoryCommand::parse("banhistory unknown")
+            .unwrap()
+            .unwrap()
+            .execute(&store)
+            .unwrap(),
+        "No matching bans."
+    );
+}
+
+#[test]
 fn ip_commands_reject_ambiguous_targets_and_bad_durations_before_mutation() {
     use ban_lists::commands::IpCommand;
     for command in [

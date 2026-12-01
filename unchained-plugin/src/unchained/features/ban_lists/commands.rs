@@ -1,4 +1,4 @@
-//! IP command parsing and execution. Callers must authorize the invoking actor first.
+//! Moderation command handlers. Callers must authorize the invoking actor first.
 use super::{
     model::{Ban, BanType, Identity},
     BanStore,
@@ -34,6 +34,40 @@ fn reason(input: &str) -> Result<Option<String>, String> {
         return Err("Reason exceeds 4096 UTF-8 bytes".into());
     }
     Ok((!input.is_empty()).then(|| input.to_owned()))
+}
+
+pub struct HistoryCommand {
+    query: String,
+}
+
+impl HistoryCommand {
+    pub fn parse(input: &str) -> Result<Option<Self>, String> {
+        let (command, query) = word(input);
+        if !command.eq_ignore_ascii_case("banhistory") {
+            return Ok(None);
+        }
+        let query = query.trim();
+        let query = if let Some(quoted) = query.strip_prefix('"') {
+            quoted.strip_suffix('"').ok_or("Unterminated player name quote")?
+        } else {
+            query
+        };
+        if query.trim().is_empty() || query.len() > 512 {
+            return Err("Usage: banhistory <player name, PlayFab ID, or IP>".into());
+        }
+        Ok(Some(Self {
+            query: query.to_owned(),
+        }))
+    }
+
+    /// Return private moderation output after the caller's permission check.
+    pub fn execute(self, store: &BanStore) -> Result<String, String> {
+        let snapshot = store.snapshot()?;
+        if let Some(error) = snapshot.error {
+            return Err(error);
+        }
+        Ok(super::render::history(&snapshot.entries, &self.query))
+    }
 }
 
 impl IpCommand {

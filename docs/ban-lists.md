@@ -1,6 +1,6 @@
 # Shared ban lists
 
-The store, CLI parsing, and IP command handlers are implemented. Native command
+The store, CLI parsing, and moderation command handlers are implemented. Native command
 dispatch, host startup, peer-address capture, and login enforcement are not yet
 connected to this store.
 
@@ -11,6 +11,21 @@ connected to this store.
 - The override replaces the directory, not the `<saveddirsuffix>.ljson` filename.
 - Load and watch every `.ljson` file in the selected directory. Servers share
   updates only when they select the same directory.
+
+## Ban history
+
+`banhistory <player name, PlayFab ID, or IP>` returns one four-column table:
+**Banned by**, **Reason**, **Date**, **Duration**.
+
+- Match names and PlayFab IDs exactly, ignoring case; names can contain spaces
+  and may be quoted. IP matching uses the same normalization as `bandetails`.
+- Include active, expired, and manually unbanned records from all loaded files,
+  newest first. Show at most 200 records and report truncation when needed.
+- Show the original ban reason/duration, not the unban reason or shortened
+  enforcement period. Derive duration from original expiration if no duration
+  text exists; no original expiration means permanent.
+- The parser, handler, and renderer are implemented; native dispatch remains
+  pending. Route this private output only to authorized moderation consoles.
 
 ## IP snapshots and bans
 
@@ -109,6 +124,7 @@ server list when community mode is enabled.
 - Attach `IpCommand::parse`/`execute` after permission validation for local
   console/RCON and remote administrators. Capture the actor before queuing;
   never expose unauthenticated command execution or public moderation output.
+- Attach `HistoryCommand::parse`/`execute` at the same authorized dispatch boundary.
 - Verify native kick behavior for `BanByIp` and disconnect all matching live
   connections when the command succeeds.
 - Live-test console and authorized/unauthorized remote commands, offline targets,
