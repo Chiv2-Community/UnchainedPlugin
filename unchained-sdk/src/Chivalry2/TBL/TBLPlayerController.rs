@@ -4,13 +4,53 @@
 use crate::Chivalry2::Engine::FPrimaryAssetId;
 use crate::Chivalry2::Engine::FString;
 use crate::Chivalry2::Engine::FText;
+#[cfg(feature = "server_registration")]
+use crate::Chivalry2::Engine::FUniqueNetIdRepl;
 use crate::Chivalry2::Engine::TSubclassOfAInventoryItem;
 use crate::Chivalry2::Engine::TSubclassOfATBLCharacter;
 use crate::Chivalry2::Engine::TSubclassOfULoadoutSelection;
 use crate::Chivalry2::TBL::ATBLPlayerState;
 use crate::Chivalry2::TBL::FOwnershipResponse;
 use crate::PlatformType;
+use binary_bloodhound::BinaryMatcher;
+use patternsleuth::MemoryTrait;
 use std::os::raw::c_void;
+
+// The client RPC wrapper dispatches through the controller's ProcessEvent
+// override; intercepting UObject::ProcessEvent is too late to prevent sending.
+// Resolve its FName cache from the registered name, then the wrapper reference.
+define_custom_resolver!(ATBLPlayerController__ServerSubmitIdToken, {
+    BinaryMatcher::capture_patterns([
+        "41 B8 01 00 00 00 48 8D 15 [ ?? ?? ?? ?? ] 48 8D 0D [ ?? ?? ?? ?? ] E9 ?? ?? ?? ??",
+    ])?
+    .with_context()
+    .try_map_filter(|(ctx, node)| {
+        let name = ctx.image().memory.read_wstring(node.captures[0].rip4()?)?;
+        if name != "ServerSubmitIdToken" {
+            return Ok(None);
+        }
+        Ok(Some(node.captures[1].rip4()?))
+    })
+    .try_flat_map(|node| {
+        let cache = *node.value;
+        Ok(
+            BinaryMatcher::capture_patterns(["48 8B 15 [ ?? ?? ?? ?? ]"])?.try_map_filter(move |reference| {
+                Ok((reference.captures[0].rip4()? == cache).then_some(reference.captures[0].address - 3))
+            }),
+        )
+    })
+    .root_functions()
+    .addresses()
+    .with_context()
+    .try_map_filter(|(ctx, node)| {
+        let prefix = ctx.image().memory.array::<3>(*node.value)?;
+        Ok((prefix == [0x4c, 0x8b, 0xdc]).then_some(*node.value))
+    })
+    .ensure_one()
+});
+define_pattern_resolver!(ATBLPlayerController__ServerSetPlatformOSSUniqueId_Implementation, [
+    "48 89 5C 24 08 57 48 83 EC 20 48 8B 99 60 02 00 00 48 8B FA 48 85 DB 74 2F E8 ?? ?? ?? ?? 48 8B 4B 10 4C 8D 40 30"
+]);
 
 // The reflected exec wrapper tail-jumps to ListPlayers; Kismet recovery rejects external tail branches.
 define_pattern_resolver!(ATBLPlayerController__ListPlayers, [
@@ -63,6 +103,15 @@ pub struct ATBLPlayerController {
 
 #[unchained_macros_core::runtime_bindings]
 impl ATBLPlayerController {
+    /// Native reflected RPC wrapper, not its server implementation. The FString
+    /// is borrowed and copied by the wrapper before ProcessEvent dispatch.
+    /// Confirmed at current Steam/EGS entry 0x141c65310; absent from the old SDK header.
+    #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSubmitIdToken)]
+    pub unsafe fn ServerSubmitIdToken(self: *mut Self, token: *const FString) {}
+    #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSetPlatformOSSUniqueId_Implementation)]
+    pub unsafe fn ServerSetPlatformOSSUniqueId_Implementation(self: *mut Self, id: *const FUniqueNetIdRepl) {}
     /// # Safety
     /// Call on the game thread with a live controller.
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ListPlayers)]

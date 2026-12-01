@@ -25,8 +25,32 @@ pub(crate) unsafe fn pre_login_detour(
 ) {
     let this_ptr = this;
     let options_string = unsafe { options.as_ref() }
+        .filter(|o| !(cli_args().require_signed_admission || cli_args().validated_player_identity) || o.len() <= 16 * 1024 + 1)
         .and_then(|o| o.copy_to_string().ok())
         .unwrap_or_else(|| "<empty-string>".to_string());
+
+    if cli_args().require_signed_admission || cli_args().validated_player_identity {
+        #[cfg(feature = "server_registration")]
+        let accepted = if cli_args().validated_player_identity {
+            // Verify against cached keys/lease now; consume only at completion.
+            globals().registration.lock().ok().and_then(|registration| {
+                registration.as_ref()?.verify_admission_options(&options_string).ok()
+            }).is_some()
+        } else {
+            globals().registration.lock().ok().is_some_and(|registration| {
+                registration.as_ref().is_some_and(|r| r.accepts(&options_string))
+            })
+        };
+        #[cfg(not(feature = "server_registration"))]
+        let accepted = false;
+        if !accepted {
+            // Native PreLogin supplies this output by reference.
+            if let Some(error) = unsafe { error_message.as_mut() } {
+                *error = FString::from("A valid signed browser admission is required.");
+            }
+            return;
+        }
+    }
 
     if !cfg!(feature = "server_registration")
         || !cli_args().use_backend_banlist

@@ -38,7 +38,7 @@ pub(crate) unsafe fn load_front_end_map_detour(
     }
     let map_url = format!("Frontend{password}{rcon}{startup}");
     #[cfg(feature = "verbose_hooks")]
-    sinfo!("{}", map_url);
+    sinfo!("Loading frontend map");
     let mut map_url = unchained_sdk::Chivalry2::Engine::FString::from(map_url.as_str());
     unsafe { this.LoadFrontEndMap(&mut map_url) }
 }

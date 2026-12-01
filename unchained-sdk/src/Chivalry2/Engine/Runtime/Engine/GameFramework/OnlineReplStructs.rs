@@ -2,7 +2,14 @@
 
 use crate::Chivalry2::Engine::*;
 
+#[cfg(feature = "server_registration")]
+use crate::Chivalry2::Plugins::OnlineSubsystemPlayFab::IdentityInterop::OnlineSharedPtr;
 use std::os::raw::c_void;
+
+define_pattern_resolver!(
+    FUniqueNetIdRepl__SetUniqueNetId,
+    ["48 89 5C 24 10 57 48 83 EC 30 48 8B D9 C7 41 20 00 00 00 00 48 83 C1 18 48 8B FA 83 79 0C 00 74 07 33 D2"]
+);
 
 #[unchained_macros_core::runtime_bindings]
 #[repr(C)]
@@ -26,4 +33,11 @@ impl FUniqueNetIdRepl {
         }
         Some(object.to_native_string())
     }
+}
+
+#[cfg(feature = "server_registration")]
+#[unchained_macros_core::runtime_bindings]
+impl FUniqueNetIdRepl {
+    #[unchained_macros_core::bind_resolved_func(FUniqueNetIdRepl__SetUniqueNetId)]
+    pub unsafe fn SetUniqueNetId(self: *mut Self, id: *const OnlineSharedPtr) {}
 }

@@ -104,6 +104,29 @@ fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
             serror!("Failed to initialize native runtime: {error}");
             std::process::exit(-67);
         });
+    if cli_args().validated_player_identity {
+        #[cfg(not(feature = "server_registration"))]
+        {
+            serror!("Validated player identity requires the server_registration feature");
+            std::process::exit(-67);
+        }
+        #[cfg(feature = "server_registration")]
+        {
+            use unchained::runtime_modifications::networking::validated_identity;
+            if !validated_identity::host_hooks_available()
+                || !unchained_macros_core::detour_is_attached("client_travel_internal_detour")
+                || !unchained_macros_core::detour_is_attached("pre_login_detour") {
+                serror!("Required validated identity hooks did not attach");
+                std::process::exit(-67);
+            }
+        }
+    }
+    if cli_args().require_signed_admission
+        && !unchained_macros_core::detour_is_attached("pre_login_detour")
+    {
+        serror!("Required signed-admission hook did not attach");
+        std::process::exit(-67);
+    }
     *POST_ENGINE_INIT.lock().expect("post-init callback") = Some(callback);
     sinfo!("Applied patches and hooks in preinit");
 }

@@ -6,6 +6,7 @@
 #[derive(Debug)]
 pub struct AActor {
     #[inherit]
+    #[vtable(offset(0x4b0); GetNetConnection(self: *const Self) -> *const crate::Chivalry2::Engine::UNetConnection;)]
     pub base: crate::Chivalry2::Engine::UObject,
     _private: [u8; 0x230],
 }

@@ -1,0 +1,102 @@
+# Signed admission and validated PlayFab identity
+
+`--validated-player-identity` enables signed native browser joins and
+authoritative PlayFab identity. It requires `server_registration` (default).
+Hosts also need `--register`. Both sides use `--server-browser-backend` as the
+sole issuer URL.
+
+Direct console joins (`open IP:port`, or `open IP` with default port 7777)
+use the same proof/JWT flow. The client obtains its PlayFab ID from the local
+PlayerState and verifies account control through PlayFab before issuance.
+Existing ticket/name options are discarded. Local map travel stays native.
+The shared engine `SetClientTravel` hook covers console `open`, which bypasses
+the controller's browser-travel wrapper. A scoped bypass prevents a resumed
+signed join from issuing twice.
+
+## Trust boundary
+
+- The client uses its PlayFab session only with fixed PlayFab HTTPS APIs.
+  It publishes a short-lived account-control commitment; the independent
+  backend verifier reads that public field directly from PlayFab.
+- The backend issues a version-2 RS256 JWT with the verified PlayFab ID in `sub`,
+  exact issuer, registration-specific audience, purpose, timestamps and random
+  `jti`. Lifetime is at most 60 seconds.
+- No EOS proof, Steam mapping, account pin or account database is involved.
+  The backend does not retain issued admissions. Old EOS-login and opaque
+  ticket endpoints have been deleted.
+- PlayFab control does not establish storefront linkage or game ownership.
+  EOS/network IDs remain networking data, not authenticated authorization keys.
+
+The plugin pins admission SDK/backend revision `c7edf3a`. The released
+`v1.3.0-alpha.3` SDK remains the registration transport.
+
+## Host enforcement
+
+`PreLogin` verifies the JWT and registration lease locally using cached JWKS.
+It requires the login's single PlayFab option to equal the verified subject.
+No token is consumed yet and no network request runs on the game thread.
+
+Native identity completion revalidates and atomically consumes the admission
+and verifies the live connection/PlayerState witness.
+It constructs and assigns only the verified PlayFab ID. The existing network
+ID is not replaced. Platform IDs are not authorization evidence.
+
+After verified completion, host-side native setters freeze all three identity
+fields. The platform-ID server RPC is blocked throughout full mode.
+Server-to-client property replication remains enabled. Required hooks fail
+startup if unavailable.
+
+The native `ServerSubmitIdToken` wrapper is suppressed before RPC dispatch,
+so it does not disclose an EOS provider proof to the joining host. There is no
+EOS token-capture hook or backend EOS verification.
+
+Replay state stays on the host: bounded random `jti` values and expiry times,
+never raw JWTs. Key refresh and lease pause/renewal retain it. New host processes
+must use fresh registration UUIDs.
+
+## Scope
+
+Ban commands, PlayFab-keyed session bans, and persistent shared ban lists belong
+to a separate dependent change. This change leaves native ban behavior intact;
+it does not enforce bans using the verified PlayFab subject.
+
+The older `--require-signed-admission` flag remains gate-only; it consumes at
+`PreLogin` and does not enable verified native identity.
+
+## Credential handling
+
+Travel is rebuilt from destination, canonical PlayFab ID and admission JWT.
+Arbitrary original options are not forwarded. Native Unreal login may add
+its own fields. Do not log request bodies, credentials or JWTs.
+
+The admission is a short-lived bearer credential. Replay detection does not
+prevent the first use of a stolen admission.
+
+## Validation
+
+- Backend: 653 tests passed, 5 skipped after removal of obsolete endpoints.
+- Plugin: 85 host integration tests passed, one protocol smoke ignored in the
+  default run and passed separately against the real backend signer/JWKS.
+- Windows builds passed with registration enabled and disabled.
+- Binary SHA-256:
+  - Steam: `d82b5eaa122aaee15366499bbce34e325741fecd06d6b7b5490fc650b5afb48b`
+  - Epic: `43f864ae0c7af4f14b995ca4d59a17cdeed67ff66b7978a67831ff4066a6fd48`
+
+The PlayFab-only Steam browser join passed, with verified PlayFab replication,
+unchanged network IDs and provider-token RPC suppression on the original combined
+branch. Those live tests predate the PR split; no post-split live game test has
+been run. Ban-test evidence is excluded from this identity-only change.
+
+The earlier version-1 Steam/Epic browser joins and Epic same-process reconnect
+passed, including EOS-token RPC suppression, but do not validate this
+PlayFab-only change. Direct `open` joins, Epic joins and spoof attempts remain
+to validate.
+Same-process UI leave/rejoin is user-operated.
+
+Protocol smoke:
+
+```sh
+CARGO_TARGET_DIR=/path/to/isolated/host-target \
+  /path/to/backend/.venv/bin/python scripts/validate-signed-admission.py \
+  --backend /path/to/backend --output /path/to/new/private/run-directory
+```
