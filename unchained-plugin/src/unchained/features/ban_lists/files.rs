@@ -1,0 +1,235 @@
+//! Atomic LJSON updates serialized across processes by one directory lock.
+use super::model::Ban;
+use chrono::{DateTime, Utc};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+pub const MAX_FILES: usize = 1024;
+pub const MAX_ENTRIES: usize = 100_000;
+const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_DIRECTORY_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_LINE_BYTES: usize = 16 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub file: String,
+    pub ban: Ban,
+}
+
+#[derive(Clone, Debug)]
+pub enum Change {
+    Ban(Ban),
+    Unban { playfab_id: String, time: DateTime<Utc> },
+}
+
+pub fn filename(suffix: &str) -> Result<String, String> {
+    let device = suffix.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    if suffix.is_empty()
+        || suffix.len() > 128
+        || suffix.ends_with(['.', ' '])
+        || suffix.chars().any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+        || matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (device.len() == 4
+            && (device.starts_with("COM") || device.starts_with("LPT"))
+            && matches!(device.as_bytes()[3], b'1'..=b'9'))
+    {
+        return Err("Saved directory suffix is not a safe ban-list filename".into());
+    }
+    Ok(format!("{suffix}.ljson"))
+}
+
+pub fn lock(directory: &Path) -> Result<File, String> {
+    fs::create_dir_all(directory).map_err(|_| "Cannot create ban-list directory")?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(".ban-lists.lock"))
+        .map_err(|_| "Cannot open ban-list lock")?;
+    file.try_lock()
+        .map_err(|_| "Ban-list directory is locked by another writer")?;
+    Ok(file)
+}
+
+fn error(file: &str, line: usize, reason: &str) -> String {
+    format!("Ban list {file}, line {line}: {reason}")
+}
+
+pub fn read(directory: &Path) -> Result<BTreeMap<String, Vec<Ban>>, String> {
+    let mut result = BTreeMap::new();
+    let mut count = 0;
+    let mut total_bytes = 0;
+    for entry in fs::read_dir(directory).map_err(|_| "Cannot read ban-list directory")? {
+        let entry = entry.map_err(|_| "Cannot read ban-list directory entry")?;
+        let path = entry.path();
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ljson")) {
+            continue;
+        }
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "Invalid ban-list filename")?;
+        if !entry.file_type().map_err(|_| "Cannot inspect ban list")?.is_file() {
+            return Err(format!("Ban list {name} is not a regular file"));
+        }
+        if result.len() >= MAX_FILES {
+            return Err("Too many ban-list files".into());
+        }
+        let mut bytes = Vec::new();
+        File::open(&path)
+            .map_err(|_| format!("Cannot open ban list {name}"))?
+            .take(MAX_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| format!("Cannot read ban list {name}"))?;
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err(format!("Ban list {name} exceeds size limit"));
+        }
+        total_bytes += bytes.len() as u64;
+        if total_bytes > MAX_DIRECTORY_BYTES {
+            return Err("Ban-list directory exceeds size limit".into());
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|_| format!("Ban list {name} is not UTF-8"))?;
+        let mut bans = Vec::new();
+        for (line, text) in text.lines().enumerate() {
+            if text.trim().is_empty() {
+                continue;
+            }
+            if text.len() > MAX_LINE_BYTES {
+                return Err(error(&name, line + 1, "record exceeds size limit"));
+            }
+            let mut ban: Ban = serde_json::from_str(text).map_err(|_| error(&name, line + 1, "invalid JSON record"))?;
+            ban.normalize().map_err(|reason| error(&name, line + 1, reason))?;
+            count += 1;
+            if count > MAX_ENTRIES {
+                return Err("Too many ban records".into());
+            }
+            bans.push(ban);
+        }
+        result.insert(name, bans);
+    }
+    Ok(result)
+}
+
+pub fn entries(files: &BTreeMap<String, Vec<Ban>>) -> Vec<Entry> {
+    let mut entries: Vec<_> = files
+        .iter()
+        .flat_map(|(file, bans)| {
+            bans.iter().map(move |ban| Entry {
+                file: file.clone(),
+                ban: ban.clone(),
+            })
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        b.ban
+            .time_of_ban
+            .cmp(&a.ban.time_of_ban)
+            .then_with(|| a.file.cmp(&b.file))
+    });
+    entries
+}
+
+pub fn apply(files: &mut BTreeMap<String, Vec<Ban>>, own_file: &str, changes: &[Change]) {
+    for change in changes {
+        match change {
+            Change::Ban(ban) => {
+                let records = files.entry(own_file.to_owned()).or_default();
+                // Makes retries after an ambiguous write idempotent.
+                if !records.iter().any(|existing| {
+                    existing.time_of_ban == ban.time_of_ban
+                        && existing.offender == ban.offender
+                        && existing.banned_by == ban.banned_by
+                        && existing.reason == ban.reason
+                        && existing.ban_duration == ban.ban_duration
+                }) {
+                    records.push(ban.clone());
+                }
+            }
+            Change::Unban { playfab_id, time } => {
+                for ban in files
+                    .values_mut()
+                    .flatten()
+                    .filter(|ban| ban.playfab_id() == playfab_id && ban.is_active(*time))
+                {
+                    // Retain the audit record while ending enforcement.
+                    ban.expiration = Some((*time).max(ban.time_of_ban));
+                }
+            }
+        }
+    }
+}
+
+fn encode(bans: &[Ban]) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    for ban in bans {
+        let line = serde_json::to_vec(ban).map_err(|_| "Cannot encode ban record")?;
+        if line.len() > MAX_LINE_BYTES {
+            return Err("Ban record exceeds size limit".into());
+        }
+        bytes.extend_from_slice(&line);
+        bytes.push(b'\n');
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err("Ban list exceeds size limit".into());
+        }
+    }
+    Ok(bytes)
+}
+
+fn write(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let temporary = directory.join(format!(".{name}.{}.tmp", std::process::id()));
+    let result = (|| -> io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, directory.join(name))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result.map_err(|_| format!("Cannot save ban list {name}"))
+}
+
+pub fn update(directory: &Path, own_file: &str, changes: &[Change]) -> Result<Vec<Entry>, String> {
+    let _lock = lock(directory)?;
+    let original = read(directory)?;
+    let mut next = original.clone();
+    apply(&mut next, own_file, changes);
+    if next.len() > MAX_FILES || next.values().map(Vec::len).sum::<usize>() > MAX_ENTRIES {
+        return Err("Ban-list capacity exceeded".into());
+    }
+    // Validate every output before replacing any file.
+    let encoded: BTreeMap<_, _> = next
+        .iter()
+        .map(|(name, bans)| encode(bans).map(|bytes| (name, bytes)))
+        .collect::<Result<_, _>>()?;
+    let total_bytes: u64 = encoded.values().map(|bytes| bytes.len() as u64).sum();
+    if total_bytes > MAX_DIRECTORY_BYTES {
+        return Err("Ban-list directory exceeds size limit".into());
+    }
+    for (name, bans) in &next {
+        if original.get(name) != Some(bans) {
+            write(directory, name, &encoded[name])?;
+        }
+    }
+    Ok(entries(&next))
+}
+
+pub fn default_directory() -> Option<PathBuf> {
+    Some(
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+            .join("Chivalry 2")
+            .join("unchained")
+            .join("hosting")
+            .join("ban-lists"),
+    )
+}

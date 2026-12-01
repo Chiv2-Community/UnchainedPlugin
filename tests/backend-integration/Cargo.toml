@@ -45,7 +45,16 @@ testcontainers = { workspace = true, optional = true }
 name = "game_admission"
 path = "game_admission.rs"
 
+[[test]]
+name = "ban_lists"
+path = "ban_lists.rs"
+
 [dev-dependencies]
+chrono.workspace = true
+notify.workspace = true
+humantime.workspace = true
+tabled.workspace = true
+tempfile = "3"
 admission-sdk.workspace = true
 base64.workspace = true
 jsonwebtoken = { version = "9.3", default-features = false }

@@ -1,0 +1,103 @@
+use super::files::Entry;
+use chrono::{DateTime, SecondsFormat, Utc};
+use tabled::{
+    builder::Builder,
+    settings::{Alignment, Padding, Style},
+};
+
+fn cell(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+fn value(text: Option<&str>) -> String {
+    text.filter(|s| !s.is_empty()).map(cell).unwrap_or_else(|| "-".into())
+}
+fn date(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+fn table(rows: impl IntoIterator<Item = Vec<String>>) -> String {
+    let mut builder = Builder::default();
+    for row in rows {
+        builder.push_record(row);
+    }
+    let mut table = builder.build();
+    table.with((Style::blank(), Alignment::left(), Padding::new(0, 1, 0, 0)));
+    table.to_string()
+}
+pub fn summary(entries: &[Entry], now: DateTime<Utc>) -> String {
+    let header = [
+        "Offender",
+        "Banned by",
+        "Reason",
+        "Ban date",
+        "Duration",
+        "Expiration",
+        "Status",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let rows = entries.iter().take(200).map(|entry| {
+        let ban = &entry.ban;
+        vec![
+            value(ban.offender.name.as_deref().or(ban.offender.playfab_id.as_deref())),
+            value(ban.banned_by.name.as_deref()),
+            cell(
+                &ban.reason
+                    .as_deref()
+                    .unwrap_or("-")
+                    .chars()
+                    .take(100)
+                    .collect::<String>(),
+            ),
+            date(ban.time_of_ban),
+            value(ban.ban_duration.as_deref()),
+            ban.expiration.map(date).unwrap_or_else(|| "Permanent".into()),
+            if ban.is_active(now) { "Active" } else { "Expired" }.into(),
+        ]
+    });
+    format!(
+        "Bans: {} (showing up to 200)\n{}",
+        entries.len(),
+        table(std::iter::once(header).chain(rows))
+    )
+}
+pub fn details(entries: &[Entry], query: &str, now: DateTime<Utc>) -> String {
+    let matches: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            entry.ban.playfab_id().eq_ignore_ascii_case(query)
+                || entry
+                    .ban
+                    .offender
+                    .name
+                    .as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(query))
+        })
+        .collect();
+    if matches.is_empty() {
+        return "No matching bans.".into();
+    }
+    let mut output = format!("Matching bans: {} (showing up to 200)\n", matches.len());
+    for entry in matches.into_iter().take(200) {
+        let ban = &entry.ban;
+        let fields = [
+            ("Offender", value(ban.offender.name.as_deref())),
+            ("Offender PlayFab ID", value(ban.offender.playfab_id.as_deref())),
+            ("Offender network ID", value(ban.offender.network_id.as_deref())),
+            ("Banned by", value(ban.banned_by.name.as_deref())),
+            ("Admin PlayFab ID", value(ban.banned_by.playfab_id.as_deref())),
+            ("Admin network ID", value(ban.banned_by.network_id.as_deref())),
+            ("Reason", value(ban.reason.as_deref())),
+            ("Ban date", date(ban.time_of_ban)),
+            ("Duration", value(ban.ban_duration.as_deref())),
+            (
+                "Expiration",
+                ban.expiration.map(date).unwrap_or_else(|| "Permanent".into()),
+            ),
+            ("Status", if ban.is_active(now) { "Active" } else { "Expired" }.into()),
+            ("File", cell(&entry.file)),
+        ];
+        output.push_str(&table(fields.into_iter().map(|(key, value)| vec![key.into(), value])));
+        output.push('\n');
+    }
+    output
+}

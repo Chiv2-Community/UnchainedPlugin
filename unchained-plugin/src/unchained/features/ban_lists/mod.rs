@@ -1,0 +1,281 @@
+//! Shared, host-local PlayFab bans. Game-thread calls perform no filesystem I/O.
+pub mod files;
+pub mod model;
+pub mod render;
+
+use chrono::{DateTime, Utc};
+use files::{Change, Entry};
+use model::Ban;
+use notify::{EventKind, RecursiveMode, Watcher};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, SyncSender},
+        Arc, Mutex,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+const MAX_PENDING: usize = 1024;
+
+fn watch_directory(
+    directory: &Path,
+    wake: SyncSender<()>,
+    failed: Arc<AtomicBool>,
+) -> notify::Result<notify::RecommendedWatcher> {
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.is_err() {
+            failed.store(true, Ordering::Release);
+        }
+        let relevant = event.as_ref().map_or(true, |event| {
+            !matches!(event.kind, EventKind::Access(_))
+                && event
+                    .paths
+                    .iter()
+                    .any(|path| path.is_dir() || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ljson")))
+        });
+        if relevant {
+            let _ = wake.try_send(());
+        }
+    })?;
+    watcher.watch(directory, RecursiveMode::NonRecursive)?;
+    Ok(watcher)
+}
+
+#[derive(Default)]
+struct State {
+    entries: Vec<Entry>,
+    active: HashMap<String, Option<DateTime<Utc>>>,
+    pending: Vec<(u64, Change)>,
+    next: u64,
+    error: Option<String>,
+    ready: bool,
+}
+
+pub struct Snapshot {
+    pub entries: Vec<Entry>,
+    pub pending: usize,
+    pub error: Option<String>,
+}
+
+pub struct BanStore {
+    state: Arc<Mutex<State>>,
+    wake: SyncSender<()>,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    own_file: String,
+}
+
+impl BanStore {
+    pub fn start(directory: PathBuf, suffix: &str) -> Result<Self, String> {
+        Self::start_with_reporter(directory, suffix, |_| {})
+    }
+
+    pub fn start_with_reporter(directory: PathBuf, suffix: &str, report: fn(&str)) -> Result<Self, String> {
+        let own_file = files::filename(suffix)?;
+        let state = Arc::new(Mutex::new(State::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (wake, receiver) = mpsc::sync_channel(32);
+        let worker_state = Arc::clone(&state);
+        let worker_stop = Arc::clone(&stop);
+        let worker_wake = wake.clone();
+        let filename = own_file.clone();
+        let worker = thread::Builder::new()
+            .name("ban-lists".into())
+            .spawn(move || {
+                let mut watcher = None;
+                let watcher_failed = Arc::new(AtomicBool::new(false));
+                let mut dirty = true;
+                let mut refreshed = Instant::now();
+                let mut stopping = None;
+                loop {
+                    if worker_stop.load(Ordering::Acquire) {
+                        stopping.get_or_insert_with(Instant::now);
+                    }
+                    if watcher_failed.swap(false, Ordering::AcqRel) {
+                        watcher = None;
+                        dirty = true;
+                    }
+                    if watcher.is_none() && std::fs::create_dir_all(&directory).is_ok() {
+                        watcher = watch_directory(&directory, worker_wake.clone(), Arc::clone(&watcher_failed)).ok();
+                    }
+                    let (pending, retry) = {
+                        let state = worker_state.lock().unwrap_or_else(|p| p.into_inner());
+                        (state.pending.clone(), !state.ready || state.error.is_some())
+                    };
+                    if dirty || retry || !pending.is_empty() || refreshed.elapsed() >= Duration::from_secs(5) {
+                        let changes: Vec<_> = pending.iter().map(|(_, change)| change.clone()).collect();
+                        let result = files::update(&directory, &filename, &changes);
+                        let mut state = worker_state.lock().unwrap_or_else(|p| p.into_inner());
+                        let previous_error = state.error.clone();
+                        match result {
+                            Ok(entries) => {
+                                state.active.clear();
+                                for entry in &entries {
+                                    let id = entry.ban.playfab_id().to_owned();
+                                    state
+                                        .active
+                                        .entry(id)
+                                        .and_modify(|until| {
+                                            *until = match (*until, entry.ban.expiration) {
+                                                (Some(old), Some(new)) => Some(old.max(new)),
+                                                _ => None,
+                                            };
+                                        })
+                                        .or_insert(entry.ban.expiration);
+                                }
+                                state.entries = entries;
+                                if let Some((last, _)) = pending.last() {
+                                    state.pending.retain(|(id, _)| id > last);
+                                }
+                                state.ready = true;
+                                state.error = watcher
+                                    .is_none()
+                                    .then(|| "Ban-list directory watcher unavailable".into());
+                            }
+                            Err(error) => {
+                                state.error = Some(error);
+                            }
+                        }
+                        let current_error = state.error.clone();
+                        drop(state);
+                        if previous_error != current_error {
+                            report(current_error.as_deref().unwrap_or("Ban-list synchronization restored"));
+                        }
+                        dirty = false;
+                        refreshed = Instant::now();
+                    }
+                    if let Some(start) = stopping {
+                        let state = worker_state.lock().unwrap_or_else(|p| p.into_inner());
+                        if state.pending.is_empty() {
+                            break;
+                        }
+                        if start.elapsed() >= Duration::from_secs(3) {
+                            drop(state);
+                            report("Ban-list shutdown timed out with unsaved operations");
+                            break;
+                        }
+                    }
+                    match receiver.recv_timeout(Duration::from_millis(100)) {
+                        Ok(()) => {
+                            // Coalesce events generated by another server's atomic rename.
+                            for _ in receiver.try_iter().take(128) {}
+                            dirty = true;
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            })
+            .map_err(|_| "Cannot start ban-list worker")?;
+        Ok(Self {
+            state,
+            wake,
+            stop,
+            worker: Some(worker),
+            own_file,
+        })
+    }
+
+    fn queue(&self, change: Change) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(|_| "Ban-list lock unavailable")?;
+        if state.pending.len() >= MAX_PENDING {
+            return Err("Ban-list write queue is full".into());
+        }
+        state.next = state.next.checked_add(1).ok_or("Ban-list sequence exhausted")?;
+        let id = state.next;
+        state.pending.push((id, change));
+        drop(state);
+        let _ = self.wake.try_send(());
+        Ok(())
+    }
+
+    pub fn ban(&self, mut ban: Ban) -> Result<(), String> {
+        ban.normalize()?;
+        self.queue(Change::Ban(ban))
+    }
+
+    pub fn unban(&self, playfab_id: &str) -> Result<(), String> {
+        if playfab_id.is_empty() || playfab_id.len() > 64 || !playfab_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Invalid PlayFab ID".into());
+        }
+        self.queue(Change::Unban {
+            playfab_id: playfab_id.to_ascii_uppercase(),
+            time: Utc::now(),
+        })
+    }
+
+    pub fn is_banned(&self, playfab_id: &str, now: DateTime<Utc>) -> Result<bool, String> {
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            return Err("Ban-list worker stopped".into());
+        }
+        let state = self.state.lock().map_err(|_| "Ban-list lock unavailable")?;
+        if !state.ready || state.error.is_some() {
+            return Err(state.error.clone().unwrap_or_else(|| "Ban lists are loading".into()));
+        }
+        let id = playfab_id.to_ascii_uppercase();
+        let mut active = state
+            .active
+            .get(&id)
+            .is_some_and(|until| until.is_none_or(|until| until > now));
+        for (_, change) in &state.pending {
+            match change {
+                Change::Ban(ban) if ban.playfab_id() == id => active |= ban.is_active(now),
+                Change::Unban { playfab_id, .. } if playfab_id == &id => active = false,
+                _ => {}
+            }
+        }
+        Ok(active)
+    }
+
+    pub fn snapshot(&self) -> Result<Snapshot, String> {
+        let state = self.state.lock().map_err(|_| "Ban-list lock unavailable")?;
+        let mut files = BTreeMap::new();
+        for entry in &state.entries {
+            files
+                .entry(entry.file.clone())
+                .or_insert_with(Vec::new)
+                .push(entry.ban.clone());
+        }
+        let changes: Vec<_> = state.pending.iter().map(|(_, change)| change.clone()).collect();
+        files::apply(&mut files, &self.own_file, &changes);
+        Ok(Snapshot {
+            entries: files::entries(&files),
+            pending: state.pending.len(),
+            error: state
+                .error
+                .clone()
+                .or_else(|| (!state.ready).then(|| "Ban lists are loading".into())),
+        })
+    }
+
+    pub fn flush(&self, timeout: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            {
+                let state = self.state.lock().map_err(|_| "Ban-list lock unavailable")?;
+                if state.ready && state.pending.is_empty() && state.error.is_none() {
+                    return Ok(());
+                }
+                if Instant::now() >= deadline {
+                    return Err(state.error.clone().unwrap_or_else(|| "Ban-list flush timed out".into()));
+                }
+            }
+            let _ = self.wake.try_send(());
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for BanStore {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = self.wake.try_send(());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
