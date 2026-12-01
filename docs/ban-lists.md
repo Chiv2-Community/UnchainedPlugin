@@ -1,7 +1,8 @@
 # Shared ban lists
 
-The store and CLI parsing are implemented. Native command dispatch, host startup,
-and login enforcement are not yet connected to this store.
+The store, CLI parsing, and IP command handlers are implemented. Native command
+dispatch, host startup, peer-address capture, and login enforcement are not yet
+connected to this store.
 
 ## Folder
 
@@ -10,6 +11,39 @@ and login enforcement are not yet connected to this store.
 - The override replaces the directory, not the `<saveddirsuffix>.ljson` filename.
 - Load and watch every `.ljson` file in the selected directory. Servers share
   updates only when they select the same directory.
+
+## IP snapshots and bans
+
+- Identities include optional `ip_address` snapshots for the offender, banning
+  actor, and unbanning actor. Missing/offline/console addresses remain absent;
+  do not invent an address or accept one claimed by a client.
+- `ban_type: "account"` (the default) enforces only the offender's PlayFab ID.
+  Recording an IP on that entry does **not** ban that IP.
+- `ban_type: "ip"` enforces only `offender.ip_address`. PlayFab/network IDs and
+  names, when available, are audit snapshots on that entry.
+- Match exact IPv4/IPv6 addresses. Normalize IPv4-mapped IPv6 to IPv4. No ports,
+  hostnames, address ranges, CIDR, or IPv6 zone identifiers.
+- IP bans affect everyone sharing that address, including unrelated players
+  behind the same NAT/VPN. They do not authenticate account ownership.
+- IP snapshots stay host-local and appear only in private moderation output.
+  Summary tables show ban type and offender IP; details include actor IPs too.
+  `bandetails` can also look up a recorded IP.
+
+Plugin command handlers (not yet attached to native dispatch):
+
+```text
+BanByIp <IP> <positive hours|permanent> [reason]
+UnbanByIp <IP> [reason]
+```
+
+- Reasons may be unquoted trailing text or surrounded by double quotes.
+- IP-only bans need no known player ID/name. Their `offender.ip_address` is
+  required. Both commands use the same background writer and directory watcher.
+- Unban by IP expires matching **IP bans**, preserving actor/date/reason audit.
+  It does not clear account bans carrying that IP snapshot. Conversely,
+  `UnbanById` does not clear IP bans carrying that player's ID snapshot.
+- Existing natural expiration, forced expiration, and later re-ban rules apply
+  to both target types.
 
 ## Unban records
 
@@ -43,7 +77,7 @@ Unban adds this field to each matching active ban, across all loaded files:
 ## Malformed files
 
 - Log and skip individual lines with invalid JSON, schema fields, timestamps,
-  IDs, durations, UTF-8, or excessive length. Continue loading valid lines before
+  IDs, IP addresses, durations, UTF-8, or excessive length. Continue loading valid lines before
   and after them, and valid records in other files.
 - Diagnostics include filenames and line numbers, are capped at 1024 plus an
   overflow count, and are reported when the diagnostics change rather than on
@@ -69,5 +103,13 @@ server list when community mode is enabled.
 - Wire startup to `files::directory(args.ban_list_folder.as_deref())`; watch and
   write only that selected directory.
 - Replace native-only ban lookup with the store's effective-expiration checks.
+- Capture IP snapshots from live native connection endpoints, without ports.
+  At login and completion, check the verified PlayFab ID **and** server-observed
+  peer IP with `is_connection_banned`.
+- Attach `IpCommand::parse`/`execute` after permission validation for local
+  console/RCON and remote administrators. Capture the actor before queuing;
+  never expose unauthenticated command execution or public moderation output.
+- Verify native kick behavior for `BanByIp` and disconnect all matching live
+  connections when the command succeeds.
 - Live-test console and authorized/unauthorized remote commands, offline targets,
   multiple files/servers, restart, and a later re-ban.

@@ -1,14 +1,16 @@
-//! Shared, host-local PlayFab bans. Game-thread calls perform no filesystem I/O.
+//! Shared host-local account and IP bans. Game-thread calls perform no filesystem I/O.
+pub mod commands;
 pub mod files;
 pub mod model;
 pub mod render;
 
 use chrono::{DateTime, Utc};
 use files::{Change, Entry};
-use model::{Ban, ForcedExpiration, Identity};
+use model::{Ban, BanKey, ForcedExpiration, Identity};
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::{
     collections::{BTreeMap, HashMap},
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -48,7 +50,7 @@ fn watch_directory(
 #[derive(Default)]
 struct State {
     entries: Vec<Entry>,
-    active: HashMap<String, Vec<Enforcement>>,
+    active: HashMap<BanKey, Vec<Enforcement>>,
     pending: Vec<(u64, Change)>,
     next: u64,
     error: Option<String>,
@@ -135,8 +137,9 @@ impl BanStore {
                                 state.warnings = updated.warnings;
                                 state.active.clear();
                                 for entry in &entries {
-                                    let id = entry.ban.playfab_id().to_owned();
-                                    state.active.entry(id).or_default().push(Enforcement::from(&entry.ban));
+                                    if let Some(key) = entry.ban.key() {
+                                        state.active.entry(key).or_default().push(Enforcement::from(&entry.ban));
+                                    }
                                 }
                                 state.entries = entries;
                                 if let Some((last, _)) = pending.last() {
@@ -223,22 +226,37 @@ impl BanStore {
     }
 
     pub fn unban(&self, playfab_id: &str, expired_by: Identity, reason: Option<String>) -> Result<(), String> {
-        if playfab_id.is_empty() || playfab_id.len() > 64 || !playfab_id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("Invalid PlayFab ID".into());
-        }
+        self.unban_key(BanKey::playfab(playfab_id)?, expired_by, reason)
+    }
+
+    pub fn unban_ip(&self, ip: IpAddr, expired_by: Identity, reason: Option<String>) -> Result<(), String> {
+        self.unban_key(BanKey::ip(ip), expired_by, reason)
+    }
+
+    fn unban_key(&self, key: BanKey, expired_by: Identity, reason: Option<String>) -> Result<(), String> {
         let mut forced_expiration = ForcedExpiration {
             expired_by,
             date: Utc::now(),
             reason,
         };
         forced_expiration.normalize()?;
-        self.queue(Change::Unban {
-            playfab_id: playfab_id.to_ascii_uppercase(),
-            forced_expiration,
-        })
+        self.queue(Change::Unban { key, forced_expiration })
     }
 
     pub fn is_banned(&self, playfab_id: &str, now: DateTime<Utc>) -> Result<bool, String> {
+        self.is_banned_for(&[BanKey::playfab(playfab_id)?], now)
+    }
+
+    pub fn is_ip_banned(&self, ip: IpAddr, now: DateTime<Utc>) -> Result<bool, String> {
+        self.is_banned_for(&[BanKey::ip(ip)], now)
+    }
+
+    /// `ip` must be the server-observed peer address, never a travel option or claimed ID.
+    pub fn is_connection_banned(&self, playfab_id: &str, ip: IpAddr, now: DateTime<Utc>) -> Result<bool, String> {
+        self.is_banned_for(&[BanKey::playfab(playfab_id)?, BanKey::ip(ip)], now)
+    }
+
+    fn is_banned_for(&self, keys: &[BanKey], now: DateTime<Utc>) -> Result<bool, String> {
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
             return Err("Ban-list worker stopped".into());
         }
@@ -246,27 +264,31 @@ impl BanStore {
         if !state.ready || state.error.is_some() {
             return Err(state.error.clone().unwrap_or_else(|| "Ban lists are loading".into()));
         }
-        let id = playfab_id.to_ascii_uppercase();
-        let mut active = state.active.get(&id).cloned().unwrap_or_default();
-        for (_, change) in &state.pending {
-            match change {
-                Change::Ban(ban) if ban.playfab_id() == id => active.push(Enforcement::from(ban)),
-                Change::Unban {
-                    playfab_id,
-                    forced_expiration,
-                } if playfab_id == &id => {
-                    for ban in &mut active {
-                        if ban.created <= forced_expiration.date
-                            && ban.until.is_none_or(|until| until > forced_expiration.date)
-                        {
-                            ban.until = Some(forced_expiration.date);
+        for key in keys {
+            let mut active = state.active.get(key).cloned().unwrap_or_default();
+            for (_, change) in &state.pending {
+                match change {
+                    Change::Ban(ban) if ban.key().as_ref() == Some(key) => active.push(Enforcement::from(ban)),
+                    Change::Unban {
+                        key: target,
+                        forced_expiration,
+                    } if target == key => {
+                        for ban in &mut active {
+                            if ban.created <= forced_expiration.date
+                                && ban.until.is_none_or(|until| until > forced_expiration.date)
+                            {
+                                ban.until = Some(forced_expiration.date);
+                            }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
+            }
+            if active.iter().any(|ban| ban.until.is_none_or(|until| until > now)) {
+                return Ok(true);
             }
         }
-        Ok(active.iter().any(|ban| ban.until.is_none_or(|until| until > now)))
+        Ok(false)
     }
 
     pub fn snapshot(&self) -> Result<Snapshot, String> {

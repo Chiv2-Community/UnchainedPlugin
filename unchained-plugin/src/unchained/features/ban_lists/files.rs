@@ -1,5 +1,5 @@
 //! Atomic LJSON updates serialized across processes by one directory lock.
-use super::model::{Ban, ForcedExpiration};
+use super::model::{Ban, BanKey, ForcedExpiration};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -41,7 +41,7 @@ pub struct Entry {
 pub enum Change {
     Ban(Ban),
     Unban {
-        playfab_id: String,
+        key: BanKey,
         forced_expiration: ForcedExpiration,
     },
 }
@@ -196,6 +196,7 @@ pub fn apply(files: &mut BTreeMap<String, Vec<Ban>>, own_file: &str, changes: &[
                 // Makes retries after an ambiguous write idempotent.
                 if !records.iter().any(|existing| {
                     existing.time_of_ban == ban.time_of_ban
+                        && existing.ban_type == ban.ban_type
                         && existing.offender == ban.offender
                         && existing.banned_by == ban.banned_by
                         && existing.reason == ban.reason
@@ -204,12 +205,9 @@ pub fn apply(files: &mut BTreeMap<String, Vec<Ban>>, own_file: &str, changes: &[
                     records.push(ban.clone());
                 }
             }
-            Change::Unban {
-                playfab_id,
-                forced_expiration,
-            } => {
+            Change::Unban { key, forced_expiration } => {
                 for ban in files.values_mut().flatten().filter(|ban| {
-                    ban.playfab_id() == playfab_id
+                    ban.key().as_ref() == Some(key)
                         && ban.time_of_ban <= forced_expiration.date
                         && ban.is_active(forced_expiration.date)
                 }) {

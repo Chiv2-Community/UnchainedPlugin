@@ -1,6 +1,34 @@
-//! Shared LJSON ban records. Only PlayFab IDs are authorization keys.
+//! Shared LJSON bans with explicit account or exact-IP enforcement.
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BanType {
+    #[default]
+    Account,
+    Ip,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BanKey {
+    Playfab(String),
+    Ip(IpAddr),
+}
+
+impl BanKey {
+    pub fn playfab(id: &str) -> Result<Self, &'static str> {
+        if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid PlayFab ID");
+        }
+        Ok(Self::Playfab(id.to_ascii_uppercase()))
+    }
+
+    pub fn ip(ip: IpAddr) -> Self {
+        Self::Ip(ip.to_canonical())
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -8,6 +36,8 @@ pub struct Identity {
     pub name: Option<String>,
     pub playfab_id: Option<String>,
     pub network_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip_address: Option<IpAddr>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +62,8 @@ impl ForcedExpiration {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ban {
+    #[serde(default)]
+    pub ban_type: BanType,
     pub offender: Identity,
     pub banned_by: Identity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,6 +86,7 @@ impl Identity {
     }
 
     pub(super) fn normalize(&mut self) -> Result<(), &'static str> {
+        self.ip_address = self.ip_address.map(|ip| ip.to_canonical());
         if self.name.as_ref().is_some_and(|s| s.len() > 512) || self.network_id.as_ref().is_some_and(|s| s.len() > 512)
         {
             return Err("identity field exceeds limit");
@@ -78,8 +111,11 @@ impl Ban {
                 return Err("forced expiration precedes ban creation");
             }
         }
-        if self.offender.playfab_id.is_none() {
-            return Err("offender PlayFab ID is required");
+        if self.key().is_none() {
+            return Err(match self.ban_type {
+                BanType::Account => "offender PlayFab ID is required",
+                BanType::Ip => "offender IP address is required",
+            });
         }
         if self.reason.as_ref().is_some_and(|s| s.len() > 4096)
             || self.ban_duration.as_ref().is_some_and(|s| s.len() > 128)
@@ -119,5 +155,12 @@ impl Ban {
 
     pub fn playfab_id(&self) -> &str {
         self.offender.playfab_id.as_deref().unwrap_or_default()
+    }
+
+    pub fn key(&self) -> Option<BanKey> {
+        match self.ban_type {
+            BanType::Account => self.offender.playfab_id.clone().map(BanKey::Playfab),
+            BanType::Ip => self.offender.ip_address.map(BanKey::ip),
+        }
     }
 }
