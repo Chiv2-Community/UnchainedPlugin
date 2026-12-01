@@ -28,6 +28,7 @@ unchained_macros_patternsleuth::require_resolver!(CreateHttpRequest);
 
 unchained_macros_patternsleuth::define_offset_resolver!(GetPost_GetMotd);
 unchained_macros_patternsleuth::define_offset_resolver!(GetPost_GetCurrentGames);
+unchained_macros_patternsleuth::define_offset_resolver!(GetPost_GetJoinTicket);
 
 /// Common native prefix for Get*Post request parameters.
 #[unchained_macros_core::runtime_bindings]
@@ -47,6 +48,30 @@ pub struct OpenAPIClientAPI {
 
 #[unchained_macros_core::runtime_bindings]
 impl OpenAPIClientAPI {
+    /// Construct an unsent request using the caller's native request options.
+    /// # Safety
+    /// Live API/request and writable shared-pointer return storage; game-thread only.
+    #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(CreateHttpRequest)]
+    pub unsafe fn CreateHttpRequest(
+        self: *mut Self,
+        result: *mut TSharedPtrIHttpRequest,
+        request: *mut GenericRequest,
+    ) -> *mut TSharedPtrIHttpRequest {
+    }
+
+    /// # Safety
+    /// Live native request and completion delegate; writable shared-pointer return storage.
+    #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(GetPost_GetJoinTicket)]
+    pub unsafe fn GetPost_GetJoinTicket(
+        self: *mut Self,
+        result: *mut TSharedPtrIHttpRequest,
+        request: *mut GenericRequest,
+        delegate: *mut super::super::JoinTicketInterop::JoinTicketDelegate,
+    ) -> *mut TSharedPtrIHttpRequest {
+    }
+
     /// # Safety
     /// Arguments must satisfy the request's native ABI and game-thread lifetime rules.
     #[unchained_macros_core::bind_resolved_func(GetPost_GetMotd)]
@@ -78,7 +103,6 @@ impl OpenAPIClientAPI {
     // GetPost_Heartbeat
     // GetPost_PreRegisterGame
     // GetPost_GetMyProgress
-    // GetPost_GetJoinTicket
     // GetPost_DeregisterGame
     // GetPost_NotifyPlayerJoined
     // GetPost_GrantFlavorEntitlement

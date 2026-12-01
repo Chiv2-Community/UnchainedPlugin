@@ -2,6 +2,8 @@
 
 #[cfg(feature = "server_registration")]
 pub mod IdentityInterop;
+#[cfg(feature = "server_registration")]
+pub mod JoinTicketInterop;
 pub mod OnlineAuthInterfacePlayFab;
 pub mod OnlineSessionInterfacePlayFab;
 pub mod OpenAPIMerged;

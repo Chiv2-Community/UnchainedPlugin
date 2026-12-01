@@ -2,11 +2,16 @@
 //! Native source unavailable: this header is absent from both checkouts.
 
 use super::OpenAPIMerged::OpenAPIClientApi::GetCurrentGamesPostResponse;
+#[cfg(feature = "server_registration")]
+use crate::Chivalry2::Engine::{FName, FString};
 
 define_pattern_resolver!(
     FOnlineSessionPlayFab__OnGetCurrentGames,
     ["48 89 4C 24 08 55 53 56 57 41 54 41 55 41 56 48 8D AC 24 60 FE FF FF"]
 );
+define_pattern_resolver!(FOnlineSessionPlayFab__OnGetJoinTicket, [
+    "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 30 FF FF FF 48 81 EC D0 01 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 C0 00 00 00 4C 8B BD 30 01 00 00 45 33 E4 49 8B D9"
+]);
 
 define_pattern_resolver!(
     FOnlineSessionPlayFab__PingSomeServers,
@@ -21,6 +26,21 @@ pub struct FOnlineSessionPlayFab {
 
 #[unchained_macros_core::runtime_bindings]
 impl FOnlineSessionPlayFab {
+    /// # Safety
+    /// Native GetJoinTicket completion arguments, including owned by-value strings.
+    /// The result is borrowed for this call; game-thread only.
+    #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(FOnlineSessionPlayFab__OnGetJoinTicket)]
+    pub unsafe fn OnGetJoinTicket(
+        self: *mut Self,
+        response: *const super::JoinTicketInterop::GetJoinTicketPostResponse,
+        local_user: i32,
+        session_name: FName,
+        #[native_by_value] lobby_id: *mut FString,
+        #[native_by_value] join_address: *mut FString,
+        port: i32,
+    ) {
+    }
     #[unchained_macros_core::bind_resolved_func(FOnlineSessionPlayFab__OnGetCurrentGames)]
     pub unsafe fn OnGetCurrentGames(self: *mut Self, response: *mut GetCurrentGamesPostResponse, extra: i32) {}
     #[unchained_macros_core::bind_resolved_func(FOnlineSessionPlayFab__PingSomeServers)]
