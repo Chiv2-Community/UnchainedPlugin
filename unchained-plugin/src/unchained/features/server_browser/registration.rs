@@ -1,13 +1,12 @@
-use super::{
-    admission::HostAdmissions,
-    admission_transport::{refresh_keys, ObservedTransport},
-};
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::features::Mod;
 use a2s::info::Info;
 use server_browser_client::models::{Chivalry2Ports, ServerRegistrationRequest};
-use server_browser_client_sdk::{Event, Policy, Registration as SdkRegistration, RegistrationControl};
+use server_browser_client_sdk::{
+    admission::AdmissionError, admission_lease::AdmissionLease, models::GameAdmissionClaims,
+};
+use server_browser_client_sdk::{Event, HttpTransport, Policy, Registration as SdkRegistration, RegistrationControl};
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
@@ -50,7 +49,7 @@ pub(crate) struct Registration {
     shutdown: CancellationToken,
     task: JoinHandle<()>,
     active_mods: watch::Sender<Vec<Mod>>,
-    admissions: Option<Arc<HostAdmissions>>,
+    admissions: Arc<AdmissionLease>,
 }
 
 #[derive(Debug)]
@@ -94,10 +93,12 @@ impl Registration {
             ports: server_metadata::ports(None, args.game_port, args.game_server_ping_port, query_address.port()),
         };
         let shutdown = CancellationToken::new();
-        let admissions = (!args.no_validate_players)
-            .then(|| Arc::new(HostAdmissions::default()));
-        let transport = ObservedTransport::new(super::http::client().clone(), admissions.clone());
-        let task = TOKIO_RUNTIME.spawn(collector.run(shutdown.clone(), transport));
+        let admissions = Arc::new(AdmissionLease::default());
+        let task = TOKIO_RUNTIME.spawn(collector.run(
+            shutdown.clone(),
+            super::http::client().clone(),
+            Arc::clone(&admissions),
+        ));
         Self {
             shutdown,
             task,
@@ -106,16 +107,19 @@ impl Registration {
         }
     }
 
-    pub(crate) fn consume_admission(&self, token: &str) -> Result<admission_sdk::models::GameAdmissionClaims, admission_sdk::admission::AdmissionError> {
-        use admission_sdk::admission::AdmissionError;
-        if self.shutdown.is_cancelled() || self.task.is_finished() { return Err(AdmissionError::KeysUnavailable); }
-        self.admissions.as_ref().ok_or(AdmissionError::KeysUnavailable)?.consume(token)
+    pub(crate) fn consume_admission(&self, token: &str) -> Result<GameAdmissionClaims, AdmissionError> {
+        if self.shutdown.is_cancelled() || self.task.is_finished() {
+            return Err(AdmissionError::KeysUnavailable);
+        }
+        self.admissions.consume(token)
     }
 
-    pub(crate) fn verify_admission_options(&self, options: &str) -> Result<admission_sdk::models::GameAdmissionClaims, admission_sdk::admission::AdmissionError> {
-        use admission_sdk::admission::AdmissionError;
-        if self.shutdown.is_cancelled() || self.task.is_finished() { return Err(AdmissionError::KeysUnavailable); }
-        self.admissions.as_ref().ok_or(AdmissionError::KeysUnavailable)?.verify_options(options)
+    pub(crate) unsafe fn verify_admission_options(&self, options: &str) -> Result<GameAdmissionClaims, AdmissionError> {
+        if self.shutdown.is_cancelled() || self.task.is_finished() {
+            return Err(AdmissionError::KeysUnavailable);
+        }
+        let pairs = unsafe { super::join_options::parse(options) }.ok_or(AdmissionError::Rejected)?;
+        super::join_options::verify(&self.admissions, &pairs)
     }
 
     /// Replace advertised active mods without waiting for an A2S refresh.
@@ -132,7 +136,7 @@ impl Drop for Registration {
 }
 
 impl MetadataCollector {
-    async fn run(mut self, shutdown: CancellationToken, transport: ObservedTransport) {
+    async fn run(mut self, shutdown: CancellationToken, transport: HttpTransport, admissions: Arc<AdmissionLease>) {
         let info = loop {
             if let Some(info) = Self::query(self.query_address, &shutdown).await {
                 break info;
@@ -148,19 +152,22 @@ impl MetadataCollector {
             return;
         }
         let status = self.metadata(&info);
-        let mut registration =
-            match SdkRegistration::new(transport.clone(), self.request(&info, &status), Policy::default()) {
-                Ok(registration) => registration,
-                Err(error) => {
-                    swarn!("Server-browser lifecycle halted: {}", error);
-                    return;
-                }
-            };
+        let mut registration = match SdkRegistration::new_with_admissions(
+            transport,
+            self.request(&info, &status),
+            Policy::default(),
+            admissions,
+        ) {
+            Ok(registration) => registration,
+            Err(error) => {
+                swarn!("Server-browser lifecycle halted: {}", error);
+                return;
+            }
+        };
         let control = RegistrationControl::default();
         let latest = Mutex::new(status);
         let result = {
             let driver = registration.run(&control, |event| {
-                transport.observe(event);
                 Self::observe(event, &latest);
             });
             tokio::pin!(driver);
@@ -171,12 +178,8 @@ impl MetadataCollector {
                     driver.await
                 }
                 result = &mut driver => result,
-                () = refresh_keys(&transport) => unreachable!(),
             }
         };
-        if let Some(state) = &transport.admissions {
-            state.pause();
-        }
         if let Err(error) = result {
             swarn!("Server-browser lifecycle halted: {}", error);
             if let Err(error) = registration.stop().await {

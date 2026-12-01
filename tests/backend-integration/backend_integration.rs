@@ -1,12 +1,6 @@
 //! Exercise the plugin against the normal C2ServerBrowserBackend container.
-#[path = "../../unchained-plugin/src/unchained/features/server_browser/admission.rs"]
-mod admission;
-#[path = "../../unchained-plugin/src/unchained/features/server_browser/admission_transport.rs"]
-mod admission_transport;
 #[path = "../../unchained-plugin/src/unchained/features/server_browser/http.rs"]
 mod http;
-#[path = "../../unchained-plugin/src/unchained/features/server_browser/join_options.rs"]
-mod join_options;
 mod support;
 use server_browser_client::{apis::api_v1_api as api, models::IpListRequest};
 
@@ -38,13 +32,13 @@ fn native_ban_bridge_against_backend(banned: bool) {
 
 #[test]
 fn backend_restart_replaces_signing_keys_and_registrations() {
-    use admission::HostAdmissions;
-    use admission_sdk::admission::AdmissionError;
-    use admission_sdk::admission::AdmissionVerifier;
-    use admission_transport::ObservedTransport;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use serde_json::{json, Value};
-    use server_browser_client_sdk::{Event, HttpTransport, RegistrationTransport};
+    use server_browser_client_sdk::{
+        admission::{AdmissionError, AdmissionVerifier},
+        admission_lease::AdmissionLease,
+    };
+    use server_browser_client_sdk::{Event, HttpTransport, Policy, Registration, RegistrationControl};
     use std::{
         sync::Arc,
         time::{Duration, Instant},
@@ -62,13 +56,17 @@ fn backend_restart_replaces_signing_keys_and_registrations() {
         "name": "restart integration", "description": "", "current_map": "FFA_Courtyard",
         "player_count": 0, "max_players": 32,
     });
-    let state = Arc::new(HostAdmissions::default());
-    let transport = ObservedTransport::new(HttpTransport::new(&issuer, None).unwrap(), Some(Arc::clone(&state)));
-    let register = || {
-        runtime
-            .block_on(transport.register(serde_json::from_value(request.clone()).unwrap()))
-            .unwrap()
-    };
+    let state = Arc::new(AdmissionLease::default());
+    let mut registration = Registration::new_with_admissions(
+        HttpTransport::new(&issuer, None).unwrap(),
+        serde_json::from_value(request.clone()).unwrap(),
+        Policy {
+            heartbeat_interval: Duration::from_millis(100),
+            ..Policy::default()
+        },
+        Arc::clone(&state),
+    )
+    .unwrap();
     let probe = |kid: &str| {
         format!(
             "{}.e30.AA",
@@ -76,25 +74,18 @@ fn backend_restart_replaces_signing_keys_and_registrations() {
                 .encode(serde_json::to_vec(&json!({"alg":"RS256","typ":"unchained-game-join+jwt","kid":kid})).unwrap())
         )
     };
-    let first = register();
     assert_eq!(state.consume(&probe("unknown")), Err(AdmissionError::KeysUnavailable));
-    transport.observe(&Event::Registered {
-        server_id: first.server.unique_id.clone(),
-    });
-    let old = AdmissionVerifier::new(&issuer, &first.server.unique_id).unwrap();
+    let first = runtime.block_on(registration.poll()).unwrap();
+    let Event::Registered { server_id: first } = first else {
+        panic!("registration failed");
+    };
+    let old = AdmissionVerifier::new(&issuer, &first).unwrap();
     let first_keys = runtime.block_on(old.refresh_keys(&client)).unwrap();
     assert_eq!(first_keys.keys.len(), 1);
     assert_eq!(
         state.consume(&probe(&first_keys.keys[0].kid)),
         Err(AdmissionError::Rejected)
     );
-    assert!(state
-        .verify_options(&format!(
-            "?PlayFabId=ABC?UnofficialTicket={}",
-            probe(&first_keys.keys[0].kid)
-        ))
-        .is_err());
-    assert!(state.verify_options("?invalid").is_err());
     container.stop().unwrap();
     container.start().unwrap();
     let second_keys = runtime.block_on(async {
@@ -114,19 +105,6 @@ fn backend_restart_replaces_signing_keys_and_registrations() {
         state.consume(&probe(&second_keys.keys[0].kid)),
         Err(AdmissionError::KeysUnavailable)
     );
-    runtime.block_on(async {
-        let updated = async {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while state.consume(&probe(&second_keys.keys[0].kid)) != Err(AdmissionError::Rejected) {
-                assert!(Instant::now() < deadline, "periodic SDK JWKS refresh did not run");
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
-        tokio::select! {
-            _ = admission_transport::refresh_keys(&transport) => panic!("refresh worker stopped"),
-            _ = updated => {}
-        }
-    });
     let listing: Value = runtime.block_on(async {
         client
             .get(format!("{issuer}/api/v1/servers"))
@@ -138,16 +116,38 @@ fn backend_restart_replaces_signing_keys_and_registrations() {
             .unwrap()
     });
     assert_eq!(listing, json!({"servers": []}));
-    transport.observe(&Event::RegistrationLost);
-    let second = register();
-    assert_ne!(first.server.unique_id, second.server.unique_id);
-    transport.observe(&Event::Registered {
-        server_id: second.server.unique_id.clone(),
+    let control = RegistrationControl::default();
+    let second = runtime.block_on(async {
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let driver = registration.run(&control, |event| {
+            tx.send(event.clone()).unwrap();
+        });
+        tokio::pin!(driver);
+        let observe = async {
+            let deadline = tokio::time::sleep(Duration::from_secs(10));
+            tokio::pin!(deadline);
+            loop {
+                tokio::select! {
+                    event = events.recv() => if let Some(Event::Registered { server_id }) = event { break server_id; },
+                    () = &mut deadline => panic!("SDK did not re-register after restart"),
+                }
+            }
+        };
+        tokio::select! {
+            result = &mut driver => panic!("SDK driver stopped: {result:?}"),
+            second = observe => {
+                assert_eq!(state.consume(&probe(&second_keys.keys[0].kid)), Err(AdmissionError::Rejected));
+                control.cancel();
+                driver.await.unwrap();
+                second
+            }
+        }
     });
+    assert_ne!(first, second);
     assert_eq!(
         state.consume(&probe(&second_keys.keys[0].kid)),
-        Err(AdmissionError::Rejected)
+        Err(AdmissionError::KeysUnavailable)
     );
-    let fresh = AdmissionVerifier::new(&issuer, &second.server.unique_id).unwrap();
+    let fresh = AdmissionVerifier::new(&issuer, &second).unwrap();
     assert_eq!(runtime.block_on(fresh.refresh_keys(&client)).unwrap(), second_keys);
 }

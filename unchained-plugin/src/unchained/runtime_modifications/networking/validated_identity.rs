@@ -2,13 +2,12 @@
 //! All native reads, ID construction and completion execute on the game thread.
 use crate::unchained::{
     features::{
-        server_browser::{join_protocol as protocol, playfab_proof},
+        server_browser::{join_options, join_protocol as protocol, playfab_proof},
         tokio_runtime::TOKIO_RUNTIME,
     },
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
     tools::hook_globals::{cli_args, globals},
 };
-use admission_sdk::models::GameAdmissionClaims;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -17,10 +16,12 @@ use std::{
 };
 use unchained_sdk::Chivalry2::{
     Engine::{
-        AActor, AController, APlayerController, APlayerState, EObjectFlags, FGuid, FString, FWeakObjectPtr, GUObjectArray,
-        UObjectBase, UEngine, UGameplayStatics, UWorld,
+        AActor, AController, APlayerController, APlayerState, FGuid, FString, FWeakObjectPtr, GUObjectArray, UEngine,
+        UGameplayStatics, UObjectBase, UWorld,
     },
-    Plugins::OnlineSubsystemPlayFab::IdentityInterop::{NativeBoolDelegate, OnlineSharedPtr, PlayFabJoinInterop},
+    Plugins::OnlineSubsystemPlayFab::IdentityInterop::{
+        NativeBoolDelegate, OnlineIdentity, OnlineSharedPtr, PlayFabJoinInterop,
+    },
     TBL::{ATBLGameMode, ATBLPlayerController, ATBLPlayerState},
 };
 
@@ -30,13 +31,26 @@ unsafe fn signed_direct_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
     if TRAVEL_BYPASS.with(Cell::get) || url.is_null() {
         return unsafe { engine.SetClientTravel(world, url, travel_type) };
     }
-    let mut length = 0;
-    while length <= protocol::OPTIONS_BUDGET && unsafe { *url.add(length) } != 0 { length += 1; }
-    if length > protocol::OPTIONS_BUDGET { return; }
-    let Ok(raw) = String::from_utf16(unsafe { std::slice::from_raw_parts(url, length) }) else { return; };
-    if !protocol::is_direct_address(&raw) {
+    let Ok(raw) = (unsafe { FString::copy_utf16_z_bounded(url, protocol::OPTIONS_BUDGET) }) else {
+        return;
+    };
+    let Some(parsed) = (unsafe { protocol::destination(&raw) }) else {
+        return;
+    };
+    if parsed.valid == 0 {
+        return;
+    }
+    if parsed
+        .host
+        .copy_to_string_bounded(256)
+        .ok()
+        .is_some_and(|host| host.is_empty())
+        || parsed.host.is_empty()
+    {
         return unsafe { engine.SetClientTravel(world, url, travel_type) };
     }
+    // FURL uses preinit native bindings; only remote identity work requires the
+    // later reflected-hook stage. Preserve local travel during engine startup.
     if crate::NATIVE_READY.get() != Some(&true) || world.is_null() || travel_type > 2 {
         return;
     }
@@ -47,7 +61,9 @@ unsafe fn signed_direct_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
     }
     let url = FString::from(raw.as_str());
     let guid = [0u8; 16];
-    unsafe { intercept_travel(controller, &url, travel_type as u8, false, guid.as_ptr().cast()); }
+    unsafe {
+        intercept_travel(controller, &url, travel_type as u8, false, guid.as_ptr().cast());
+    }
 }
 
 #[unchained_macros_core::bind_func_detour(ATBLGameMode::InitializePlayerIdentity, || !cli_args().no_validate_players)]
@@ -66,10 +82,10 @@ unsafe fn initialize_identity_detour(mode: *mut ATBLGameMode, controller: *const
     let array = unsafe { &*GUObjectArray.read() };
     let already_verified = VERIFIED_CONNECTIONS.with(|known| {
         let mut known = known.borrow_mut();
-        known.retain(|_, weak| unsafe { weak.get(array) }.is_some_and(|object| array.is_live(object)));
+        known.retain(|_, weak| unsafe { weak.get_live(array) }.is_some());
         known
             .get(&connection)
-            .is_some_and(|weak| unsafe { weak.get(array) }.is_some_and(|object| std::ptr::eq(object, connection)))
+            .is_some_and(|weak| unsafe { weak.get_live(array) }.is_some_and(|object| std::ptr::eq(object, connection)))
     });
     if already_verified {
         return unsafe { mode.InitializePlayerIdentity(controller) };
@@ -125,8 +141,7 @@ unsafe fn confirm_identity_detour(
     });
     let mut completion = AdmissionCompletion { delegate, witness };
     let raw = unsafe { ticket.as_ref() }
-        .filter(|value| value.len() <= protocol::OPTIONS_BUDGET + 1)
-        .and_then(|value| value.copy_to_string().ok())
+        .and_then(|value| value.copy_to_string_bounded(protocol::OPTIONS_BUDGET + 1).ok())
         .unwrap_or_default();
     let claims = protocol::admission_ticket(&raw)
         .then(|| ())
@@ -136,18 +151,18 @@ unsafe fn confirm_identity_detour(
         })
         .filter(|claims| {
             unsafe { playfab.as_ref() }
-                .and_then(|value| value.copy_to_string().ok())
+                .and_then(|value| value.copy_to_string_bounded(65).ok())
                 .is_some_and(|claimed| claimed == claims.sub)
         });
     let ids = claims
         .as_ref()
-        .and_then(|claims| unsafe { VerifiedIds::prepare(claims) });
+        .and_then(|claims| unsafe { OnlineIdentity::get("PlayFab")?.create_player_id(&claims.sub) });
     let ready = match (completion.witness, ids.as_ref()) {
         (Some(witness), Some(ids)) if unsafe { witness.current() } => {
             let array = unsafe { &*GUObjectArray.read() };
-            if let Some(state) = unsafe { witness.state.get(array) } {
+            if let Some(state) = unsafe { witness.state.get_live(array) } {
                 unsafe {
-                    ids.assign(state as *const UObjectBase as *mut ATBLPlayerState);
+                    (state as *const UObjectBase as *mut ATBLPlayerState).SetPlayFabOSSUniqueId(ids.as_shared_ptr());
                 }
                 unsafe { witness.current() }
             } else {
@@ -194,20 +209,32 @@ pub fn host_hooks_available() -> bool {
 // connection entries. Freeze host identities only after verified completion.
 #[unchained_macros_core::bind_func_detour(APlayerState::SetUniqueId, || !cli_args().no_validate_players)]
 unsafe fn freeze_network_identity(state: *mut APlayerState, id: *const OnlineSharedPtr) {
-    if unsafe { identity_is_frozen(state.cast()) } { return; }
-    unsafe { state.SetUniqueId(id); }
+    if unsafe { identity_is_frozen(state.cast()) } {
+        return;
+    }
+    unsafe {
+        state.SetUniqueId(id);
+    }
 }
 
 #[unchained_macros_core::bind_func_detour(ATBLPlayerState::SetPlayFabOSSUniqueId, || !cli_args().no_validate_players)]
 unsafe fn freeze_playfab_identity(state: *mut ATBLPlayerState, id: *const OnlineSharedPtr) {
-    if unsafe { identity_is_frozen(state) } { return; }
-    unsafe { state.SetPlayFabOSSUniqueId(id); }
+    if unsafe { identity_is_frozen(state) } {
+        return;
+    }
+    unsafe {
+        state.SetPlayFabOSSUniqueId(id);
+    }
 }
 
 #[unchained_macros_core::bind_func_detour(ATBLPlayerState::SetPlatformOSSUniqueId, || !cli_args().no_validate_players)]
 unsafe fn freeze_platform_identity(state: *mut ATBLPlayerState, id: *const OnlineSharedPtr) {
-    if unsafe { identity_is_frozen(state) } { return; }
-    unsafe { state.SetPlatformOSSUniqueId(id); }
+    if unsafe { identity_is_frozen(state) } {
+        return;
+    }
+    unsafe {
+        state.SetPlatformOSSUniqueId(id);
+    }
 }
 
 // Block before native RPC routing. A server-side filter would already have
@@ -233,32 +260,56 @@ pub unsafe fn intercept_travel(
     if cli_args().no_validate_players {
         return false;
     }
-    let Some(mut raw) = (unsafe { url.as_ref() })
-        .filter(|value| value.len() <= protocol::OPTIONS_BUDGET + 1)
-        .and_then(|value| value.copy_to_string().ok())
+    let Some(raw) =
+        (unsafe { url.as_ref() }).and_then(|value| value.copy_to_string_bounded(protocol::OPTIONS_BUDGET + 1).ok())
     else {
         return true;
     };
-    let has_account = raw.split('?').skip(1).any(|part| {
-        part.split('=')
-            .next()
-            .is_some_and(|key| key.eq_ignore_ascii_case("PlayFabId"))
-    });
-    if !has_account {
-        if !protocol::is_direct_address(&raw) { return false; }
-        let state = unsafe { (*controller.cast::<AController>()).player_state.cast::<ATBLPlayerState>().as_ref() };
+    let Some(parsed) = (unsafe { protocol::destination(&raw) }) else {
+        return true;
+    };
+    if parsed.valid == 0 {
+        return true;
+    }
+    let options = raw.find('?').map_or("", |index| &raw[index..]);
+    let Some(pairs) = (unsafe { join_options::parse(options) }) else {
+        return true;
+    };
+    let (target, claimed) = if matches!(join_options::unique(&pairs, "PlayFabId"), Ok(None)) {
+        if parsed.host.is_empty()
+            || parsed
+                .host
+                .copy_to_string_bounded(256)
+                .ok()
+                .is_some_and(|host| host.is_empty())
+        {
+            return false;
+        }
+        let state = unsafe {
+            (*controller.cast::<AController>())
+                .player_state
+                .cast::<ATBLPlayerState>()
+                .as_ref()
+        };
         let account = state.and_then(|state| unsafe { state.playfab_oss_unique_id.to_native_string() });
-        let Some(normalized) = account.and_then(|account| protocol::with_local_account(&raw, &account)) else {
+        let Some(account) =
+            account.filter(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
             swarn!("Direct join requires a local PlayFab identity; travel cancelled");
             return true;
         };
-        raw = normalized;
-    }
-    let Some(target) = protocol::target(&raw) else {
-        return true;
-    };
-    let Some(claimed) = protocol::claimed_account(&raw).map(str::to_owned) else {
-        return true;
+        let Some(target) = protocol::target(&parsed) else {
+            return true;
+        };
+        (target, account.to_ascii_uppercase())
+    } else {
+        let Some(target) = protocol::target(&parsed) else {
+            return true;
+        };
+        let Some(account) = join_options::account(&pairs) else {
+            return true;
+        };
+        (target, account.to_ascii_uppercase())
     };
     let Some(backend) = protocol::trusted_backend(&cli_args().server_browser_backend) else {
         swarn!("Game identity trust configuration rejected; browser travel cancelled");
@@ -277,7 +328,7 @@ pub unsafe fn intercept_travel(
     let guid = unsafe { guid.cast::<[u8; 16]>().read() };
     let weak = FWeakObjectPtr::new(object);
     let Some(credential) =
-        (unsafe { OnlineSharedPtr::identity("PlayFab") }).and_then(|identity| unsafe { identity.auth_token() })
+        (unsafe { OnlineIdentity::get("PlayFab") }).and_then(|identity| unsafe { identity.auth_token() })
     else {
         swarn!("Native game credential unavailable; browser travel cancelled");
         return true;
@@ -299,28 +350,20 @@ pub unsafe fn intercept_travel(
             };
             unsafe {
                 let array = &*GUObjectArray.read();
-                let Some(object) = weak.get(array) else {
+                let Some(object) = weak.get_live(array) else {
                     return;
                 };
-                if !array.is_live(object)
-                    || object
-                        .object_flags
-                        .intersects(EObjectFlags::RF_BeginDestroyed | EObjectFlags::RF_FinishDestroyed)
-                {
-                    return;
-                }
                 if world.is_some_and(|old| {
-                    old.get(array).is_none_or(|object| {
-                        !array.is_live(object)
-                            || globals()
-                                .world()
-                                .map(|world| world.cast::<UObjectBase>() as *const UObjectBase)
-                                != Some(object as *const UObjectBase)
+                    old.get_live(array).is_none_or(|object| {
+                        globals()
+                            .world()
+                            .map(|world| world.cast::<UObjectBase>() as *const UObjectBase)
+                            != Some(object as *const UObjectBase)
                     })
                 }) {
                     return;
                 }
-                let Some(url) = protocol::replace_ticket(&raw, &ticket) else {
+                let Some(url) = protocol::signed_travel(target, &claimed, &ticket) else {
                     swarn!("Validated browser travel exceeds the URL budget; cancelled");
                     return;
                 };
@@ -331,7 +374,10 @@ pub unsafe fn intercept_travel(
                 // Binding calls bypass the travel detour; no second issuance.
                 let _bypass = TravelBypass::enter();
                 (object as *const UObjectBase as *mut APlayerController).ClientTravelInternal(
-                    &mut url, travel_type, seamless, guid.as_mut_ptr().cast(),
+                    &mut url,
+                    travel_type,
+                    seamless,
+                    guid.as_mut_ptr().cast(),
                 );
             }
         });
@@ -354,28 +400,31 @@ unsafe fn connection_for(state: *const ATBLPlayerState) -> *const UObjectBase {
     unsafe { state.cast::<AActor>().GetNetConnection().cast() }
 }
 unsafe fn identity_is_frozen(state: *const ATBLPlayerState) -> bool {
-    if state.is_null() { return false; }
+    if state.is_null() {
+        return false;
+    }
     let connection = unsafe { connection_for(state) };
-    if connection.is_null() { return false; }
+    if connection.is_null() {
+        return false;
+    }
     let array = unsafe { &*GUObjectArray.read() };
     VERIFIED_CONNECTIONS.with(|known| {
-        known.borrow().get(&connection).is_some_and(|weak| {
-            unsafe { weak.get(array) }.is_some_and(|object| array.is_live(object) && std::ptr::eq(object, connection))
-        })
+        known
+            .borrow()
+            .get(&connection)
+            .is_some_and(|weak| unsafe { weak.get_live(array) }.is_some_and(|object| std::ptr::eq(object, connection)))
     })
 }
 impl ConnectionWitness {
     unsafe fn current(self) -> bool {
         let array = unsafe { &*GUObjectArray.read() };
-        let Some(connection) = (unsafe { self.connection.get(array) }) else {
+        let Some(connection) = (unsafe { self.connection.get_live(array) }) else {
             return false;
         };
-        let Some(state) = (unsafe { self.state.get(array) }) else {
+        let Some(state) = (unsafe { self.state.get_live(array) }) else {
             return false;
         };
-        array.is_live(connection)
-            && array.is_live(state)
-            && std::ptr::eq(connection, self.address)
+        std::ptr::eq(connection, self.address)
             && unsafe { connection_for((state as *const UObjectBase).cast()) } == self.address
     }
 }
@@ -407,7 +456,7 @@ impl AdmissionCompletion {
         let array = unsafe { &*GUObjectArray.read() };
         VERIFIED_CONNECTIONS.with(|known| {
             let mut known = known.borrow_mut();
-            known.retain(|_, weak| unsafe { weak.get(array) }.is_some_and(|object| array.is_live(object)));
+            known.retain(|_, weak| unsafe { weak.get_live(array) }.is_some());
             if known.len() >= 1024 {
                 accepted = false;
             }
@@ -419,20 +468,5 @@ impl AdmissionCompletion {
             }
         }
         accepted && applied
-    }
-}
-struct VerifiedIds {
-    playfab: OnlineSharedPtr,
-}
-impl VerifiedIds {
-    unsafe fn prepare(claims: &GameAdmissionClaims) -> Option<Self> {
-        Some(Self {
-            playfab: unsafe { OnlineSharedPtr::create_id("PlayFab", &claims.sub) }?,
-        })
-    }
-    unsafe fn assign(&self, state: *mut ATBLPlayerState) {
-        unsafe {
-            state.SetPlayFabOSSUniqueId(&self.playfab);
-        }
     }
 }

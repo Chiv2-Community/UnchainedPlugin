@@ -17,6 +17,20 @@ pub struct FWeakObjectPtr {
 }
 
 impl FWeakObjectPtr {
+    /// Resolve a registered object which has not begun destruction.
+    ///
+    /// # Safety
+    /// Call on the game thread with GC/destruction excluded for the borrow.
+    /// This validates identity and flags; it neither owns nor pins the object.
+    pub unsafe fn get_live<'a>(&self, object_array: &'a FUObjectArray) -> Option<&'a UObjectBase> {
+        let object = unsafe { self.get(object_array) }?;
+        (object_array.is_live(object)
+            && !object
+                .object_flags
+                .intersects(EObjectFlags::RF_BeginDestroyed | EObjectFlags::RF_FinishDestroyed))
+        .then_some(object)
+    }
+
     pub fn new(object: &UObjectBase) -> Self {
         Self::new_from_index(object.internal_index)
     }

@@ -1,61 +1,84 @@
-//! Structural checks only. A parsed account and ticket still require verification.
+//! Admission policy over engine-parsed option pairs; no Unreal syntax parser.
+pub const OPTIONS_BUDGET: usize = 16 * 1024;
 
-const OPTIONS_BUDGET: usize = 16 * 1024;
-
-fn single<'a>(options: &'a str, key: &str) -> Option<&'a str> {
-    let mut values = options.split('?').filter_map(|part| {
-        let (name, value) = part.split_once('=').unwrap_or((part, ""));
-        name.eq_ignore_ascii_case(key).then_some(value)
-    });
-    let first = values.next()?;
-    values.next().is_none().then_some(first)
+pub fn within_budget(raw: &str) -> bool {
+    raw.len() <= OPTIONS_BUDGET && !raw.bytes().any(|byte| byte.is_ascii_control())
 }
 
-fn account(options: &str) -> Option<&str> {
-    let id = single(options, "PlayFabId")?;
+pub fn unique<'a>(pairs: &'a [(String, String)], key: &str) -> Result<Option<&'a str>, ()> {
+    let mut matches = pairs.iter().filter(|(name, _)| name.eq_ignore_ascii_case(key));
+    let first = matches.next().map(|(_, value)| value.as_str());
+    if matches.next().is_some() {
+        return Err(());
+    }
+    Ok(first)
+}
+
+pub fn account(pairs: &[(String, String)]) -> Option<&str> {
+    let id = unique(pairs, "PlayFabId").ok()??;
     (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
 }
 
-pub(crate) fn admission(options: &str) -> Option<(&str, &str)> {
-    if options.len() > OPTIONS_BUDGET || options.bytes().any(|b| b.is_ascii_control()) {
+/// # Safety
+/// Native game-thread parsing; engine bindings must be initialized.
+#[cfg(not(test))]
+pub unsafe fn parse(raw: &str) -> Option<Vec<(String, String)>> {
+    use unchained_sdk::Chivalry2::Engine::{FString, UGameplayStatics};
+    if !within_budget(raw) {
         return None;
     }
-    let account = account(options)?;
-    let ticket = single(options, "UnofficialTicket")?;
-    admission_sdk::playfab::admission_ticket(ticket).then_some((account, ticket))
+    if raw.is_empty() {
+        return Some(Vec::new());
+    }
+    // Native GrabOption consumes ?-prefixed option lists, not entire URLs.
+    let options = FString::from(raw);
+    unsafe { UGameplayStatics::option_pairs(&options, OPTIONS_BUDGET, 128) }
+}
+
+pub fn verify(
+    state: &server_browser_client_sdk::admission_lease::AdmissionLease,
+    pairs: &[(String, String)],
+) -> Result<server_browser_client_sdk::models::GameAdmissionClaims, server_browser_client_sdk::admission::AdmissionError>
+{
+    use server_browser_client_sdk::admission::AdmissionError;
+    let account = account(pairs).ok_or(AdmissionError::Rejected)?;
+    let token = unique(pairs, "UnofficialTicket")
+        .ok()
+        .flatten()
+        .ok_or(AdmissionError::Rejected)?;
+    let claims = state.verify(token)?;
+    if claims.sub != account {
+        return Err(AdmissionError::Rejected);
+    }
+    Ok(claims)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn accepts_bounded_unambiguous_inputs() {
-        let options = "?PlayFabId=abc123?UnofficialTicket=h.p.s";
-        assert_eq!(admission(options), Some(("abc123", "h.p.s")));
-        let mut full = format!("{options}?Padding=");
-        full.push_str(&"x".repeat(OPTIONS_BUDGET - full.len()));
-        assert!(admission(&full).is_some());
-        full.push('x');
-        assert!(admission(&full).is_none());
+    fn admission_input_is_bounded_before_native_parsing() {
+        assert!(within_budget(&"a".repeat(OPTIONS_BUDGET)));
+        assert!(!within_budget(&"a".repeat(OPTIONS_BUDGET + 1)));
+        assert!(!within_budget("?PlayFabId=ABC\n"));
     }
-
     #[test]
-    fn rejects_ambiguous_and_unsupported_inputs() {
-        let options = "?PlayFabId=abc?UnofficialTicket=h.p.s";
-        for extra in [
-            "?playfabid=abc",
-            "?PlayFabId",
-            "?UNOFFICIALTICKET",
-            "?UnofficialTicket=h.p.s",
-        ] {
-            assert!(admission(&format!("{options}{extra}")).is_none());
+    fn sensitive_fields_must_be_unambiguous_and_account_shaped() {
+        let pairs = vec![
+            ("playfabid".into(), "ABC".into()),
+            ("UnofficialTicket".into(), "h.p.s".into()),
+        ];
+        assert_eq!(account(&pairs), Some("ABC"));
+        let mut duplicate = pairs.clone();
+        duplicate.push(("PLAYFABID".into(), String::new()));
+        assert!(account(&duplicate).is_none());
+        for invalid in ["", "nothex", &"a".repeat(65)] {
+            assert!(account(&[("PlayFabId".into(), invalid.into())]).is_none());
         }
-        for ticket in ["", "ucj1.server.token", "a.b", "a.b.c.d", "a..c", "a.b.c="] {
-            assert!(admission(&format!("PlayFabId=abc?UnofficialTicket={ticket}")).is_none());
-        }
-        for id in ["", "nonhex", &"a".repeat(65)] {
-            assert!(admission(&format!("?PlayFabId={id}?UnofficialTicket=h.p.s")).is_none());
-        }
+        let duplicate = vec![
+            ("UnofficialTicket".into(), "a".into()),
+            ("unofficialticket".into(), "b".into()),
+        ];
+        assert!(unique(&duplicate, "UnofficialTicket").is_err());
     }
 }
