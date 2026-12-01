@@ -56,13 +56,14 @@ driver. No plugin-owned response observer or duplicate lease calculation remains
 
 ## Native URL handling
 
-`UGameplayStatics::GrabOption` and `GetKeyValue` enumerate incoming options.
-The plugin rejects duplicate identity/ticket keys and validates account/token
-policy; it does not reimplement Unreal option syntax.
+`UGameplayStatics::ParseOption` and `HasOption` perform named option lookups.
+The plugin uses UE's first-match behavior, then validates the token and compares
+the returned account with its verified subject. There is no custom option
+collector, pair limit, or separate duplicate-key policy.
 
 `FURL` parses the destination and builds outgoing travel through `AddOption`
-and `ToString`. Incoming options are never passed to its constructor: `AddOption`
-silently replaces duplicate keys, and native `?-Key` handling can modify config.
+and `ToString`. Incoming options are never passed to its constructor: native
+`?-Key` handling can modify config.
 Outgoing URLs start fresh and contain only the account and admission token.
 
 Bounded FString copies, weak-object liveness checks, and typed online identity
@@ -107,7 +108,7 @@ prevent the first use of a stolen admission.
 
 ## Validation
 
-- Plugin: 82 host/container tests passed under warnings-as-errors, including
+- Plugin: 81 host/container tests passed under warnings-as-errors, including
   normal backend restart and SDK-driven re-registration/JWKS fetch.
 - SDK: full Rust checks pass, including 45 SDK unit tests in debug and release.
   Protocol commitment tests now live beside the SDK implementation.
@@ -115,10 +116,10 @@ prevent the first use of a stolen admission.
 - Three native FString unit tests passed in an isolated Wine prefix, including
   bounded copies and invalid/unterminated UTF-16 rejection.
 - Fresh Steam/Epic scans uniquely resolve native FURL construction (`0x1436f55b0`),
-  AddOption (`0x1436fbb40`), ToString (`0x14371ebd0`), GrabOption (`0x1432e1e70`),
-  and GetKeyValue (`0x1432df7e0`). Each is a PE unwind function entry.
+  AddOption (`0x1436fbb40`), ToString (`0x14371ebd0`), ParseOption (`0x1432ebe60`),
+  and HasOption (`0x1432e6010`). Each is a PE unwind function entry.
 - Native URL binding behavior still needs live game validation; host tests cover
-  policy over engine-parsed pairs, not execution of engine parsing.
+  policy over engine-returned fields, not execution of engine parsing.
 - Binary SHA-256:
   - Steam: `d82b5eaa122aaee15366499bbce34e325741fecd06d6b7b5490fc650b5afb48b`
   - Epic: `43f864ae0c7af4f14b995ca4d59a17cdeed67ff66b7978a67831ff4066a6fd48`

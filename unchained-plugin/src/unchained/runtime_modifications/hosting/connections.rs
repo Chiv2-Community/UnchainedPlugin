@@ -4,9 +4,7 @@ use crate::unchained::events::models::{GameEvent, Join, Leave};
 use crate::unchained::features::events::EVENT_SYSTEM;
 #[cfg(feature = "server_registration")]
 use crate::unchained::features::server_browser::http;
-use crate::unchained::features::server_browser::limits::{
-    JOIN_OPTIONS_CONTENT_LIMIT, JOIN_OPTIONS_STORAGE_LIMIT, JOIN_OPTION_COUNT_LIMIT,
-};
+use crate::unchained::features::server_browser::limits::JOIN_OPTIONS_STORAGE_LIMIT;
 use crate::unchained::tools::hook_globals::cli_args;
 use crate::unchained::tools::hook_globals::globals;
 use unchained_macros_core::{register_patch, Patch};
@@ -156,25 +154,16 @@ pub(crate) unsafe fn logout_detour(this: *mut ATBLGameMode, exiting_player: *mut
 static ALLOW_ALTERNATE_BACKEND: Patch = Patch::bytes(0x4D, &[0x90, 0xE9]);
 
 fn resolve_player_display_name(options: &str) -> String {
-    // Engine option enumeration preserves duplicates; ambiguous display fields
-    // are not selected arbitrarily for audit output.
-    let native = FString::from(options);
-    unsafe {
-        unchained_sdk::Chivalry2::Engine::UGameplayStatics::option_pairs(
-            &native,
-            JOIN_OPTIONS_CONTENT_LIMIT,
-            JOIN_OPTION_COUNT_LIMIT,
-        )
-    }
-    .and_then(|pairs| {
-        let unique = |key: &str| {
-            let mut matches = pairs.iter().filter(|(name, _)| name.eq_ignore_ascii_case(key));
-            let (_, value) = matches.next()?;
-            (matches.next().is_none() && !value.is_empty()).then(|| value.clone())
-        };
-        unique("Name").or_else(|| unique("PlayFabId"))
-    })
-    .unwrap_or_else(|| "Error: Player name and identifier unknown".to_string())
+    use unchained_sdk::Chivalry2::Engine::UGameplayStatics;
+    let lookup = |key: &str| {
+        unsafe { UGameplayStatics::parse_option(FString::from(options), &FString::from(key)) }
+            .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
+            .ok()
+            .filter(|value| !value.is_empty())
+    };
+    lookup("Name")
+        .or_else(|| lookup("PlayFabId"))
+        .unwrap_or_else(|| "Error: Player name and identifier unknown".to_string())
 }
 
 #[cfg(feature = "server_registration")]
