@@ -103,7 +103,7 @@ to validate.
 Same-process UI leave/rejoin is user-operated.
 
 The existing container integration suite runs C2ServerBrowserBackend's normal
-image and entrypoint, with synthetic signing keys supplied as test configuration.
+image and entrypoint, including its automatic process-local signing keys.
 It tests HTTP registration and verifies that restart changes the JWKS and
 registration UUID. SDK/unit tests cover signed tokens, claims and replay without
 provider credentials. CI builds the backend's own Dockerfile at the pinned SDK
