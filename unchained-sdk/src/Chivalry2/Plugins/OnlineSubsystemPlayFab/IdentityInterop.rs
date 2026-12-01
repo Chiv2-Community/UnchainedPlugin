@@ -25,7 +25,10 @@ impl PlayFabJoinInterop {
 // Sparse views of the UE OnlineSubsystem ABI, verified at native call sites.
 #[rust_ctables::cpp_struct]
 pub struct OnlineSubsystemView {
-    #[vtable(offset(0x80);
+    #[vtable(
+        offset(0x20);
+        GetSessionInterface(self: *const Self, output: *mut OnlineSharedPtr) -> *mut OnlineSharedPtr;
+        offset(0x80);
         GetIdentityInterface(self: *const Self, output: *mut OnlineSharedPtr) -> *mut OnlineSharedPtr;
     )]
     vtable: *const (),

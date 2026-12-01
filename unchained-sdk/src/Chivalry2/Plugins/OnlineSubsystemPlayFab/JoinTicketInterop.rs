@@ -1,10 +1,71 @@
 //! Integration aliases for the native GetJoinTicket completion specialization.
 //! Current Steam/EGS: request 0x14139f8a0, completion 0x1414b9120.
 //! Native source unavailable; these are sparse binary-recovered views.
-use crate::Chivalry2::Engine::{FString, GMalloc};
+use super::IdentityInterop::{OnlineSharedPtr, PlayFabJoinInterop};
+use crate::Chivalry2::Engine::{FName, FString, GMalloc};
 
 // UTF-16 storage units, including the terminator.
 const JOIN_HOST_STORAGE_LIMIT: usize = 256;
+const JOIN_TICKET_STORAGE_LIMIT: usize = 32 * 1024 + 1;
+
+#[unchained_macros_core::runtime_bindings]
+#[rust_ctables::cpp_struct]
+struct SessionInterfaceView {
+    #[vtable(offset(0x30);
+        GetNamedSession(self: *const Self, name: FName) -> *const NamedSessionView;
+    )]
+    vtable: *const (),
+}
+
+#[unchained_macros_core::runtime_bindings]
+#[repr(C)]
+struct NamedSessionView {
+    _prefix: [u8; 0xe8],
+    info: *const SessionInfoView,
+    _details: [u8; 0x58],
+    state: i32,
+}
+
+#[unchained_macros_core::runtime_bindings]
+#[repr(C)]
+struct SessionInfoView {
+    _prefix: [u8; 0x60],
+    address: FString,
+    ticket: FString,
+}
+
+/// Read native-owned ticket state, not a plugin-issued-ticket cache.
+/// # Safety
+/// Native bindings must be ready; game-thread only. The PlayFab session
+/// interface must own its native FOnlineSessionInfoPlayFab specialization.
+pub unsafe fn game_session_ticket() -> Option<(String, String)> {
+    let subsystem = unsafe { PlayFabJoinInterop::GetSubsystem(&FName::new(&FString::from("PlayFab"))) };
+    if subsystem.is_null() {
+        return None;
+    }
+    let mut session = OnlineSharedPtr::default();
+    unsafe { subsystem.GetSessionInterface(&mut session) };
+    if session.object.is_null() {
+        return None;
+    }
+    let name = unsafe { FName::new(&FString::from("GameSession")) };
+    let named = unsafe {
+        session
+            .object
+            .cast::<SessionInterfaceView>()
+            .GetNamedSession(name)
+            .as_ref()
+    }?;
+    // PlayFab_OnMatchmakeSuccess sets InProgress (4) before broadcasting completion.
+    if named.state != 4 {
+        return None;
+    }
+    let info = unsafe { named.info.as_ref() }?;
+    Some((
+        info.address.copy_to_string_bounded(JOIN_HOST_STORAGE_LIMIT).ok()?,
+        info.ticket.copy_to_string_bounded(JOIN_TICKET_STORAGE_LIMIT).ok()?,
+    ))
+}
 
 /// Opaque native response. Only the verified session-join consumer is supported.
 #[unchained_macros_core::runtime_bindings]
@@ -119,5 +180,25 @@ impl Drop for JoinTicketDelegate {
                 GMalloc.read().Free(self.instance.cast());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{offset_of, size_of};
+
+    #[test]
+    fn recovered_join_layouts() {
+        assert_eq!(size_of::<JoinTicketDelegate>(), 0x10);
+        assert_eq!(offset_of!(SessionJoinCapture, local_user), 0x28);
+        assert_eq!(offset_of!(SessionJoinCapture, host), 0x48);
+        assert_eq!(offset_of!(SessionJoinCapture, port), 0x58);
+        assert_eq!(offset_of!(JoinTicketResultFields, success), 0x38);
+        assert_eq!(offset_of!(JoinTicketResultFields, ticket), 0x78);
+        assert_eq!(offset_of!(NamedSessionView, info), 0xe8);
+        assert_eq!(offset_of!(NamedSessionView, state), 0x148);
+        assert_eq!(offset_of!(SessionInfoView, address), 0x60);
+        assert_eq!(offset_of!(SessionInfoView, ticket), 0x70);
     }
 }
