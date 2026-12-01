@@ -3,7 +3,7 @@ mod ban_lists;
 
 use ban_lists::{
     files,
-    model::{Ban, ForcedExpiration, Identity},
+    model::{Ban, BanKey, BanType, ForcedExpiration, Identity},
     BanStore,
 };
 use chrono::{TimeDelta, Utc};
@@ -14,15 +14,18 @@ use std::{
 
 fn ban(id: &str) -> Ban {
     Ban {
+        ban_type: BanType::Account,
         offender: Identity {
             name: Some("Player".into()),
             playfab_id: Some(id.into()),
             network_id: Some("network-at-ban".into()),
+            ip_address: Some("192.0.2.1".parse().unwrap()),
         },
         banned_by: Identity {
             name: Some("Moderator".into()),
             playfab_id: Some("DEF".into()),
             network_id: Some("moderator-network".into()),
+            ip_address: Some("2001:db8::1".parse().unwrap()),
         },
         reason: Some("Controlled test".into()),
         expiration: None,
@@ -197,7 +200,7 @@ fn retrying_a_saved_ban_does_not_resurrect_an_unbanned_record() {
         dir.path(),
         "A.ljson",
         &[files::Change::Unban {
-            playfab_id: "ABC".into(),
+            key: BanKey::playfab("ABC").unwrap(),
             forced_expiration: ForcedExpiration {
                 expired_by: Identity::console(),
                 date: Utc::now(),
@@ -294,6 +297,7 @@ fn unban_preserves_original_expiration_and_shares_actor_audit_across_files_and_r
         name: Some("Unbanning moderator".into()),
         playfab_id: Some("def".into()),
         network_id: Some("network-at-unban".into()),
+        ip_address: Some("192.0.2.2".parse().unwrap()),
     };
     let a = BanStore::start(dir.path().into(), "A").unwrap();
     let b = BanStore::start(dir.path().into(), "B").unwrap();
@@ -407,7 +411,7 @@ fn delayed_unban_does_not_clear_newer_bans() {
         dir.path(),
         "A.ljson",
         &[files::Change::Unban {
-            playfab_id: "ABC".into(),
+            key: BanKey::playfab("ABC").unwrap(),
             forced_expiration: ForcedExpiration {
                 expired_by: Identity::console(),
                 date: time,
@@ -631,4 +635,204 @@ fn malformed_diagnostics_reach_the_reporter_without_repeating_on_every_write() {
             .count(),
         1
     );
+}
+
+fn ip_ban(address: &str) -> Ban {
+    let mut record = ban("ABC");
+    record.ban_type = BanType::Ip;
+    record.offender.ip_address = Some(address.parse().unwrap());
+    record
+}
+
+#[test]
+fn ip_snapshots_are_audit_only_unless_the_ban_explicitly_targets_ip() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BanStore::start(dir.path().into(), "A").unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    let ip = "192.0.2.1".parse().unwrap();
+    let other_ip = "192.0.2.2".parse().unwrap();
+    store.ban(ban("ABC")).unwrap();
+    assert_eq!(store.is_banned("ABC", Utc::now()), Ok(true));
+    assert_eq!(store.is_ip_banned(ip, Utc::now()), Ok(false));
+    assert_eq!(store.is_connection_banned("DEF", ip, Utc::now()), Ok(false));
+    store.ban(ip_ban("192.0.2.1")).unwrap();
+    assert_eq!(store.is_connection_banned("DEF", ip, Utc::now()), Ok(true));
+    assert_eq!(store.is_connection_banned("DEF", other_ip, Utc::now()), Ok(false));
+    store
+        .unban_ip(ip, Identity::console(), Some("Shared address released".into()))
+        .unwrap();
+    assert_eq!(store.is_ip_banned(ip, Utc::now()), Ok(false));
+    assert_eq!(store.is_banned("ABC", Utc::now()), Ok(true));
+    store.ban(ip_ban("192.0.2.1")).unwrap();
+    store.unban("ABC", Identity::console(), None).unwrap();
+    assert_eq!(store.is_banned("ABC", Utc::now()), Ok(false));
+    assert_eq!(store.is_connection_banned("ABC", ip, Utc::now()), Ok(true));
+    store.flush(Duration::from_secs(3)).unwrap();
+    assert_eq!(store.is_banned("ABC", Utc::now()), Ok(false));
+    assert_eq!(store.is_ip_banned(ip, Utc::now()), Ok(true));
+}
+
+#[test]
+fn ip_commands_share_audited_updates_and_survive_restart() {
+    use ban_lists::commands::IpCommand;
+    for (ban_command, unban_command, address) in [
+        (
+            "BanByIp 192.0.2.1 12 repeated abuse",
+            "UnbanByIp 192.0.2.1 Appeal accepted",
+            "192.0.2.1",
+        ),
+        (
+            "banbyip 2001:db8::1 permanent \"repeated abuse\"",
+            "unbanbyip 2001:0db8:0:0::1 \"Appeal accepted\"",
+            "2001:db8::1",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let a = BanStore::start(dir.path().into(), "A").unwrap();
+        let b = BanStore::start(dir.path().into(), "B").unwrap();
+        a.flush(Duration::from_secs(3)).unwrap();
+        b.flush(Duration::from_secs(3)).unwrap();
+        let actor = ban("ABC").banned_by;
+        let ip = address.parse().unwrap();
+        IpCommand::parse(ban_command)
+            .unwrap()
+            .unwrap()
+            .execute(&a, actor.clone())
+            .unwrap();
+        assert_eq!(a.is_ip_banned(ip, Utc::now()), Ok(true));
+        a.flush(Duration::from_secs(3)).unwrap();
+        eventually(|| b.is_connection_banned("DEF", ip, Utc::now()) == Ok(true));
+        let saved = files::read(dir.path()).unwrap().files["A.ljson"][0].clone();
+        assert_eq!(saved.offender.ip_address, Some(ip));
+        assert!(saved.offender.playfab_id.is_none());
+        assert_eq!(saved.banned_by, actor);
+        assert_eq!(saved.reason.as_deref(), Some("repeated abuse"));
+        if address.contains(':') {
+            assert!(saved.expiration.is_none());
+        } else {
+            assert_eq!(saved.expiration, Some(saved.time_of_ban + TimeDelta::hours(12)));
+        }
+        let details = ban_lists::render::details(&b.snapshot().unwrap().entries, address, Utc::now());
+        assert!(details.contains(address));
+        assert!(details.contains("Admin IP address"));
+        IpCommand::parse(unban_command)
+            .unwrap()
+            .unwrap()
+            .execute(&b, actor.clone())
+            .unwrap();
+        b.flush(Duration::from_secs(3)).unwrap();
+        eventually(|| a.is_ip_banned(ip, Utc::now()) == Ok(false));
+        drop(a);
+        drop(b);
+        let restarted = BanStore::start(dir.path().into(), "A").unwrap();
+        restarted.flush(Duration::from_secs(3)).unwrap();
+        assert_eq!(restarted.is_ip_banned(ip, Utc::now()), Ok(false));
+        let snapshot = restarted.snapshot().unwrap();
+        let forced = snapshot.entries[0].ban.forced_expiration.as_ref().unwrap();
+        assert_eq!(forced.expired_by, actor);
+        assert_eq!(forced.reason.as_deref(), Some("Appeal accepted"));
+        assert_eq!(snapshot.entries[0].ban.reason.as_deref(), Some("repeated abuse"));
+    }
+}
+
+#[test]
+fn ipv4_mapped_ipv6_is_canonicalized_for_bans_unbans_and_audit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BanStore::start(dir.path().into(), "A").unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    let mut record = ip_ban("::ffff:c000:201");
+    record.banned_by.ip_address = Some("::ffff:192.0.2.2".parse().unwrap());
+    store.ban(record).unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    for address in ["192.0.2.1", "::ffff:192.0.2.1", "::ffff:c000:201"] {
+        assert_eq!(store.is_ip_banned(address.parse().unwrap(), Utc::now()), Ok(true));
+    }
+    let snapshot = store.snapshot().unwrap();
+    assert_eq!(
+        snapshot.entries[0].ban.offender.ip_address.unwrap().to_string(),
+        "192.0.2.1"
+    );
+    assert_eq!(
+        snapshot.entries[0].ban.banned_by.ip_address.unwrap().to_string(),
+        "192.0.2.2"
+    );
+    assert!(ban_lists::render::details(&snapshot.entries, "::ffff:c000:201", Utc::now()).contains("192.0.2.1"));
+    store
+        .unban_ip("::ffff:c000:201".parse().unwrap(), Identity::console(), None)
+        .unwrap();
+    assert_eq!(store.is_ip_banned("192.0.2.1".parse().unwrap(), Utc::now()), Ok(false));
+    store.flush(Duration::from_secs(3)).unwrap();
+    assert_eq!(store.is_ip_banned("192.0.2.1".parse().unwrap(), Utc::now()), Ok(false));
+}
+
+#[test]
+fn ban_types_serialize_as_account_or_ip() {
+    let mut account = serde_json::to_value(ban("ABC")).unwrap();
+    assert_eq!(account["ban_type"], "account");
+    assert_eq!(serde_json::to_value(ip_ban("192.0.2.1")).unwrap()["ban_type"], "ip");
+    account.as_object_mut().unwrap().remove("ban_type");
+    assert_eq!(
+        serde_json::from_value::<Ban>(account.clone()).unwrap().ban_type,
+        BanType::Account
+    );
+    account["ban_type"] = serde_json::json!("playfab");
+    assert!(serde_json::from_value::<Ban>(account).is_err());
+}
+
+#[test]
+fn ip_commands_reject_ambiguous_targets_and_bad_durations_before_mutation() {
+    use ban_lists::commands::IpCommand;
+    for command in [
+        "BanByIp",
+        "BanByIp 192.0.2.1",
+        "BanByIp example.test 12",
+        "UnbanByIp 192.0.2.1:7777",
+        "BanByIp 192.0.2.0/24 permanent",
+        "UnbanByIp [2001:db8::1]:7777",
+        "BanByIp 192.0.2.1 0",
+        "BanByIp 192.0.2.1 -1",
+        "BanByIp 192.0.2.1 1.5",
+        "BanByIp 192.0.2.1 forever",
+        "UnbanByIp 192.0.2.1 \"unterminated",
+    ] {
+        assert!(IpCommand::parse(command).is_err(), "{command}");
+    }
+    assert!(IpCommand::parse(&format!("UnbanByIp 192.0.2.1 {}", "x".repeat(4097))).is_err());
+    assert!(IpCommand::parse("ListPlayers").unwrap().is_none());
+    let dir = tempfile::tempdir().unwrap();
+    let store = BanStore::start(dir.path().into(), "A").unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    IpCommand::parse(" \t BanByIp  192.0.2.1   permanent ")
+        .unwrap()
+        .unwrap()
+        .execute(&store, Identity::console())
+        .unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    assert!(store.snapshot().unwrap().entries[0].ban.reason.is_none());
+}
+
+#[test]
+fn ip_records_require_an_address_and_bad_ip_lines_do_not_hide_valid_neighbors() {
+    let mut record = ip_ban("192.0.2.1");
+    record.offender.ip_address = None;
+    assert!(record.normalize().is_err());
+    let mut bad = serde_json::to_value(ip_ban("192.0.2.1")).unwrap();
+    bad["offender"]["ip_address"] = serde_json::json!("not-an-ip");
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("A.ljson"),
+        format!(
+            "{}\n{}\n{}",
+            serde_json::to_string(&ban("ABC")).unwrap(),
+            bad,
+            serde_json::to_string(&ip_ban("2001:db8::1")).unwrap()
+        ),
+    )
+    .unwrap();
+    let store = BanStore::start(dir.path().into(), "A").unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    assert_eq!(store.snapshot().unwrap().warnings.len(), 1);
+    assert_eq!(store.is_banned("ABC", Utc::now()), Ok(true));
+    assert_eq!(store.is_ip_banned("2001:db8::1".parse().unwrap(), Utc::now()), Ok(true));
+    assert_eq!(store.is_ip_banned("192.0.2.1".parse().unwrap(), Utc::now()), Ok(false));
 }

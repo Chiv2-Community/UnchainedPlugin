@@ -1,4 +1,5 @@
 use super::files::Entry;
+use super::model::BanType;
 use chrono::{DateTime, SecondsFormat, Utc};
 use tabled::{
     builder::Builder,
@@ -14,6 +15,12 @@ fn value(text: Option<&str>) -> String {
 fn date(time: DateTime<Utc>) -> String {
     time.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
+fn ban_type(kind: BanType) -> &'static str {
+    match kind {
+        BanType::Account => "Account",
+        BanType::Ip => "IP",
+    }
+}
 fn table(rows: impl IntoIterator<Item = Vec<String>>) -> String {
     let mut builder = Builder::default();
     for row in rows {
@@ -26,6 +33,8 @@ fn table(rows: impl IntoIterator<Item = Vec<String>>) -> String {
 pub fn summary(entries: &[Entry], now: DateTime<Utc>) -> String {
     let header = [
         "Offender",
+        "Type",
+        "IP address",
         "Banned by",
         "Reason",
         "Ban date",
@@ -37,8 +46,17 @@ pub fn summary(entries: &[Entry], now: DateTime<Utc>) -> String {
     .to_vec();
     let rows = entries.iter().take(200).map(|entry| {
         let ban = &entry.ban;
+        let ip = ban.offender.ip_address.map(|ip| ip.to_string());
         vec![
-            value(ban.offender.name.as_deref().or(ban.offender.playfab_id.as_deref())),
+            value(
+                ban.offender
+                    .name
+                    .as_deref()
+                    .or(ban.offender.playfab_id.as_deref())
+                    .or(ip.as_deref()),
+            ),
+            ban_type(ban.ban_type).into(),
+            value(ip.as_deref()),
             value(ban.banned_by.name.as_deref()),
             cell(
                 &ban.reason
@@ -63,10 +81,12 @@ pub fn summary(entries: &[Entry], now: DateTime<Utc>) -> String {
     )
 }
 pub fn details(entries: &[Entry], query: &str, now: DateTime<Utc>) -> String {
+    let ip = query.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_canonical());
     let matches: Vec<_> = entries
         .iter()
         .filter(|entry| {
             entry.ban.playfab_id().eq_ignore_ascii_case(query)
+                || ip.is_some_and(|ip| entry.ban.offender.ip_address == Some(ip))
                 || entry
                     .ban
                     .offender
@@ -82,12 +102,21 @@ pub fn details(entries: &[Entry], query: &str, now: DateTime<Utc>) -> String {
     for entry in matches.into_iter().take(200) {
         let ban = &entry.ban;
         let fields = [
+            ("Ban type", ban_type(ban.ban_type).into()),
             ("Offender", value(ban.offender.name.as_deref())),
             ("Offender PlayFab ID", value(ban.offender.playfab_id.as_deref())),
             ("Offender network ID", value(ban.offender.network_id.as_deref())),
+            (
+                "Offender IP address",
+                value(ban.offender.ip_address.map(|ip| ip.to_string()).as_deref()),
+            ),
             ("Banned by", value(ban.banned_by.name.as_deref())),
             ("Admin PlayFab ID", value(ban.banned_by.playfab_id.as_deref())),
             ("Admin network ID", value(ban.banned_by.network_id.as_deref())),
+            (
+                "Admin IP address",
+                value(ban.banned_by.ip_address.map(|ip| ip.to_string()).as_deref()),
+            ),
             ("Reason", value(ban.reason.as_deref())),
             ("Ban date", date(ban.time_of_ban)),
             ("Duration", value(ban.ban_duration.as_deref())),
@@ -132,6 +161,16 @@ pub fn details(entries: &[Entry], query: &str, now: DateTime<Utc>) -> String {
                     ban.forced_expiration
                         .as_ref()
                         .and_then(|forced| forced.expired_by.network_id.as_deref()),
+                ),
+            ),
+            (
+                "Unbanning IP address",
+                value(
+                    ban.forced_expiration
+                        .as_ref()
+                        .and_then(|forced| forced.expired_by.ip_address)
+                        .map(|ip| ip.to_string())
+                        .as_deref(),
                 ),
             ),
             ("Status", if ban.is_active(now) { "Active" } else { "Expired" }.into()),
