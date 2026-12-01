@@ -82,7 +82,7 @@ account-proof issuance is required for a real browser join.
 
 The client proof/travel adapter, native completion witness, typed-ID assignment,
 reconnect confirmation and platform RPC protection are now ported. The controlled
-Steam browser join below passed; Epic joins, mismatch, spoofing, reconnect and
+Steam and Epic browser joins below passed; mismatch, spoofing, reconnect and
 server-travel checks still need port-specific runtime coverage before merging.
 Same-process UI leave/rejoin remains user-operated. Provisioning
 and renewing an independent PlayFab verifier login remains an operator task.
@@ -225,3 +225,22 @@ an anonymous pipe. No joining-player PlayFab session provisioned the backend.
 The earlier `validated-e2e-8akwp4di` join established admission and replication,
 not provider-token privacy: its host probe saw the token RPC and its joining
 client had RCON enabled. Do not count it as the privacy-fixed pass.
+
+### Controlled Epic browser join
+
+The same instrumented DLL also completed an Epic native browser join to the
+Steam host, with an independent Steam verifier provisioned in memory.
+
+- Challenge and admission returned HTTP 200; native completion accepted.
+- Expected PlayFab, EOS and platform IDs replicated on host and client network
+  PlayerStates. Client RCON was disabled.
+- Client EOS-token RPC suppression ran; the attached host arrival probe recorded
+  zero arrivals. Login option names matched the Steam run.
+- One admission, zero legacy redemptions and zero mismatches. The Steam pin
+  remained unchanged; Epic established one additional pin.
+- Evidence:
+  `~/.cache/opencode/validated-e2e-epic-mov-rspw_z34/result.json`.
+
+Same-process UI leave/rejoin remains user-operated and was not established by
+either initial join. Epic hosting, spoofing, server travel and uninstrumented
+production-DLL joins remain pending.
