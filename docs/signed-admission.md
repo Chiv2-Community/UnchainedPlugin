@@ -82,7 +82,7 @@ account-proof issuance is required for a real browser join.
 
 The client proof/travel adapter, native completion witness, typed-ID assignment,
 reconnect confirmation and platform RPC protection are now ported. The controlled
-Steam and Epic browser joins below passed; mismatch, spoofing, reconnect and
+Steam and Epic browser joins and Epic UI reconnect below passed; mismatch, spoofing and
 server-travel checks still need port-specific runtime coverage before merging.
 Same-process UI leave/rejoin remains user-operated. Provisioning
 and renewing an independent PlayFab verifier login remains an operator task.
@@ -241,6 +241,16 @@ Steam host, with an independent Steam verifier provisioned in memory.
 - Evidence:
   `~/.cache/opencode/validated-e2e-epic-mov-rspw_z34/result.json`.
 
-Same-process UI leave/rejoin remains user-operated and was not established by
-either initial join. Epic hosting, spoofing, server travel and uninstrumented
-production-DLL joins remain pending.
+The user then left to the menu and rejoined through the browser without
+restarting Epic (client PID `1237540`). A second challenge/admission returned
+HTTP 200, and native completion accepted again. The client snapshot transitioned
+from network to local and back to network with all expected IDs. RPC suppression
+ran on rejoin; the host arrival probe still recorded zero arrivals. Pin count
+remained two, with zero mismatches.
+The harness stopped its owned games and backend after the reconnect check.
+
+The host snapshot logs only changes to its identity bitmask, so it emitted no
+second identical snapshot. Reconnect evidence combines the second native
+acceptance with the client's restored replicated IDs, not a fresh host snapshot.
+Steam same-process reconnect, Epic hosting, spoofing, server travel and
+uninstrumented production-DLL joins remain pending.
