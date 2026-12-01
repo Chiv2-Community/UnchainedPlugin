@@ -44,13 +44,11 @@ def main():
         timeout=600,
     )
     sys.path.insert(0, str(backend / "src"))
-    from server_browser_backend.auth.account_digests import provision_key
-    from server_browser_backend.auth.eos_identity import VerifiedEosIdentity
     from server_browser_backend.auth.signing import SigningKeys, provision
+    import jwt
 
     provision(output / "signing.json")
     provision(output / "other-signing.json")
-    provision_key(output / "accounts.key")
     (output / "config").mkdir()
     (output / "config" / "ban_list.txt").touch()
     (output / "config" / "verified_list.txt").touch()
@@ -67,13 +65,6 @@ def main():
         # Constructor-valid but unusable; this smoke never calls PlayFab.
         "GAME_JOIN_VERIFIER_SESSION_TICKET": "synthetic-unused-verifier",
         "GAME_JOIN_SIGNING_KEYRING": str(output / "signing.json"),
-        "GAME_ACCOUNT_DATABASE": str(output / "accounts.sqlite"),
-        "GAME_ACCOUNT_HMAC_KEY_FILE": str(output / "accounts.key"),
-        "EOS_CONNECT_ISSUER": "https://api.epicgames.dev/auth/v1/oauth",
-        "EOS_CONNECT_CLIENT_ID": "7f2b13acf2e84ab0ae8604d822f10498",
-        "EOS_CONNECT_PRODUCT_ID": "7b1bb546bd6547a4a7c2c4db55ca6c74",
-        "EOS_CONNECT_SANDBOX_ID": "bd46d4ce259349e5bd8b3ded20274737",
-        "EOS_CONNECT_DEPLOYMENT_ID": "70a4191f74d14a49940750942521a51b",
     }
     for name in ("GAME_JOIN_TICKET_DATABASE", "GRAYLOG_HOST", "GRAYLOG_PORT"):
         env.pop(name, None)
@@ -141,14 +132,18 @@ def main():
                 origin=issuer,
                 lifetime=60,
             ):
-                return signer.issue_game_admission(
+                ticket = signer.issue_game_admission(
                     issuer=origin,
                     server_id=audience,
                     playfab_id=account,
-                    eos=VerifiedEosIdentity(
-                        "a" * 32, "eos", "a" * 32, int(time.time()) + lifetime
-                    ),
                 )[0]
+                if lifetime != 60:
+                    claims = jwt.decode(ticket, options={"verify_signature": False})
+                    claims["exp"] = claims["iat"] + lifetime
+                    key, kid, _ = signer._load()
+                    ticket = jwt.encode(claims, key, algorithm="RS256",
+                                        headers={"kid": kid, "typ": "unchained-game-join+jwt"})
+                return ticket
 
             fixture = {"issuer": issuer, "registration": registration}
             fixture["expired"] = issue(lifetime=1)

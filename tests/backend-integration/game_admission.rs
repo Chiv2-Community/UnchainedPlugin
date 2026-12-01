@@ -83,7 +83,7 @@ fn signed_admission_requires_matching_account_and_is_consumed_once() {
     header.kid = Some("fixture".into());
     header.typ = Some("unchained-game-join+jwt".into());
     let fixture = |jti| {
-        encode(&header, &json!({"iss": ISSUER, "aud": format!("urn:unchained:server:{SERVER}"), "sub": "ABC", "purpose":"unchained.game-join", "version":1, "iat":now, "nbf":now, "exp":now + 60, "jti":jti, "identities":{"playfab":"ABC", "eos_product_user_id":"a".repeat(32), "platform":{"provider":"eos", "id":"a".repeat(32)}}}), &EncodingKey::from_rsa_der(key.to_pkcs1_der().unwrap().as_bytes())).unwrap()
+        encode(&header, &json!({"iss": ISSUER, "aud": format!("urn:unchained:server:{SERVER}"), "sub": "ABC", "purpose":"unchained.game-join", "version":2, "iat":now, "nbf":now, "exp":now + 60, "jti":jti}), &EncodingKey::from_rsa_der(key.to_pkcs1_der().unwrap().as_bytes())).unwrap()
     };
     let ticket = fixture("18e532b1-6733-4b5a-9ffb-1cd7838bc7e5");
     let options = format!("?PlayFabId=ABC?UnofficialTicket={ticket}");
@@ -93,7 +93,14 @@ fn signed_admission_requires_matching_account_and_is_consumed_once() {
         .unwrap()
         .replace_keys(JwksResponse::new(vec![public_key]))
         .unwrap();
+    assert_eq!(state.verify_options(&options).unwrap().sub, "ABC");
+    assert_eq!(state.verify_options(&options).unwrap().sub, "ABC");
+    assert!(state.verify_options(&format!("?PlayFabId=DEF?UnofficialTicket={ticket}")).is_err());
+    state.pause();
+    assert_eq!(state.verify_options(&options), Err(AdmissionError::KeysUnavailable));
+    state.publish(ISSUER, Some(SERVER), Some(Instant::now() + Duration::from_secs(60))).unwrap();
     assert!(state.accepts(&options));
+    assert_eq!(state.verify_options(&options), Err(AdmissionError::Replay));
     assert!(!state.accepts(&options));
     let other = fixture("18e532b1-6733-4b5a-9ffb-1cd7838bc7e6");
     assert!(!state.accepts(&format!("?PlayFabId=DEF?UnofficialTicket={other}")));

@@ -112,15 +112,11 @@ fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
         }
         #[cfg(feature = "server_registration")]
         {
-            use unchained::runtime_modifications::networking::{eos_identity, validated_identity};
+            use unchained::runtime_modifications::networking::validated_identity;
             if !validated_identity::host_hooks_available()
                 || !unchained_macros_core::detour_is_attached("client_travel_internal_detour")
                 || !unchained_macros_core::detour_is_attached("pre_login_detour") {
                 serror!("Required validated identity hooks did not attach");
-                std::process::exit(-67);
-            }
-            if let Err(error)=unsafe {eos_identity::install()} {
-                serror!("Failed to initialize EOS identity adapter: {error}");
                 std::process::exit(-67);
             }
         }

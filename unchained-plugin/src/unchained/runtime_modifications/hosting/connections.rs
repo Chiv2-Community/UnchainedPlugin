@@ -32,9 +32,23 @@ pub(crate) unsafe fn pre_login_detour(
     if cli_args().require_signed_admission || cli_args().validated_player_identity {
         #[cfg(feature = "server_registration")]
         let accepted = if cli_args().validated_player_identity {
-            // Full mode consumes once during connection-bound native completion,
-            // not here and again later. PreLogin only rejects malformed inputs.
-            crate::unchained::features::server_browser::join_options::admission(&options_string).is_some()
+            // Verify against cached keys/lease now; consume only at completion.
+            let claims = globals().registration.lock().ok().and_then(|registration| {
+                registration.as_ref()?.verify_admission_options(&options_string).ok()
+            });
+            match claims {
+                Some(claims) => match unsafe { super::session_bans::is_banned(this, &claims.sub) } {
+                    Some(false) => true,
+                    Some(true) => {
+                        if let Some(error) = unsafe { error_message.as_mut() } {
+                            *error = FString::from("You are banned from this server.");
+                        }
+                        return;
+                    }
+                    None => false,
+                },
+                None => false,
+            }
         } else {
             globals().registration.lock().ok().is_some_and(|registration| {
                 registration.as_ref().is_some_and(|r| r.accepts(&options_string))

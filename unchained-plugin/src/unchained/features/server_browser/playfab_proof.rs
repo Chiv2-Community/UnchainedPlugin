@@ -51,7 +51,6 @@ pub async fn issue_admission(
     target: SocketAddr,
     claimed: &str,
     session: String,
-    eos_id_token: String,
 ) -> Option<String> {
     let playfab = PlayFab {
         client: reqwest::Client::builder()
@@ -110,15 +109,8 @@ pub async fn issue_admission(
         .is_some();
     let ticket = if published {
         tokio::time::timeout(Duration::from_secs(7),
-            api_v1_api::issue_game_admission(transport.configuration(), GameAdmissionRequest::new(challenge.challenge_id, secret, eos_id_token)))
-        .await.ok().inspect(|result| {
-            if let Err(admission_client::apis::Error::ResponseError(response)) = result {
-                if response.status == reqwest::StatusCode::CONFLICT
-                    && matches!(response.entity.as_ref(), Some(api_v1_api::IssueGameAdmissionError::Status409(status)) if status.status=="account_mismatch") {
-                    swarn!("Account Mismatch: verified accounts conflict with the backend pin; contact support");
-                }
-            }
-        }).and_then(Result::ok)
+            api_v1_api::issue_game_admission(transport.configuration(), GameAdmissionRequest::new(challenge.challenge_id, secret)))
+        .await.ok().and_then(Result::ok)
             .filter(|ticket| ticket.server_id==challenge.server_id)
             .filter(|ticket| protocol::admission_ticket(&ticket.ticket))
             .map(|ticket|ticket.ticket)

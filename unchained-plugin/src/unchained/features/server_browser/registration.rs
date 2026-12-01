@@ -118,6 +118,12 @@ impl Registration {
         self.admissions.as_ref().ok_or(AdmissionError::KeysUnavailable)?.consume(token)
     }
 
+    pub(crate) fn verify_admission_options(&self, options: &str) -> Result<admission_sdk::models::GameAdmissionClaims, admission_sdk::admission::AdmissionError> {
+        use admission_sdk::admission::AdmissionError;
+        if self.shutdown.is_cancelled() || self.task.is_finished() { return Err(AdmissionError::KeysUnavailable); }
+        self.admissions.as_ref().ok_or(AdmissionError::KeysUnavailable)?.verify_options(options)
+    }
+
     /// Replace advertised active mods without waiting for an A2S refresh.
     pub(crate) fn set_active_mods(&self, mods: Vec<Mod>) {
         self.active_mods.send_replace(mods);

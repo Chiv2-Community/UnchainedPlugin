@@ -1,6 +1,5 @@
 //! Signed browser joins and connection-bound native identity authority.
 //! All native reads, ID construction and completion execute on the game thread.
-use super::eos_identity;
 use crate::unchained::{
     features::{
         server_browser::{join_protocol as protocol, playfab_proof},
@@ -9,7 +8,7 @@ use crate::unchained::{
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
     tools::hook_globals::{cli_args, globals},
 };
-use admission_sdk::models::{game_platform_identity::Provider, GameAdmissionClaims};
+use admission_sdk::models::GameAdmissionClaims;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -18,7 +17,7 @@ use std::{
 };
 use unchained_sdk::Chivalry2::{
     Engine::{
-        AActor, AController, APlayerController, EObjectFlags, FGuid, FString, FWeakObjectPtr, GUObjectArray,
+        AActor, AController, APlayerController, APlayerState, EObjectFlags, FGuid, FString, FWeakObjectPtr, GUObjectArray,
         UObjectBase,
     },
     Plugins::OnlineSubsystemPlayFab::IdentityInterop::{NativeBoolDelegate, OnlineSharedPtr, PlayFabJoinInterop},
@@ -63,6 +62,7 @@ unsafe fn initialize_identity_detour(mode: *mut ATBLGameMode, controller: *const
         current.replace(Some(AdmissionContext {
             witness,
             started: false,
+            mode: FWeakObjectPtr::new(unsafe { &*mode.cast::<UObjectBase>() }),
         }))
     });
     unsafe {
@@ -113,7 +113,15 @@ unsafe fn confirm_identity_detour(
             unsafe { playfab.as_ref() }
                 .and_then(|value| value.copy_to_string().ok())
                 .is_some_and(|claimed| claimed == claims.sub)
-        });
+        })
+        .filter(|claims| INITIALIZING.with(|current| {
+            let Some(context) = current.get() else { return false; };
+            let array = unsafe { &*GUObjectArray.read() };
+            let Some(mode) = (unsafe { context.mode.get(array) }).filter(|mode| array.is_live(*mode)) else { return false; };
+            unsafe { crate::unchained::runtime_modifications::hosting::session_bans::is_banned(
+                (mode as *const UObjectBase).cast(), &claims.sub,
+            ) == Some(false) }
+        }));
     let ids = claims
         .as_ref()
         .and_then(|claims| unsafe { VerifiedIds::prepare(claims) });
@@ -156,9 +164,32 @@ pub fn host_hooks_available() -> bool {
         "confirm_identity_detour",
         "protect_platform_identity_detour",
         "suppress_provider_token_rpc",
+        "freeze_network_identity",
+        "freeze_playfab_identity",
+        "freeze_platform_identity",
     ]
     .into_iter()
     .all(unchained_macros_core::detour_is_attached)
+}
+
+// Client replication callbacks run in a different process with no verified
+// connection entries. Freeze host identities only after verified completion.
+#[unchained_macros_core::bind_func_detour(APlayerState::SetUniqueId, || cli_args().validated_player_identity)]
+unsafe fn freeze_network_identity(state: *mut APlayerState, id: *const OnlineSharedPtr) {
+    if unsafe { identity_is_frozen(state.cast()) } { return; }
+    unsafe { state.SetUniqueId(id); }
+}
+
+#[unchained_macros_core::bind_func_detour(ATBLPlayerState::SetPlayFabOSSUniqueId, || cli_args().validated_player_identity)]
+unsafe fn freeze_playfab_identity(state: *mut ATBLPlayerState, id: *const OnlineSharedPtr) {
+    if unsafe { identity_is_frozen(state) } { return; }
+    unsafe { state.SetPlayFabOSSUniqueId(id); }
+}
+
+#[unchained_macros_core::bind_func_detour(ATBLPlayerState::SetPlatformOSSUniqueId, || cli_args().validated_player_identity)]
+unsafe fn freeze_platform_identity(state: *mut ATBLPlayerState, id: *const OnlineSharedPtr) {
+    if unsafe { identity_is_frozen(state) } { return; }
+    unsafe { state.SetPlatformOSSUniqueId(id); }
 }
 
 // Block before native RPC routing. A server-side filter would already have
@@ -172,7 +203,7 @@ static TRAVEL_EPOCH: AtomicU64 = AtomicU64::new(0);
 static CLIENT_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 /// Suspend browser travel, never the engine thread. Native credentials remain
-/// client-local; only the account-control challenge and identity JWT go backend.
+/// client-local; only the account-control challenge goes to the backend.
 pub unsafe fn intercept_travel(
     controller: *mut APlayerController,
     url: *const FString,
@@ -228,15 +259,11 @@ pub unsafe fn intercept_travel(
         swarn!("Native game credential unavailable; browser travel cancelled");
         return true;
     };
-    let Some(eos_id_token) = (unsafe { eos_identity::copy_local_id_token() }) else {
-        swarn!("EOS Connect identity token unavailable; browser travel cancelled");
-        return true;
-    };
     let world = globals()
         .world()
         .map(|world| FWeakObjectPtr::new(unsafe { &*world.cast::<UObjectBase>() }));
     drop(TOKIO_RUNTIME.spawn(async move {
-        let ticket = playfab_proof::issue_admission(&backend, target, &claimed, credential, eos_id_token).await;
+        let ticket = playfab_proof::issue_admission(&backend, target, &claimed, credential).await;
         run_on_game_thread(move || {
             let _permit = permit;
             if TRAVEL_EPOCH.load(Ordering::Relaxed) != epoch {
@@ -301,9 +328,21 @@ struct ConnectionWitness {
 struct AdmissionContext {
     witness: ConnectionWitness,
     started: bool,
+    mode: FWeakObjectPtr,
 }
 unsafe fn connection_for(state: *const ATBLPlayerState) -> *const UObjectBase {
     unsafe { state.cast::<AActor>().GetNetConnection().cast() }
+}
+unsafe fn identity_is_frozen(state: *const ATBLPlayerState) -> bool {
+    if state.is_null() { return false; }
+    let connection = unsafe { connection_for(state) };
+    if connection.is_null() { return false; }
+    let array = unsafe { &*GUObjectArray.read() };
+    VERIFIED_CONNECTIONS.with(|known| {
+        known.borrow().get(&connection).is_some_and(|weak| {
+            unsafe { weak.get(array) }.is_some_and(|object| array.is_live(object) && std::ptr::eq(object, connection))
+        })
+    })
 }
 impl ConnectionWitness {
     unsafe fn current(self) -> bool {
@@ -351,30 +390,17 @@ impl AdmissionCompletion {
     }
 }
 struct VerifiedIds {
-    base: OnlineSharedPtr,
     playfab: OnlineSharedPtr,
-    platform: OnlineSharedPtr,
 }
 impl VerifiedIds {
     unsafe fn prepare(claims: &GameAdmissionClaims) -> Option<Self> {
-        let ids = &claims.identities;
-        let provider = match ids.platform.provider {
-            Provider::Steam => "Steam",
-            Provider::Eos => "RedpointEOS",
-        };
         Some(Self {
-            base: unsafe { OnlineSharedPtr::create_id("RedpointEOS", &ids.eos_product_user_id) }?,
-            playfab: unsafe { OnlineSharedPtr::create_id("PlayFab", &ids.playfab) }?,
-            platform: unsafe { OnlineSharedPtr::create_id(provider, &ids.platform.id) }?,
+            playfab: unsafe { OnlineSharedPtr::create_id("PlayFab", &claims.sub) }?,
         })
     }
     unsafe fn assign(&self, state: *mut ATBLPlayerState) {
         unsafe {
-            state
-                .cast::<unchained_sdk::Chivalry2::Engine::APlayerState>()
-                .SetUniqueId(&self.base);
             state.SetPlayFabOSSUniqueId(&self.playfab);
-            state.SetPlatformOSSUniqueId(&self.platform);
         }
     }
 }
