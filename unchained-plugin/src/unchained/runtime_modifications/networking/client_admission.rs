@@ -20,6 +20,7 @@ use unchained_sdk::Chivalry2::{
 // Browser travel and native console open meet here, after controller callbacks.
 #[unchained_macros_core::bind_func_detour(UEngine::SetClientTravel, || !cli_args().no_validate_players)]
 unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *const u16, travel_type: u32) {
+    super::native_ticket::cancel();
     let epoch = TRAVEL_EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
     if url.is_null() {
         return unsafe { engine.SetClientTravel(world, url, travel_type) };
@@ -38,6 +39,15 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
     if crate::NATIVE_READY.get() != Some(&true) || world.is_null() || travel_type > 2 {
         return;
     }
+    // Only reuse the ticket owned by the current native join, never an arbitrary
+    // URL field or a stale auth attribute from another session.
+    if unsafe { super::native_ticket::owns_admission(&request) } {
+        let Some(url) = (unsafe { request.to_url() }) else {
+            return;
+        };
+        super::travel::invalidate_world();
+        return unsafe { engine.SetClientTravel(world, url.as_ptr(), travel_type) };
+    }
     let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
     if controller.is_null() {
         swarn!("Direct join requires a logged-in local player; travel cancelled");
@@ -54,10 +64,38 @@ unsafe fn suppress_provider_token_rpc(_controller: *mut ATBLPlayerController, _t
 
 pub(super) fn cancel_pending_admission() {
     TRAVEL_EPOCH.fetch_add(1, Ordering::Relaxed);
+    super::native_ticket::cancel();
 }
 
 static TRAVEL_EPOCH: AtomicU64 = AtomicU64::new(0);
-static CLIENT_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+pub(super) static CLIENT_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+pub(super) unsafe fn local_account() -> Option<String> {
+    let world = globals().world()?;
+    let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
+    let controller = unsafe { controller.cast::<AController>().as_ref() }?;
+    let state = unsafe { controller.player_state.cast::<ATBLPlayerState>().as_ref() }?;
+    let account = unsafe { state.playfab_oss_unique_id.to_native_string() }?;
+    JoinRequest::valid_account(&account).then(|| account.to_ascii_uppercase())
+}
+
+pub(super) async fn issue_admission(
+    backend: &str,
+    target: std::net::SocketAddr,
+    claimed: &str,
+    credential: &str,
+) -> Option<String> {
+    let result = server_browser_client_sdk::playfab::issue_admission(backend, target, claimed, credential).await?;
+    if !result.cleanup_verified {
+        swarn!("PlayFab join-proof cleanup could not be confirmed; a public commitment may remain");
+    }
+    sinfo!(
+        "PlayFab account-control proof completed: grant={} cleanup_verified={}",
+        result.ticket.is_some(),
+        result.cleanup_verified
+    );
+    result.ticket
+}
 
 /// Suspend browser travel, never the engine thread. Credentials remain client-local.
 unsafe fn acquire_admission(
@@ -110,18 +148,7 @@ unsafe fn acquire_admission(
         return;
     };
     drop(TOKIO_RUNTIME.spawn(async move {
-        let result = server_browser_client_sdk::playfab::issue_admission(&backend, target, &claimed, &credential).await;
-        let ticket = result.and_then(|result| {
-            if !result.cleanup_verified {
-                swarn!("PlayFab join-proof cleanup could not be confirmed; a public commitment may remain");
-            }
-            sinfo!(
-                "PlayFab account-control proof completed: grant={} cleanup_verified={}",
-                result.ticket.is_some(),
-                result.cleanup_verified
-            );
-            result.ticket
-        });
+        let ticket = issue_admission(&backend, target, &claimed, &credential).await;
         run_on_game_thread(move || {
             let _permit = permit;
             if TRAVEL_EPOCH.load(Ordering::Relaxed) != epoch {

@@ -79,6 +79,12 @@ impl JoinRequest {
     }
 
     /// # Safety
+    /// Initialized native bindings; game-thread only. Presence is not authentication.
+    pub unsafe fn ticket(&self) -> Result<Option<String>, AdmissionError> {
+        unsafe { self.option("UnofficialTicket=", JOIN_OPTIONS_CONTENT_LIMIT) }
+    }
+
+    /// # Safety
     /// Initialized native bindings; game-thread only.
     pub unsafe fn verify(&self, admissions: &AdmissionLease) -> Result<GameAdmissionClaims, AdmissionError> {
         let (account, token) = unsafe { self.admission_fields() }?;
@@ -148,8 +154,7 @@ impl JoinRequest {
 
     unsafe fn admission_fields(&self) -> Result<(String, String), AdmissionError> {
         let account = unsafe { self.playfab_id() }?.ok_or(AdmissionError::Rejected)?;
-        let token =
-            unsafe { self.option("UnofficialTicket=", JOIN_OPTIONS_CONTENT_LIMIT) }?.ok_or(AdmissionError::Rejected)?;
+        let token = unsafe { self.ticket() }?.ok_or(AdmissionError::Rejected)?;
         Ok((account, token))
     }
 

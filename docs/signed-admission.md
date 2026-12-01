@@ -12,8 +12,10 @@ The protocol diagrams live in the backend's
 Direct console joins (`open IP:port`, or `open IP` with default port 7777)
 use the same proof/JWT flow. The client obtains its PlayFab ID from the local
 PlayerState and verifies account control through PlayFab before issuance.
-Existing ticket/name options are discarded. Local map travel stays native.
-The engine `SetClientTravel(UWorld*, ...)` hook handles browser joins and console `open`.
+Existing ticket/name options are discarded unless they match the current native
+session's ticket and destination. Local map travel stays native.
+The engine `SetClientTravel(UWorld*, ...)` hook covers console `open` and browser
+branches without the replaced native acquisition.
 Admission resumes through that binding's original trampoline. No bypass flag or
 controller-level admission interception remains. World invalidation occurs only
 when travel proceeds; seamless travel keeps its separate invalidation path.
@@ -68,7 +70,8 @@ Registration/admission coordination and periodic JWKS refresh run inside the SDK
 driver. No plugin-owned response observer or duplicate lease calculation remains.
 Registration exposes its live SDK lease; `JoinRequest` performs verification and
 consumption. A stopped or cancelled registration exposes no lease.
-`networking/client_admission.rs` owns asynchronous travel acquisition and provider
+`networking/native_ticket.rs` replaces native unofficial-ticket acquisition.
+`networking/client_admission.rs` owns asynchronous fallback acquisition and provider
 RPC suppression. `networking/validated_identity.rs` owns synchronous host login,
 identity-RPC filtering, and native reconnect scoping.
 
@@ -93,7 +96,7 @@ Bounded FString copies, weak-object liveness checks, and typed online identity
 handles live in the native SDK. Connection association and trust decisions remain
 in the plugin.
 
-There is no callback bridge, initialization TLS, verified-connection registry,
+There is no host callback bridge, initialization TLS, verified-connection registry,
 or blanket setter freeze. The platform-ID server RPC is blocked at its native
 server implementation. Native networking IDs and server-to-client property
 replication remain intact. Platform IDs are not authorization evidence.
@@ -127,7 +130,7 @@ its own fields. Do not log request bodies, credentials or JWTs.
 The admission is a short-lived bearer credential. Replay detection does not
 prevent the first use of a stolen admission.
 
-## Native ticket reuse
+## Native ticket acquisition
 
 The current Steam binary has a native unofficial-session ticket path:
 
@@ -142,16 +145,55 @@ The current Steam binary has a native unofficial-session ticket path:
   Its serializer writes `PlayFabId`, `Ticket`, and `EosIdentity`
   (`0x1413bf900`); request construction also writes the `Token` header.
 
-This supports reusing native ticket transport, not trusting native identity
-claims or redirecting credential-bearing requests unchanged. An adapter must
-retain SDK-owned PlayFab account-control proof, strip native credentials, and
-cover direct console `open`, which does not require a session search result.
-Native browser coverage and callable callback ABIs are not yet verified.
-Keep the shared `SetClientTravel` acquisition hook and synchronous host validation
-until those requirements are proven. No native ticket endpoints are redirected
-by this change. These addresses are evidence, not new callable bindings.
+The `GetJoinTicket` adapter never submits the native provider-bearing request.
+It returns an unsent native HTTP request to preserve caller ownership, runs the
+SDK account-control flow, and supplies our ticket through a retained native weak
+delegate on the game thread. Native code stores the ticket and resumes its join
+lifecycle. Cancellation completes that delegate with failure.
+
+Only the verified session-join delegate specialization is supported. Its bound
+program counter is checked before cloning. The response field adapter is borrowed
+only by that consumer; it is not a complete native response object.
+
+The travel hook recognizes only a ticket matching the current native `GameSession`
+and destination. It stores no issued-ticket cache. Other travel acquires a fresh
+SDK admission. Direct console `open` and the native PlayFab `Matchmake`/verified
+listing branch retain this fallback; they are not covered by the replaced API.
+
+Host `ConfirmJoinTicket` starts from `HandleStartingNewPlayer` during `PostLogin`,
+after synchronous login. It cannot replace early authorization safely. `PreLogin`
+verification and `Login` consumption/verified-ID assignment therefore remain.
 
 ## Validation
+
+- The native adapter passed real Steam and Epic browser joins: one native
+  acquisition, one SDK grant, one native completion, and no fallback acquisition.
+  Hosts published the verified account without changing native network IDs.
+  The stricter native-session ticket reader also passed a fresh Steam browser
+  join with those same one-proof/no-duplicate assertions.
+- Injected native failure and pending-delegate cancellation both removed the
+  named session without connecting. A subsequent native browser retry passed
+  with one proof/completion and no fallback acquisition. Live ownership checks
+  accepted the current native ticket and rejected a different ticket/destination.
+  These probes exercise the adapter's failure/cancellation path, not a frontend
+  cancel-button event.
+- Native browser reconnect remains unverified.
+  Raw `disconnect` returned the test client to the title screen. A later
+  reflected leave-session event ended the client before acknowledgement.
+  Neither attempt is a passing cycle test.
+- With the native-session reader, 358 plugin unit tests (4 ignored), 30 native
+  SDK unit tests, and 79 host/container tests passed. SDK tests assert the
+  recovered delegate, response-field, named-session and session-info offsets.
+  Default and registration-disabled Windows builds passed.
+- An adapter-era extended direct regression passed initial admission, replay
+  rejection, fresh reconnect and identity-RPC rejection, then timed out at the
+  foreign-cache case. A fresh run with the native-session reader subsequently
+  passed the full direct-IP regression: admission, replay rejection within the
+  token lifetime, reconnect, identity-RPC rejection, foreign-cache exclusion and
+  retention, subject/unsigned/prefixed-option spoof rejection, and server travel.
+  Network IDs stayed unchanged; server travel did not re-enter login.
+- All 11 native request-model checks passed again in the isolated Steam client,
+  Epic verifier, and host running the native-session reader.
 
 - Plugin: 79 host/container tests passed under warnings-as-errors, including
   normal backend restart and SDK-driven re-registration/JWKS fetch.
