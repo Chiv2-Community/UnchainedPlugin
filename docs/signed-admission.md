@@ -158,6 +158,12 @@ by this change. These addresses are evidence, not new callable bindings.
 - SDK: full Rust checks pass, including 45 SDK unit tests in debug and release.
   Protocol commitment tests now live beside the SDK implementation.
 - Windows builds passed with registration enabled and disabled.
+- After the lease/string-copy/client-host cleanup, 358 Windows unit tests passed
+  (4 ignored), along with the 79 host/container tests. The full Steam-host retest
+  again passed direct admission, reconnect/native cache restoration, replay and
+  spoof rejection, identity-RPC blocking, foreign-cache protection, and server
+  travel without another login. Native network IDs stayed unchanged. All 11
+  native request-model checks also passed again in an isolated Epic client.
 - Three native FString unit tests passed in an isolated Wine prefix, including
   bounded copies and invalid/unterminated UTF-16 rejection.
 - Fresh Steam/Epic scans uniquely resolve native FURL construction (`0x1436f55b0`),
