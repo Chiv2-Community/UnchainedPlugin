@@ -1,5 +1,5 @@
 use super::files::Entry;
-use super::model::BanType;
+use super::model::{Ban, BanType};
 use chrono::{DateTime, SecondsFormat, Utc};
 use tabled::{
     builder::Builder,
@@ -80,9 +80,12 @@ pub fn summary(entries: &[Entry], now: DateTime<Utc>) -> String {
         table(std::iter::once(header).chain(rows))
     )
 }
-pub fn details(entries: &[Entry], query: &str, now: DateTime<Utc>) -> String {
+fn matching<'a>(entries: &'a [Entry], query: &str) -> Vec<&'a Entry> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
     let ip = query.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_canonical());
-    let matches: Vec<_> = entries
+    let mut matches: Vec<_> = entries
         .iter()
         .filter(|entry| {
             entry.ban.playfab_id().eq_ignore_ascii_case(query)
@@ -95,6 +98,52 @@ pub fn details(entries: &[Entry], query: &str, now: DateTime<Utc>) -> String {
                     .is_some_and(|name| name.eq_ignore_ascii_case(query))
         })
         .collect();
+    matches.sort_by(|a, b| {
+        b.ban
+            .time_of_ban
+            .cmp(&a.ban.time_of_ban)
+            .then_with(|| a.file.cmp(&b.file))
+    });
+    matches
+}
+
+fn duration(ban: &Ban) -> String {
+    if let Some(duration) = ban.ban_duration.as_deref() {
+        return value(Some(duration));
+    }
+    match ban.expiration {
+        None => "Permanent".into(),
+        Some(expiration) => (expiration - ban.time_of_ban)
+            .to_std()
+            .map(|duration| humantime::format_duration(duration).to_string())
+            .unwrap_or_else(|_| "-".into()),
+    }
+}
+
+pub fn history(entries: &[Entry], query: &str) -> String {
+    let matches = matching(entries, query);
+    if matches.is_empty() {
+        return "No matching bans.".into();
+    }
+    let header = ["Banned by", "Reason", "Date", "Duration"].map(str::to_owned).to_vec();
+    let rows = matches.iter().take(200).map(|entry| {
+        let ban = &entry.ban;
+        vec![
+            value(ban.banned_by.name.as_deref()),
+            value(ban.reason.as_deref()),
+            date(ban.time_of_ban),
+            duration(ban),
+        ]
+    });
+    let mut output = table(std::iter::once(header).chain(rows));
+    if matches.len() > 200 {
+        output.push_str(&format!("\nShowing 200 of {} matching bans.", matches.len()));
+    }
+    output
+}
+
+pub fn details(entries: &[Entry], query: &str, now: DateTime<Utc>) -> String {
+    let matches = matching(entries, query);
     if matches.is_empty() {
         return "No matching bans.".into();
     }
