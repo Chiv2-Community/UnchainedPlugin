@@ -174,6 +174,19 @@ mod tests {
         assert!(with_local_account("127.0.0.1", "nothex").is_none());
     }
     #[test]
+    fn direct_address_detection_distinguishes_network_travel_from_local_maps() {
+        for url in ["127.0.0.1", "127.0.0.1:7777?Name=player", "::1", "[::1]", "[::1]:7780"] {
+            assert!(is_direct_address(url), "{url}");
+        }
+        for url in ["", "Frontend", "/Game/Maps/Courtyard", "server.example:7777", "127.0.0.1:invalid"] {
+            assert!(!is_direct_address(url), "{url}");
+        }
+        // Invalid direct destinations must still enter the signed path and fail
+        // validation there, rather than falling through to unsigned native travel.
+        assert!(is_direct_address("127.0.0.1:0"));
+        assert!(direct_target("127.0.0.1:0").is_none());
+    }
+    #[test]
     fn replacement_removes_every_old_ticket_without_accepting_opaque_grants() {
         let url = "127.0.0.1:7777?PlayFabId=ABC?UnofficialTicket=old?UNOFFICIALTICKET=other?Name=player";
         assert_eq!(
