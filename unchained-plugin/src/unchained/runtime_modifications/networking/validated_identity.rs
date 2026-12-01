@@ -17,8 +17,8 @@ use std::{
 };
 use unchained_sdk::Chivalry2::{
     Engine::{
-        AActor, AController, APlayerController, APlayerState, FGuid, FString, FWeakObjectPtr, GUObjectArray, UEngine,
-        UGameplayStatics, UObjectBase, UWorld,
+        AActor, AController, APlayerController, APlayerState, FString, FWeakObjectPtr, GUObjectArray, UEngine,
+        UGameplayStatics, UObjectBase, UWorld, FURL,
     },
     Plugins::OnlineSubsystemPlayFab::IdentityInterop::{
         NativeBoolDelegate, OnlineIdentity, OnlineSharedPtr, PlayFabJoinInterop,
@@ -26,10 +26,11 @@ use unchained_sdk::Chivalry2::{
     TBL::{ATBLGameMode, ATBLPlayerController, ATBLPlayerState},
 };
 
-// Native console open reaches SetClientTravel without the controller RPC wrapper.
+// Browser travel and native console open meet here, after controller callbacks.
 #[unchained_macros_core::bind_func_detour(UEngine::SetClientTravel, || !cli_args().no_validate_players)]
-unsafe fn signed_direct_travel(engine: *mut UEngine, world: *mut UWorld, url: *const u16, travel_type: u32) {
-    if TRAVEL_BYPASS.with(Cell::get) || url.is_null() {
+unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *const u16, travel_type: u32) {
+    let epoch = TRAVEL_EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
+    if url.is_null() {
         return unsafe { engine.SetClientTravel(world, url, travel_type) };
     }
     let Ok(raw) = (unsafe { FString::copy_utf16_z_bounded(url, JOIN_OPTIONS_CONTENT_LIMIT) }) else {
@@ -48,6 +49,7 @@ unsafe fn signed_direct_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
         .is_some_and(|host| host.is_empty())
         || parsed.host.is_empty()
     {
+        super::travel::invalidate_world();
         return unsafe { engine.SetClientTravel(world, url, travel_type) };
     }
     // FURL uses preinit native bindings; only remote identity work requires the
@@ -60,10 +62,8 @@ unsafe fn signed_direct_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
         swarn!("Direct join requires a logged-in local player; travel cancelled");
         return;
     }
-    let url = FString::from(raw.as_str());
-    let guid = [0u8; 16];
     unsafe {
-        intercept_travel(controller, &url, travel_type as u8, false, guid.as_ptr().cast());
+        acquire_admission(engine, world, controller, &raw, &parsed, travel_type, epoch);
     }
 }
 
@@ -200,7 +200,7 @@ pub fn host_hooks_available() -> bool {
         "freeze_network_identity",
         "freeze_playfab_identity",
         "freeze_platform_identity",
-        "signed_direct_travel",
+        "signed_client_travel",
     ]
     .into_iter()
     .all(unchained_macros_core::detour_is_attached)
@@ -248,42 +248,27 @@ unsafe fn suppress_provider_token_rpc(_controller: *mut ATBLPlayerController, _t
 static TRAVEL_EPOCH: AtomicU64 = AtomicU64::new(0);
 static CLIENT_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
+pub(super) fn cancel_pending_admission() {
+    TRAVEL_EPOCH.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Suspend browser travel, never the engine thread. Native credentials remain
 /// client-local; only the account-control challenge goes to the backend.
-pub unsafe fn intercept_travel(
+unsafe fn acquire_admission(
+    engine: *mut UEngine,
+    world: *mut UWorld,
     controller: *mut APlayerController,
-    url: *const FString,
-    travel_type: u8,
-    seamless: bool,
-    guid: *const FGuid,
-) -> bool {
-    let epoch = TRAVEL_EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
-    if cli_args().no_validate_players {
-        return false;
-    }
-    let Some(raw) =
-        (unsafe { url.as_ref() }).and_then(|value| value.copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT).ok())
-    else {
-        return true;
+    raw: &str,
+    parsed: &FURL,
+    travel_type: u32,
+    epoch: u64,
+) {
+    let Some(target) = protocol::target(parsed) else {
+        return;
     };
-    let Some(parsed) = (unsafe { protocol::destination(&raw) }) else {
-        return true;
-    };
-    if parsed.valid == 0 {
-        return true;
-    }
     let options = raw.find('?').map_or("", |index| &raw[index..]);
     let account_key = FString::from("PlayFabId");
-    let (target, claimed) = if !unsafe { UGameplayStatics::has_option(FString::from(options), &account_key) } {
-        if parsed.host.is_empty()
-            || parsed
-                .host
-                .copy_to_string_bounded(HOST_STORAGE_LIMIT)
-                .ok()
-                .is_some_and(|host| host.is_empty())
-        {
-            return false;
-        }
+    let claimed = if !unsafe { UGameplayStatics::has_option(FString::from(options), &account_key) } {
         let state = unsafe {
             (*controller.cast::<AController>())
                 .player_state
@@ -295,50 +280,39 @@ pub unsafe fn intercept_travel(
             !id.is_empty() && id.len() <= PLAYFAB_ID_CONTENT_LIMIT && id.bytes().all(|b| b.is_ascii_hexdigit())
         }) else {
             swarn!("Direct join requires a local PlayFab identity; travel cancelled");
-            return true;
+            return;
         };
-        let Some(target) = protocol::target(&parsed) else {
-            return true;
-        };
-        (target, account.to_ascii_uppercase())
+        account.to_ascii_uppercase()
     } else {
-        let Some(target) = protocol::target(&parsed) else {
-            return true;
-        };
         let Some(account) = (unsafe { UGameplayStatics::parse_option(FString::from(options), &account_key) })
             .copy_to_string_bounded(PLAYFAB_ID_STORAGE_LIMIT)
             .ok()
             .filter(|account| join_options::account(account).is_some())
         else {
-            return true;
+            return;
         };
-        (target, account.to_ascii_uppercase())
+        account.to_ascii_uppercase()
     };
     let Some(backend) = protocol::trusted_backend(&cli_args().server_browser_backend) else {
         swarn!("Game identity trust configuration rejected; browser travel cancelled");
-        return true;
+        return;
     };
     let Ok(permit) = CLIENT_SLOT.try_acquire() else {
         swarn!("Game identity request already pending; browser travel cancelled");
-        return true;
+        return;
     };
     let Some(object) = (unsafe { controller.cast::<UObjectBase>().as_ref() }) else {
-        return true;
+        return;
     };
-    if guid.is_null() {
-        return true;
-    }
-    let guid = unsafe { guid.cast::<[u8; 16]>().read() };
     let weak = FWeakObjectPtr::new(object);
+    let engine = FWeakObjectPtr::new(unsafe { &*engine.cast::<UObjectBase>() });
+    let world = FWeakObjectPtr::new(unsafe { &*world.cast::<UObjectBase>() });
     let Some(credential) =
         (unsafe { OnlineIdentity::get("PlayFab") }).and_then(|identity| unsafe { identity.auth_token() })
     else {
         swarn!("Native game credential unavailable; browser travel cancelled");
-        return true;
+        return;
     };
-    let world = globals()
-        .world()
-        .map(|world| FWeakObjectPtr::new(unsafe { &*world.cast::<UObjectBase>() }));
     drop(TOKIO_RUNTIME.spawn(async move {
         let ticket = playfab_proof::issue_admission(&backend, target, &claimed, credential).await;
         run_on_game_thread(move || {
@@ -353,39 +327,38 @@ pub unsafe fn intercept_travel(
             };
             unsafe {
                 let array = &*GUObjectArray.read();
-                let Some(object) = weak.get_live(array) else {
+                if weak.get_live(array).is_none() {
+                    return;
+                }
+                let Some(world) = world.get_live(array) else {
                     return;
                 };
-                if world.is_some_and(|old| {
-                    old.get_live(array).is_none_or(|object| {
-                        globals()
-                            .world()
-                            .map(|world| world.cast::<UObjectBase>() as *const UObjectBase)
-                            != Some(object as *const UObjectBase)
-                    })
-                }) {
+                let Some(engine) = engine.get_live(array) else {
+                    return;
+                };
+                if globals()
+                    .world()
+                    .map(|world| world.cast::<UObjectBase>() as *const UObjectBase)
+                    != Some(world as *const UObjectBase)
+                {
                     return;
                 }
                 let Some(url) = protocol::signed_travel(target, &claimed, &ticket) else {
                     swarn!("Validated browser travel exceeds the URL budget; cancelled");
                     return;
                 };
-                let mut url = FString::from(url.as_str());
-                let mut guid = guid;
+                let url = FString::from(url.as_str());
                 sinfo!("Resuming validated client travel");
-                globals().set_world(std::ptr::null_mut());
-                // Binding calls bypass the travel detour; no second issuance.
-                let _bypass = TravelBypass::enter();
-                (object as *const UObjectBase as *mut APlayerController).ClientTravelInternal(
-                    &mut url,
+                super::travel::invalidate_world();
+                // Resume the same endpoint through its original trampoline.
+                (engine as *const UObjectBase as *mut UEngine).SetClientTravel(
+                    world as *const UObjectBase as *mut UWorld,
+                    url.as_ptr(),
                     travel_type,
-                    seamless,
-                    guid.as_mut_ptr().cast(),
                 );
             }
         });
     }));
-    true
 }
 
 #[derive(Clone, Copy)]
@@ -432,20 +405,8 @@ impl ConnectionWitness {
     }
 }
 thread_local! {
-    static TRAVEL_BYPASS: Cell<bool> = const { Cell::new(false) };
     static INITIALIZING: Cell<Option<AdmissionContext>>=const {Cell::new(None)};
     static VERIFIED_CONNECTIONS: RefCell<HashMap<*const UObjectBase,FWeakObjectPtr>>=RefCell::new(HashMap::new());
-}
-struct TravelBypass(bool);
-impl TravelBypass {
-    fn enter() -> Self {
-        Self(TRAVEL_BYPASS.with(|flag| flag.replace(true)))
-    }
-}
-impl Drop for TravelBypass {
-    fn drop(&mut self) {
-        TRAVEL_BYPASS.with(|flag| flag.set(self.0));
-    }
 }
 struct AdmissionCompletion {
     delegate: NativeBoolDelegate,

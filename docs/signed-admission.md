@@ -13,9 +13,11 @@ Direct console joins (`open IP:port`, or `open IP` with default port 7777)
 use the same proof/JWT flow. The client obtains its PlayFab ID from the local
 PlayerState and verifies account control through PlayFab before issuance.
 Existing ticket/name options are discarded. Local map travel stays native.
-The shared engine `SetClientTravel` hook covers console `open`, which bypasses
-the controller's browser-travel wrapper. A scoped bypass prevents a resumed
-signed join from issuing twice.
+The engine `SetClientTravel(UWorld*, ...)` hook handles browser joins and console `open`.
+Admission resumes through that binding's original trampoline. No bypass flag or
+controller-level admission interception remains. World invalidation occurs only
+when travel proceeds; seamless travel keeps its separate invalidation path.
+The pending-net-game overload and redirects still need live validation.
 
 ## Trust boundary
 
