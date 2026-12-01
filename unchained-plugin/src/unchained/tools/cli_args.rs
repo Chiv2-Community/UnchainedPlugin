@@ -56,6 +56,9 @@ pub struct CLIArgs {
 
     #[arg(long = "use-backend-banlist")]
     pub use_backend_banlist: bool,
+    /// Override the shared host-local ban-list directory.
+    #[arg(long = "ban-list-folder")]
+    pub ban_list_folder: Option<std::path::PathBuf>,
     //
     #[arg(long = "nullrhi")]
     pub is_headless: bool,
@@ -207,7 +210,7 @@ impl std::fmt::Debug for CLIArgs {
             server_mods, ini_overrides, is_unchained, rcon_port, apply_desync_patch,
             #[cfg(feature = "move-autonomous-desync")]
             tick_actor_patch,
-            use_backend_banlist, is_headless, next_map, launched_profile,
+            use_backend_banlist, ban_list_folder, is_headless, next_map, launched_profile,
             unchained_profile_location, playable_listen, register, require_signed_admission, validated_player_identity, server_browser_backend: _,
             local_ip, server_password, platform, saved_dir_suffix, log4rs_yaml, attach_stdio, no_spawn_console,
             game_server_ping_port, game_server_query_port, game_port, mod_map_batch, mod_asset_registry_only,
@@ -226,6 +229,7 @@ impl std::fmt::Debug for CLIArgs {
         debug.field("tick_actor_patch", tick_actor_patch);
         debug
             .field("use_backend_banlist", use_backend_banlist)
+            .field("ban_list_folder", ban_list_folder)
             .field("is_headless", is_headless)
             .field("next_map", next_map)
             .field("launched_profile", launched_profile)
@@ -645,6 +649,21 @@ mod tests {
         let normalized = normalize_and_filter_args(args.into_iter().map(str::to_owned));
         let cli = CLIArgs::try_parse_from(normalized).unwrap();
         assert_eq!(cli.saved_dir_suffix.as_deref(), Some("test"));
+    }
+
+    #[test_case::test_case(vec!["app", "--ban-list-folder", r"D:\Shared bans"]; "separate")]
+    #[test_case::test_case(vec!["app", r"--ban-list-folder=D:\Shared bans"]; "equals")]
+    fn ban_list_folder_override(args: Vec<&str>) {
+        let normalized = normalize_and_filter_args(args.into_iter().map(str::to_owned));
+        let cli = CLIArgs::try_parse_from(normalized).unwrap();
+        assert_eq!(cli.ban_list_folder, Some(std::path::PathBuf::from(r"D:\Shared bans")));
+        assert!(cli.extra_args.is_empty());
+    }
+
+    #[test]
+    fn ban_list_folder_uses_default_when_not_overridden() {
+        assert!(CLIArgs::try_parse_from(["app"]).unwrap().ban_list_folder.is_none());
+        assert!(CLIArgs::try_parse_from(["app", "--ban-list-folder"]).is_err());
     }
 
     #[test]

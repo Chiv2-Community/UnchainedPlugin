@@ -3,7 +3,7 @@ mod ban_lists;
 
 use ban_lists::{
     files,
-    model::{Ban, Identity},
+    model::{Ban, ForcedExpiration, Identity},
     BanStore,
 };
 use chrono::{TimeDelta, Utc};
@@ -28,6 +28,7 @@ fn ban(id: &str) -> Ban {
         expiration: None,
         time_of_ban: Utc::now(),
         ban_duration: None,
+        forced_expiration: None,
     }
 }
 
@@ -88,7 +89,7 @@ fn directory_notifications_share_bans_unbans_and_deletions() {
     a.ban(ban("ABC")).unwrap();
     a.flush(Duration::from_secs(3)).unwrap();
     eventually(|| b.is_banned("ABC", Utc::now()) == Ok(true));
-    b.unban("ABC").unwrap();
+    b.unban("ABC", Identity::console()).unwrap();
     b.flush(Duration::from_secs(3)).unwrap();
     eventually(|| a.is_banned("ABC", Utc::now()) == Ok(false));
     assert_eq!(a.snapshot().unwrap().entries.len(), 1, "unban retains the audit record");
@@ -196,7 +197,10 @@ fn retrying_a_saved_ban_does_not_resurrect_an_unbanned_record() {
         "A.ljson",
         &[files::Change::Unban {
             playfab_id: "ABC".into(),
-            time: Utc::now(),
+            forced_expiration: ForcedExpiration {
+                expired_by: Identity::console(),
+                date: Utc::now(),
+            },
         }],
     )
     .unwrap();
@@ -257,4 +261,147 @@ fn tables_sanitize_control_characters_and_match_names_or_ids() {
         ban_lists::render::details(&entries, "missing", Utc::now()),
         "No matching bans."
     );
+}
+
+#[test]
+fn folder_override_is_used_verbatim_and_default_keeps_the_host_local_layout() {
+    let override_folder = std::path::Path::new("custom/shared bans");
+    assert_eq!(
+        files::directory(Some(override_folder)),
+        Some(override_folder.to_path_buf())
+    );
+    let expected = std::env::var_os("LOCALAPPDATA").map(|base| {
+        std::path::PathBuf::from(base)
+            .join("Chivalry 2")
+            .join("unchained")
+            .join("hosting")
+            .join("ban-lists")
+    });
+    assert_eq!(files::directory(None), expected);
+}
+
+#[test]
+fn unban_preserves_original_expiration_and_shares_actor_audit_across_files_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut timed = ban("ABC");
+    timed.expiration = Some(timed.time_of_ban + TimeDelta::days(365));
+    timed.ban_duration = Some("365 days".into());
+    let permanent = ban("ABC");
+    files::update(dir.path(), "A.ljson", &[files::Change::Ban(timed.clone())]).unwrap();
+    files::update(dir.path(), "B.ljson", &[files::Change::Ban(permanent.clone())]).unwrap();
+    let actor = Identity {
+        name: Some("Unbanning moderator".into()),
+        playfab_id: Some("def".into()),
+        network_id: Some("network-at-unban".into()),
+    };
+    let a = BanStore::start(dir.path().into(), "A").unwrap();
+    let b = BanStore::start(dir.path().into(), "B").unwrap();
+    a.flush(Duration::from_secs(3)).unwrap();
+    b.flush(Duration::from_secs(3)).unwrap();
+    a.unban("abc", actor).unwrap();
+    assert_eq!(a.is_banned("ABC", Utc::now()), Ok(false));
+    a.flush(Duration::from_secs(3)).unwrap();
+    eventually(|| b.is_banned("ABC", Utc::now()) == Ok(false));
+    let records = files::read(dir.path()).unwrap();
+    for (name, original) in [("A.ljson", timed), ("B.ljson", permanent)] {
+        let saved = &records[name][0];
+        let forced = saved.forced_expiration.as_ref().unwrap();
+        assert_eq!(forced.expired_by.name.as_deref(), Some("Unbanning moderator"));
+        assert_eq!(forced.expired_by.playfab_id.as_deref(), Some("DEF"));
+        assert_eq!(forced.expired_by.network_id.as_deref(), Some("network-at-unban"));
+        assert!(forced.date >= original.time_of_ban);
+        let mut without_unban = saved.clone();
+        without_unban.forced_expiration = None;
+        assert_eq!(without_unban, original);
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join(name)).unwrap()).unwrap();
+        assert!(json["forced_expiration"]["date"].is_string());
+        assert_eq!(json["forced_expiration"]["expired_by"]["playfab_id"], "DEF");
+    }
+    let details = ban_lists::render::details(&b.snapshot().unwrap().entries, "ABC", Utc::now());
+    for text in ["Forced expiration", "Unbanning moderator", "network-at-unban", "DEF"] {
+        assert!(details.contains(text));
+    }
+    drop(a);
+    drop(b);
+    let restarted = BanStore::start(dir.path().into(), "A").unwrap();
+    restarted.flush(Duration::from_secs(3)).unwrap();
+    assert_eq!(restarted.is_banned("ABC", Utc::now()), Ok(false));
+}
+
+#[test]
+fn external_forced_expiration_edits_are_watched_and_new_bans_still_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = ban("ABC");
+    files::update(dir.path(), "External.ljson", &[files::Change::Ban(original.clone())]).unwrap();
+    let store = BanStore::start(dir.path().into(), "A").unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    assert_eq!(store.is_banned("ABC", Utc::now()), Ok(true));
+    let mut edited = original.clone();
+    edited.forced_expiration = Some(ForcedExpiration {
+        expired_by: Identity::console(),
+        date: Utc::now(),
+    });
+    let file = dir.path().join("External.ljson");
+    fs::write(&file, format!("{}\n", serde_json::to_string(&edited).unwrap())).unwrap();
+    eventually(|| store.is_banned("ABC", Utc::now()) == Ok(false));
+    // A repeated unban must not replace the original unbanning actor/date.
+    store.unban("ABC", original.banned_by.clone()).unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    assert_eq!(files::read(dir.path()).unwrap()["External.ljson"][0], edited);
+    store.ban(ban("ABC")).unwrap();
+    assert_eq!(store.is_banned("ABC", Utc::now()), Ok(true));
+    store.flush(Duration::from_secs(3)).unwrap();
+    assert_eq!(store.is_banned("ABC", Utc::now()), Ok(true));
+}
+
+#[test]
+fn forced_expiration_validates_actor_and_date_and_never_extends_a_ban() {
+    let mut record = ban("ABC");
+    record.time_of_ban -= TimeDelta::days(2);
+    record.expiration = Some(record.time_of_ban + TimeDelta::days(1));
+    record.forced_expiration = Some(ForcedExpiration {
+        expired_by: Identity::console(),
+        date: Utc::now(),
+    });
+    record.normalize().unwrap();
+    assert_eq!(record.effective_expiration(), record.expiration);
+    assert!(!record.is_active(Utc::now()));
+    let forced = record.forced_expiration.as_mut().unwrap();
+    forced.expired_by.playfab_id = Some("invalid".into());
+    assert!(record.normalize().is_err());
+    let forced = record.forced_expiration.as_mut().unwrap();
+    forced.expired_by = Identity::console();
+    forced.date = record.time_of_ban - TimeDelta::seconds(1);
+    assert!(record.normalize().is_err());
+}
+
+#[test]
+fn delayed_unban_does_not_clear_newer_bans() {
+    let dir = tempfile::tempdir().unwrap();
+    let time = Utc::now();
+    let mut newer = ban("ABC");
+    newer.time_of_ban = time + TimeDelta::minutes(1);
+    files::update(dir.path(), "B.ljson", &[files::Change::Ban(newer)]).unwrap();
+    files::update(
+        dir.path(),
+        "A.ljson",
+        &[files::Change::Unban {
+            playfab_id: "ABC".into(),
+            forced_expiration: ForcedExpiration {
+                expired_by: Identity::console(),
+                date: time,
+            },
+        }],
+    )
+    .unwrap();
+    let store = BanStore::start(dir.path().into(), "A").unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    store.unban("ABC", Identity::console()).unwrap();
+    assert_eq!(store.is_banned("ABC", Utc::now()), Ok(true));
+    store.flush(Duration::from_secs(3)).unwrap();
+    assert_eq!(store.is_banned("ABC", Utc::now()), Ok(true));
+    assert!(files::read(dir.path()).unwrap()["B.ljson"][0]
+        .forced_expiration
+        .is_none());
 }

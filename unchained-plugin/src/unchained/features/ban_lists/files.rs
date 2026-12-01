@@ -1,6 +1,5 @@
 //! Atomic LJSON updates serialized across processes by one directory lock.
-use super::model::Ban;
-use chrono::{DateTime, Utc};
+use super::model::{Ban, ForcedExpiration};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -23,7 +22,10 @@ pub struct Entry {
 #[derive(Clone, Debug)]
 pub enum Change {
     Ban(Ban),
-    Unban { playfab_id: String, time: DateTime<Utc> },
+    Unban {
+        playfab_id: String,
+        forced_expiration: ForcedExpiration,
+    },
 }
 
 pub fn filename(suffix: &str) -> Result<String, String> {
@@ -150,14 +152,17 @@ pub fn apply(files: &mut BTreeMap<String, Vec<Ban>>, own_file: &str, changes: &[
                     records.push(ban.clone());
                 }
             }
-            Change::Unban { playfab_id, time } => {
-                for ban in files
-                    .values_mut()
-                    .flatten()
-                    .filter(|ban| ban.playfab_id() == playfab_id && ban.is_active(*time))
-                {
+            Change::Unban {
+                playfab_id,
+                forced_expiration,
+            } => {
+                for ban in files.values_mut().flatten().filter(|ban| {
+                    ban.playfab_id() == playfab_id
+                        && ban.time_of_ban <= forced_expiration.date
+                        && ban.is_active(forced_expiration.date)
+                }) {
                     // Retain the audit record while ending enforcement.
-                    ban.expiration = Some((*time).max(ban.time_of_ban));
+                    ban.forced_expiration = Some(forced_expiration.clone());
                 }
             }
         }
@@ -224,7 +229,10 @@ pub fn update(directory: &Path, own_file: &str, changes: &[Change]) -> Result<Ve
     Ok(entries(&next))
 }
 
-pub fn default_directory() -> Option<PathBuf> {
+pub fn directory(override_folder: Option<&Path>) -> Option<PathBuf> {
+    if let Some(folder) = override_folder {
+        return Some(folder.to_path_buf());
+    }
     Some(
         PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
             .join("Chivalry 2")
