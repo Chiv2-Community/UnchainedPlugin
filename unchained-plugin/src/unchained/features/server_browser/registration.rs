@@ -118,7 +118,14 @@ impl Registration {
         if self.shutdown.is_cancelled() || self.task.is_finished() {
             return Err(AdmissionError::KeysUnavailable);
         }
-        let pairs = unsafe { super::join_options::parse(options) }.ok_or(AdmissionError::Rejected)?;
+        use unchained_sdk::Chivalry2::Engine::{FString, UGameplayStatics};
+        if !super::join_options::within_budget(options) {
+            return Err(AdmissionError::Rejected);
+        }
+        let pairs = unsafe {
+            UGameplayStatics::option_pairs(&FString::from(options), super::join_options::OPTIONS_BUDGET, 128)
+        }
+        .ok_or(AdmissionError::Rejected)?;
         super::join_options::verify(&self.admissions, &pairs)
     }
 
@@ -307,7 +314,7 @@ mod tests {
         let registration = Registration {
             shutdown: shutdown.clone(),
             task: tokio::spawn(std::future::pending()),
-            admissions: None,
+            admissions: Arc::new(AdmissionLease::default()),
             active_mods,
         };
         let mut collector = MetadataCollector {

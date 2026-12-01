@@ -19,22 +19,6 @@ pub fn account(pairs: &[(String, String)]) -> Option<&str> {
     (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
 }
 
-/// # Safety
-/// Native game-thread parsing; engine bindings must be initialized.
-#[cfg(not(test))]
-pub unsafe fn parse(raw: &str) -> Option<Vec<(String, String)>> {
-    use unchained_sdk::Chivalry2::Engine::{FString, UGameplayStatics};
-    if !within_budget(raw) {
-        return None;
-    }
-    if raw.is_empty() {
-        return Some(Vec::new());
-    }
-    // Native GrabOption consumes ?-prefixed option lists, not entire URLs.
-    let options = FString::from(raw);
-    unsafe { UGameplayStatics::option_pairs(&options, OPTIONS_BUDGET, 128) }
-}
-
 pub fn verify(
     state: &server_browser_client_sdk::admission_lease::AdmissionLease,
     pairs: &[(String, String)],

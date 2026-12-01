@@ -281,7 +281,9 @@ pub unsafe fn intercept_travel(
         return true;
     }
     let options = raw.find('?').map_or("", |index| &raw[index..]);
-    let Some(pairs) = (unsafe { join_options::parse(options) }) else {
+    let Some(pairs) =
+        (unsafe { UGameplayStatics::option_pairs(&FString::from(options), protocol::OPTIONS_BUDGET, 128) })
+    else {
         return true;
     };
     let (target, claimed) = if matches!(join_options::unique(&pairs, "PlayFabId"), Ok(None)) {
