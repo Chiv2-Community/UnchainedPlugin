@@ -30,7 +30,7 @@ signed join from issuing twice.
 - PlayFab control does not establish storefront linkage or game ownership.
   EOS/network IDs remain networking data, not authenticated authorization keys.
 
-The plugin pins admission SDK/backend revision `d86fff3`. The released
+The plugin pins admission SDK/backend revision `502e670`. The released
 `v1.3.0-alpha.3` SDK remains the registration transport.
 
 ## Host enforcement
@@ -44,6 +44,12 @@ before publishing the admission lease. A failed fetch installs no usable keys;
 background refresh retries without clearing replay state. The backend generates
 a new signing key in memory at every restart. JWT claims, signatures, bounded
 JWKS fetching and replay validation live in the backend's Rust client SDK.
+
+The SDK also owns registration-bound verifier lifetime and the complete client
+PlayFab proof exchange: account confirmation, random secrets, commitment
+publication, issuance, and bounded cleanup. The plugin supplies native local
+credentials, parses travel options, and compares their account with verified
+`sub`. Player sessions are sent only to the fixed PlayFab title endpoint.
 
 Native identity completion revalidates and atomically consumes the admission
 and verifies the live connection/PlayerState witness.
@@ -84,8 +90,10 @@ prevent the first use of a stolen admission.
 ## Validation
 
 - Backend: 656 tests passed, 5 skipped, including fresh-key startup coverage.
-- Plugin: 92 host/container tests passed under warnings-as-errors, including
+- Plugin: 91 host/container tests passed under warnings-as-errors, including
   normal backend restart, immediate registration JWKS fetch and periodic refresh.
+- SDK: full Rust checks pass, including 41 SDK unit tests in debug and release.
+  Protocol commitment tests now live beside the SDK implementation.
 - Windows builds passed with registration enabled and disabled.
 - Binary SHA-256:
   - Steam: `d82b5eaa122aaee15366499bbce34e325741fecd06d6b7b5490fc650b5afb48b`
@@ -107,7 +115,7 @@ image and entrypoint, including its automatic process-local signing keys.
 It tests HTTP registration and verifies that restart changes the JWKS and
 registration UUID. SDK/unit tests cover signed tokens, claims and replay without
 provider credentials. CI builds the backend's own Dockerfile at the pinned SDK
-revision `d86fff3`; there is no
+revision `502e670`; there is no
 separate admission service, Dockerfile, or startup wrapper.
 
 With that backend revision checked out locally:

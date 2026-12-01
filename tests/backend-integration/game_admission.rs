@@ -111,6 +111,8 @@ fn signed_admission_requires_matching_account_and_is_consumed_once() {
     assert!(!state.accepts(&options));
     let other = fixture("18e532b1-6733-4b5a-9ffb-1cd7838bc7e6");
     assert!(!state.accepts(&format!("?PlayFabId=DEF?UnofficialTicket={other}")));
+    // A mismatched claimed ID must not burn an otherwise valid admission.
+    assert!(state.accepts(&format!("?PlayFabId=ABC?UnofficialTicket={other}")));
     let original = state.verifier_for_refresh().unwrap();
     state
         .publish_registration(
