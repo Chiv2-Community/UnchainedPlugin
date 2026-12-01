@@ -123,11 +123,11 @@ fn single_line(value: &str) -> String {
 }
 
 fn render(rows: &[Row], include_ips: bool) -> String {
-    let columns = if include_ips { HEADERS.len() } else { HEADERS.len() - 1 };
+    let column_count = if include_ips { HEADERS.len() } else { HEADERS.len() - 1 };
     let mut builder = Builder::default();
-    builder.push_record(HEADERS[..columns].iter().copied());
+    builder.push_record(HEADERS[..column_count].iter().copied());
     for row in rows {
-        builder.push_record(row[..columns].iter().map(|value| cell(value)));
+        builder.push_record(row[..column_count].iter().map(|value| cell(value)));
     }
     let mut table = builder.build();
     table.with((Style::blank(), Alignment::left(), Padding::new(0, 1, 0, 0)));
