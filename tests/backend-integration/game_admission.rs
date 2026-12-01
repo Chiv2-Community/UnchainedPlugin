@@ -46,21 +46,14 @@ fn engine_parsed_account_must_match_and_completion_consumes_once() {
         &EncodingKey::from_rsa_der(key.to_pkcs1_der().unwrap().as_bytes()),
     )
     .unwrap();
-    let pairs = |id: &str| {
-        vec![
-            ("PlayFabId".into(), id.into()),
-            ("UnofficialTicket".into(), ticket.clone()),
-        ]
-    };
     assert_eq!(
-        join_options::verify(&state, &pairs("DEF")),
+        join_options::verify(&state, "DEF", &ticket),
         Err(AdmissionError::Rejected)
     );
-    assert_eq!(join_options::verify(&state, &pairs("ABC")).unwrap().sub, "ABC");
-    assert_eq!(join_options::verify(&state, &pairs("ABC")).unwrap().sub, "ABC");
-    let mut duplicate = pairs("ABC");
-    duplicate.push(("playfabid".into(), "ABC".into()));
-    assert_eq!(join_options::verify(&state, &duplicate), Err(AdmissionError::Rejected));
+    assert_eq!(join_options::verify(&state, "", &ticket), Err(AdmissionError::Rejected));
+    assert_eq!(join_options::verify(&state, "ABC", ""), Err(AdmissionError::Rejected));
+    assert_eq!(join_options::verify(&state, "ABC", &ticket).unwrap().sub, "ABC");
+    assert_eq!(join_options::verify(&state, "ABC", &ticket).unwrap().sub, "ABC");
     assert_eq!(state.consume(&ticket).unwrap().sub, "ABC");
     assert_eq!(state.consume(&ticket), Err(AdmissionError::Replay));
 }

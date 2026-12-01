@@ -282,16 +282,8 @@ pub unsafe fn intercept_travel(
         return true;
     }
     let options = raw.find('?').map_or("", |index| &raw[index..]);
-    let Some(pairs) = (unsafe {
-        UGameplayStatics::option_pairs(
-            &FString::from(options),
-            JOIN_OPTIONS_CONTENT_LIMIT,
-            JOIN_OPTION_COUNT_LIMIT,
-        )
-    }) else {
-        return true;
-    };
-    let (target, claimed) = if matches!(join_options::unique(&pairs, "PlayFabId"), Ok(None)) {
+    let account_key = FString::from("PlayFabId");
+    let (target, claimed) = if !unsafe { UGameplayStatics::has_option(FString::from(options), &account_key) } {
         if parsed.host.is_empty()
             || parsed
                 .host
@@ -322,7 +314,11 @@ pub unsafe fn intercept_travel(
         let Some(target) = protocol::target(&parsed) else {
             return true;
         };
-        let Some(account) = join_options::account(&pairs) else {
+        let Some(account) = (unsafe { UGameplayStatics::parse_option(FString::from(options), &account_key) })
+            .copy_to_string_bounded(PLAYFAB_ID_STORAGE_LIMIT)
+            .ok()
+            .filter(|account| join_options::account(account).is_some())
+        else {
             return true;
         };
         (target, account.to_ascii_uppercase())

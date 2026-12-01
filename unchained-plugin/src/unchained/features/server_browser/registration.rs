@@ -1,4 +1,4 @@
-use super::limits::{JOIN_OPTIONS_CONTENT_LIMIT, JOIN_OPTION_COUNT_LIMIT};
+use super::limits::{JOIN_OPTIONS_STORAGE_LIMIT, PLAYFAB_ID_STORAGE_LIMIT};
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::features::Mod;
@@ -123,15 +123,14 @@ impl Registration {
         if !super::join_options::within_budget(options) {
             return Err(AdmissionError::Rejected);
         }
-        let pairs = unsafe {
-            UGameplayStatics::option_pairs(
-                &FString::from(options),
-                JOIN_OPTIONS_CONTENT_LIMIT,
-                JOIN_OPTION_COUNT_LIMIT,
-            )
-        }
-        .ok_or(AdmissionError::Rejected)?;
-        super::join_options::verify(&self.admissions, &pairs)
+        let account = unsafe { UGameplayStatics::parse_option(FString::from(options), &FString::from("PlayFabId")) }
+            .copy_to_string_bounded(PLAYFAB_ID_STORAGE_LIMIT)
+            .map_err(|_| AdmissionError::Rejected)?;
+        let token =
+            unsafe { UGameplayStatics::parse_option(FString::from(options), &FString::from("UnofficialTicket")) }
+                .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
+                .map_err(|_| AdmissionError::Rejected)?;
+        super::join_options::verify(&self.admissions, &account, &token)
     }
 
     /// Replace advertised active mods without waiting for an A2S refresh.
