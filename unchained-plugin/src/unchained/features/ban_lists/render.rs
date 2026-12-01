@@ -111,6 +111,14 @@ pub fn details(entries: &[Entry], query: &str, now: DateTime<Utc>) -> String {
                 ),
             ),
             (
+                "Unban reason",
+                value(
+                    ban.forced_expiration
+                        .as_ref()
+                        .and_then(|forced| forced.reason.as_deref()),
+                ),
+            ),
+            (
                 "Unbanning PlayFab ID",
                 value(
                     ban.forced_expiration

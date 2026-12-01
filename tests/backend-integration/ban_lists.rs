@@ -89,7 +89,7 @@ fn directory_notifications_share_bans_unbans_and_deletions() {
     a.ban(ban("ABC")).unwrap();
     a.flush(Duration::from_secs(3)).unwrap();
     eventually(|| b.is_banned("ABC", Utc::now()) == Ok(true));
-    b.unban("ABC", Identity::console()).unwrap();
+    b.unban("ABC", Identity::console(), None).unwrap();
     b.flush(Duration::from_secs(3)).unwrap();
     eventually(|| a.is_banned("ABC", Utc::now()) == Ok(false));
     assert_eq!(a.snapshot().unwrap().entries.len(), 1, "unban retains the audit record");
@@ -200,6 +200,7 @@ fn retrying_a_saved_ban_does_not_resurrect_an_unbanned_record() {
             forced_expiration: ForcedExpiration {
                 expired_by: Identity::console(),
                 date: Utc::now(),
+                reason: None,
             },
         }],
     )
@@ -298,7 +299,7 @@ fn unban_preserves_original_expiration_and_shares_actor_audit_across_files_and_r
     let b = BanStore::start(dir.path().into(), "B").unwrap();
     a.flush(Duration::from_secs(3)).unwrap();
     b.flush(Duration::from_secs(3)).unwrap();
-    a.unban("abc", actor).unwrap();
+    a.unban("abc", actor, Some("Appeal accepted".into())).unwrap();
     assert_eq!(a.is_banned("ABC", Utc::now()), Ok(false));
     a.flush(Duration::from_secs(3)).unwrap();
     eventually(|| b.is_banned("ABC", Utc::now()) == Ok(false));
@@ -310,16 +311,25 @@ fn unban_preserves_original_expiration_and_shares_actor_audit_across_files_and_r
         assert_eq!(forced.expired_by.playfab_id.as_deref(), Some("DEF"));
         assert_eq!(forced.expired_by.network_id.as_deref(), Some("network-at-unban"));
         assert!(forced.date >= original.time_of_ban);
+        assert_eq!(forced.reason.as_deref(), Some("Appeal accepted"));
         let mut without_unban = saved.clone();
         without_unban.forced_expiration = None;
         assert_eq!(without_unban, original);
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(dir.path().join(name)).unwrap()).unwrap();
         assert!(json["forced_expiration"]["date"].is_string());
+        assert_eq!(json["forced_expiration"]["reason"], "Appeal accepted");
         assert_eq!(json["forced_expiration"]["expired_by"]["playfab_id"], "DEF");
     }
     let details = ban_lists::render::details(&b.snapshot().unwrap().entries, "ABC", Utc::now());
-    for text in ["Forced expiration", "Unbanning moderator", "network-at-unban", "DEF"] {
+    for text in [
+        "Forced expiration",
+        "Unbanning moderator",
+        "network-at-unban",
+        "DEF",
+        "Unban reason",
+        "Appeal accepted",
+    ] {
         assert!(details.contains(text));
     }
     drop(a);
@@ -327,6 +337,12 @@ fn unban_preserves_original_expiration_and_shares_actor_audit_across_files_and_r
     let restarted = BanStore::start(dir.path().into(), "A").unwrap();
     restarted.flush(Duration::from_secs(3)).unwrap();
     assert_eq!(restarted.is_banned("ABC", Utc::now()), Ok(false));
+    assert!(restarted
+        .snapshot()
+        .unwrap()
+        .entries
+        .iter()
+        .all(|entry| { entry.ban.forced_expiration.as_ref().unwrap().reason.as_deref() == Some("Appeal accepted") }));
 }
 
 #[test]
@@ -341,12 +357,15 @@ fn external_forced_expiration_edits_are_watched_and_new_bans_still_apply() {
     edited.forced_expiration = Some(ForcedExpiration {
         expired_by: Identity::console(),
         date: Utc::now(),
+        reason: Some("External appeal decision".into()),
     });
     let file = dir.path().join("External.ljson");
     fs::write(&file, format!("{}\n", serde_json::to_string(&edited).unwrap())).unwrap();
     eventually(|| store.is_banned("ABC", Utc::now()) == Ok(false));
     // A repeated unban must not replace the original unbanning actor/date.
-    store.unban("ABC", original.banned_by.clone()).unwrap();
+    store
+        .unban("ABC", original.banned_by.clone(), Some("Repeated request".into()))
+        .unwrap();
     store.flush(Duration::from_secs(3)).unwrap();
     assert_eq!(files::read(dir.path()).unwrap()["External.ljson"][0], edited);
     store.ban(ban("ABC")).unwrap();
@@ -363,6 +382,7 @@ fn forced_expiration_validates_actor_and_date_and_never_extends_a_ban() {
     record.forced_expiration = Some(ForcedExpiration {
         expired_by: Identity::console(),
         date: Utc::now(),
+        reason: None,
     });
     record.normalize().unwrap();
     assert_eq!(record.effective_expiration(), record.expiration);
@@ -391,17 +411,45 @@ fn delayed_unban_does_not_clear_newer_bans() {
             forced_expiration: ForcedExpiration {
                 expired_by: Identity::console(),
                 date: time,
+                reason: None,
             },
         }],
     )
     .unwrap();
     let store = BanStore::start(dir.path().into(), "A").unwrap();
     store.flush(Duration::from_secs(3)).unwrap();
-    store.unban("ABC", Identity::console()).unwrap();
+    store.unban("ABC", Identity::console(), None).unwrap();
     assert_eq!(store.is_banned("ABC", Utc::now()), Ok(true));
     store.flush(Duration::from_secs(3)).unwrap();
     assert_eq!(store.is_banned("ABC", Utc::now()), Ok(true));
     assert!(files::read(dir.path()).unwrap()["B.ljson"][0]
         .forced_expiration
         .is_none());
+}
+
+#[test]
+fn unban_reason_is_optional_bounded_and_sanitized_for_display() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BanStore::start(dir.path().into(), "A").unwrap();
+    store.ban(ban("ABC")).unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    assert!(store.unban("ABC", Identity::console(), Some("é".repeat(2049))).is_err());
+    assert_eq!(store.is_banned("ABC", Utc::now()), Ok(true));
+    store
+        .unban("ABC", Identity::console(), Some("Appeal\naccepted\x1b".into()))
+        .unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    let snapshot = store.snapshot().unwrap();
+    let details = ban_lists::render::details(&snapshot.entries, "ABC", Utc::now());
+    assert!(details.contains("Appeal accepted "));
+    assert!(!details.contains('\x1b'));
+    let mut record = snapshot.entries[0].ban.clone();
+    record.forced_expiration.as_mut().unwrap().reason = Some("x".repeat(4097));
+    assert!(record.normalize().is_err());
+    record.forced_expiration.as_mut().unwrap().reason = Some("é".repeat(2048));
+    record.normalize().unwrap();
+    record.forced_expiration.as_mut().unwrap().reason = None;
+    let json = serde_json::to_value(&record).unwrap();
+    assert!(json["forced_expiration"].get("reason").is_none());
+    assert_eq!(serde_json::from_value::<Ban>(json).unwrap(), record);
 }
