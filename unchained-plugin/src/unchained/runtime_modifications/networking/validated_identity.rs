@@ -157,7 +157,8 @@ unsafe fn protect_platform_identity_detour(
     controller: *mut ATBLPlayerController,
     id: *const unchained_sdk::Chivalry2::Engine::FUniqueNetIdRepl,
 ) {
-    if !cli_args().no_validate_players {
+    // Local standalone initialization has no remote owner and stays native.
+    if !cli_args().no_validate_players && !unsafe { controller.cast::<AActor>().GetNetConnection() }.is_null() {
         sdebug!("Rejected client-originated platform identity RPC");
         return;
     }
