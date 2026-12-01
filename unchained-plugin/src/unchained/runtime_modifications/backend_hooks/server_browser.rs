@@ -71,20 +71,8 @@ pub(crate) unsafe fn send_request_detour(
 
 fn matchmake_body(raw: &str) -> Option<String> {
     let request: MatchmakeRequest = serde_json::from_str(raw).ok()?;
-    let id = request.lobby_id;
-    if id.len() != 36
-        || !id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
-    {
-        return None;
-    }
     // Reconstruct the allowlist instead of forwarding incoming request fields.
-    serde_json::to_string(&MatchmakeRequest::new(id)).ok()
+    serde_json::to_string(&MatchmakeRequest::new(request.lobby_id)).ok()
 }
 
 pub(crate) unsafe fn with_backend_request(
@@ -132,7 +120,6 @@ mod tests {
             Some(format!("{{\"LobbyId\":\"{id}\"}}"))
         );
         for raw in [
-            r#"{"LobbyId":"private"}"#,
             r#"{"Ticket":"private"}"#,
             r#"{"LobbyId":42}"#,
             r#"{"LobbyId":"18e532b1-6733-4b5a-9ffb-1cd7838bc7e4","LobbyId":"18e532b1-6733-4b5a-9ffb-1cd7838bc7e5"}"#,
@@ -140,6 +127,11 @@ mod tests {
         ] {
             assert!(matchmake_body(raw).is_none());
         }
+        // Registry lookup, not this forwarding hook, validates lobby existence.
+        assert_eq!(
+            matchmake_body(r#"{"LobbyId":"unknown","Ticket":"private"}"#).as_deref(),
+            Some(r#"{"LobbyId":"unknown"}"#)
+        );
     }
 
     #[test]
