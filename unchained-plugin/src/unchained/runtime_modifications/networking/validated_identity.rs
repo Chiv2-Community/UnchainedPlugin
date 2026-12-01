@@ -155,9 +155,17 @@ pub fn host_hooks_available() -> bool {
         "initialize_identity_detour",
         "confirm_identity_detour",
         "protect_platform_identity_detour",
+        "suppress_provider_token_rpc",
     ]
     .into_iter()
     .all(unchained_macros_core::detour_is_attached)
+}
+
+// Block before native RPC routing. A server-side filter would already have
+// received the reusable EOS identity proof and would not protect client privacy.
+#[unchained_macros_core::bind_func_detour(ATBLPlayerController::ServerSubmitIdToken, || cli_args().validated_player_identity)]
+unsafe fn suppress_provider_token_rpc(_controller: *mut ATBLPlayerController, _token: *const FString) {
+    sdebug!("Suppressed native EOS identity-token RPC for validated admission");
 }
 
 static TRAVEL_EPOCH: AtomicU64 = AtomicU64::new(0);

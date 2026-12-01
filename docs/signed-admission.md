@@ -22,6 +22,9 @@ Use `--server-browser-backend` as the sole backend URL on both sides.
   base EOS, PlayFab and platform IDs through native setters. Native completion
   runs only after those assignments. The platform-ID RPC server implementation
   is blocked in full mode; property replication remains intact.
+- Full-mode clients suppress the native `ServerSubmitIdToken` wrapper before
+  virtual RPC dispatch. Filtering only the host's `UObject::ProcessEvent` would
+  already have exposed the reusable EOS proof to that host.
 - Reconnecting connections cannot reuse an inactive PlayerState's cached proof.
   Missing completion paths fail closed through native rejection. The
   process-local verified-connection cache is bounded at 1,024 live entries.
@@ -78,14 +81,21 @@ published API spec. An admission-capable backend with trusted signing keys and
 account-proof issuance is required for a real browser join.
 
 The client proof/travel adapter, native completion witness, typed-ID assignment,
-reconnect confirmation and platform RPC protection are now ported. This is not
-an end-to-end runtime pass. Repeat real Steam/Epic browser joins, native ID
-inspection/replication, mismatch, spoofing, reconnect and server-travel checks
-before merging. Same-process UI leave/rejoin remains user-operated. Provisioning
+reconnect confirmation and platform RPC protection are now ported. The controlled
+Steam browser join below passed; Epic joins, mismatch, spoofing, reconnect and
+server-travel checks still need port-specific runtime coverage before merging.
+Same-process UI leave/rejoin remains user-operated. Provisioning
 and renewing an independent PlayFab verifier login remains an operator task.
 The original branch's passes do not automatically validate this refactor.
 
 ### Native evidence for the port
+
+The provider-token RPC wrapper resolves from its registered UTF-16 name to the
+FName cache, then an explicit RIP-relative `MOV` read and chained unwind root.
+Steam and Epic resolve uniquely to `0x141c65310` (RVA `0x1c65310`).
+Generic data-reference search only found the initializer's `LEA`, not this read.
+The wrapper borrows `const FString&`, copies it, then invokes virtual
+`ProcessEvent`; the suppression hook neither inspects nor logs the token.
 
 Fresh read-only scans of the installed Steam and Epic executables found exactly
 one match at an unwind-function entry for each of the nine reused native targets.
@@ -185,3 +195,33 @@ proof retrieval, admission completion, native identity authority, or spoof
 resistance in the port. Those require new real browser-join runs with an
 independently provisioned verifier; no raw joining-player credential may be used
 as a backend verifier provisioning shortcut.
+
+### Controlled Steam browser join
+
+The privacy-fixed port completed a native Steam browser join against backend
+`2cd0304`, using an independent Epic verifier provisioned through private IPC and
+an anonymous pipe. No joining-player PlayFab session provisioned the backend.
+
+- Challenge and signed admission returned HTTP 200; native completion accepted.
+- Expected PlayFab, EOS and Steam IDs appeared on the network PlayerState on
+  both host and client. Client RCON was disabled.
+- The client suppressed the native EOS-token RPC before dispatch. The host's
+  attached arrival probe recorded zero `ServerSubmitIdToken` arrivals.
+- Login option names: `PlayFabId`, `UnofficialTicket`, `Name`, `SplitscreenCount`.
+- One admission, zero legacy redemptions, zero mismatches; the original durable
+  account-pin UUID remained unchanged.
+- Scratch DLL SHA-256:
+  `fc89e20a0ead574e9f19ffd861518a974aada4636938b960cbea1f335f534ed9`.
+  It includes boolean-only identity snapshots, login-field names and an RPC
+  arrival probe; this is not an uninstrumented production-DLL pass.
+- Evidence:
+  `~/.cache/opencode/validated-e2e-steam-mov-mun6b2yy/result.json`.
+  Owned games and backend were stopped.
+- Production Windows builds passed with default features and with only
+  `server_registration` removed; 84 backend-integration tests passed, one
+  protocol smoke ignored. A completely featureless build and direct Linux
+  plugin-library tests remain unsupported by unrelated Discord/Windows imports.
+
+The earlier `validated-e2e-8akwp4di` join established admission and replication,
+not provider-token privacy: its host probe saw the token RPC and its joining
+client had RCON enabled. Do not count it as the privacy-fixed pass.
