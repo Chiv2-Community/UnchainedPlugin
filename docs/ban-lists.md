@@ -27,6 +27,12 @@ connected to this store.
 - The parser, handler, and renderer are implemented; native dispatch remains
   pending. Route this private output only to authorized moderation consoles.
 
+All moderation tables format dates as `30 Jan, 2026` in UTC, including dates
+within the last 30 days and older records. Durations use named calendar units,
+for example `2 Years, 2 Months, 3 Days, 4 Hours`. Omit zero units and use singular
+names for one unit. Include minutes/seconds when needed; permanent bans display
+`Permanent`. Stored JSON timestamps and duration text remain unchanged.
+
 ## IP snapshots and bans
 
 - Identities include optional `ip_address` snapshots for the offender, banning
