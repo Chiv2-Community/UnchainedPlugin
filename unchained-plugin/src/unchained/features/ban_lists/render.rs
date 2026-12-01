@@ -1,6 +1,6 @@
 use super::files::Entry;
 use super::model::{Ban, BanType};
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Datelike, Months, Utc};
 use tabled::{
     builder::Builder,
     settings::{Alignment, Padding, Style},
@@ -13,7 +13,7 @@ fn value(text: Option<&str>) -> String {
     text.filter(|s| !s.is_empty()).map(cell).unwrap_or_else(|| "-".into())
 }
 fn date(time: DateTime<Utc>) -> String {
-    time.to_rfc3339_opts(SecondsFormat::Secs, true)
+    time.format("%-d %b, %Y").to_string()
 }
 fn ban_type(kind: BanType) -> &'static str {
     match kind {
@@ -67,7 +67,7 @@ pub fn summary(entries: &[Entry], now: DateTime<Utc>) -> String {
                     .collect::<String>(),
             ),
             date(ban.time_of_ban),
-            value(ban.ban_duration.as_deref()),
+            duration(ban),
             ban.effective_expiration()
                 .map(date)
                 .unwrap_or_else(|| "Permanent".into()),
@@ -108,15 +108,58 @@ fn matching<'a>(entries: &'a [Entry], query: &str) -> Vec<&'a Entry> {
 }
 
 fn duration(ban: &Ban) -> String {
-    if let Some(duration) = ban.ban_duration.as_deref() {
-        return value(Some(duration));
+    let end = match ban.expiration {
+        Some(end) => end,
+        None => match ban.ban_duration.as_deref() {
+            None => return "Permanent".into(),
+            Some(text) => {
+                let end = humantime::parse_duration(text)
+                    .ok()
+                    .and_then(|duration| chrono::TimeDelta::from_std(duration).ok())
+                    .and_then(|duration| ban.time_of_ban.checked_add_signed(duration));
+                let Some(end) = end else {
+                    return "-".into();
+                };
+                end
+            }
+        },
+    };
+    let start = ban.time_of_ban;
+    if end < start {
+        return "-".into();
     }
-    match ban.expiration {
-        None => "Permanent".into(),
-        Some(expiration) => (expiration - ban.time_of_ban)
-            .to_std()
-            .map(|duration| humantime::format_duration(duration).to_string())
-            .unwrap_or_else(|_| "-".into()),
+    // Count whole calendar months first so month lengths and leap years stay accurate.
+    let mut months = ((end.year() - start.year()) * 12 + end.month() as i32 - start.month() as i32) as u32;
+    let mut anchor = start.checked_add_months(Months::new(months));
+    if anchor.is_none_or(|anchor| anchor > end) {
+        months = months.saturating_sub(1);
+        anchor = start.checked_add_months(Months::new(months));
+    }
+    let Some(anchor) = anchor else {
+        return "-".into();
+    };
+    let remaining = end - anchor;
+    let units = [
+        (i64::from(months / 12), "Year"),
+        (i64::from(months % 12), "Month"),
+        (remaining.num_days(), "Day"),
+        (remaining.num_hours() % 24, "Hour"),
+        (remaining.num_minutes() % 60, "Minute"),
+        (remaining.num_seconds() % 60, "Second"),
+    ];
+    let parts: Vec<_> = units
+        .into_iter()
+        .filter(|(count, _)| *count != 0)
+        .map(|(count, unit)| format!("{count} {unit}{}", if count == 1 { "" } else { "s" }))
+        .collect();
+    if parts.is_empty() {
+        if end == start {
+            "0 Seconds".into()
+        } else {
+            "Less than 1 Second".into()
+        }
+    } else {
+        parts.join(", ")
     }
 }
 
@@ -168,7 +211,7 @@ pub fn details(entries: &[Entry], query: &str, now: DateTime<Utc>) -> String {
             ),
             ("Reason", value(ban.reason.as_deref())),
             ("Ban date", date(ban.time_of_ban)),
-            ("Duration", value(ban.ban_duration.as_deref())),
+            ("Duration", duration(ban)),
             (
                 "Expiration",
                 ban.expiration.map(date).unwrap_or_else(|| "Permanent".into()),

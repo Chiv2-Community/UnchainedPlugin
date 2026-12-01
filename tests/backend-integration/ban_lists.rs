@@ -825,13 +825,13 @@ fn history_shows_four_columns_and_all_ban_states_newest_first() {
     );
     assert!(lines[1].contains("Third moderator"));
     assert!(lines[1].contains("Original reason "));
-    assert!(lines[1].contains("12 hours"));
+    assert!(lines[1].contains("12 Hours"));
     assert!(lines[2].contains("Second moderator"));
-    assert!(lines[2].contains("1h"));
+    assert!(lines[2].contains("1 Hour"));
     assert!(lines[3].contains("First moderator"));
     assert!(lines[3].contains("Permanent"));
     for entry in &entries {
-        assert!(output.contains(&entry.ban.time_of_ban.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)));
+        assert!(output.contains(&entry.ban.time_of_ban.format("%-d %b, %Y").to_string()));
     }
     for private in [
         "ABC",
@@ -914,6 +914,79 @@ fn history_command_parses_names_ids_and_ips_and_reads_the_store() {
             .unwrap(),
         "No matching bans."
     );
+}
+
+#[test]
+fn moderation_tables_use_human_dates_and_calendar_durations_without_changing_records() {
+    for (start, end, expected) in [
+        (
+            "2024-01-30T00:00:00Z",
+            "2026-04-02T04:00:00Z",
+            "2 Years, 2 Months, 3 Days, 4 Hours",
+        ),
+        ("2026-01-31T00:00:00Z", "2026-02-28T00:00:00Z", "1 Month"),
+        ("2024-02-29T00:00:00Z", "2025-02-28T00:00:00Z", "1 Year"),
+        ("2026-01-30T00:00:00Z", "2026-01-31T01:00:00Z", "1 Day, 1 Hour"),
+        ("2026-01-30T00:00:00Z", "2026-01-30T00:01:30Z", "1 Minute, 30 Seconds"),
+        ("2026-01-30T00:00:00Z", "2026-01-30T00:00:00Z", "0 Seconds"),
+        ("2026-01-30T00:00:00Z", "2026-01-30T00:00:00.5Z", "Less than 1 Second"),
+    ] {
+        let mut record = ban("ABC");
+        record.time_of_ban = start.parse().unwrap();
+        record.expiration = Some(end.parse().unwrap());
+        let original = record.clone();
+        let entries = vec![files::Entry {
+            file: "A.ljson".into(),
+            ban: record,
+        }];
+        let now = "2026-02-15T00:00:00Z".parse().unwrap();
+        for output in [
+            ban_lists::render::history(&entries, "ABC"),
+            ban_lists::render::summary(&entries, now),
+            ban_lists::render::details(&entries, "ABC", now),
+        ] {
+            assert!(output.contains(expected), "{output}");
+            assert!(
+                output.contains(&original.time_of_ban.format("%-d %b, %Y").to_string()),
+                "{output}"
+            );
+            assert!(!output.contains(start), "{output}");
+        }
+        assert_eq!(entries[0].ban, original);
+    }
+}
+
+#[test]
+fn recent_dates_and_unban_dates_are_human_readable_and_durations_remain_original() {
+    let mut record = ban("ABC");
+    record.time_of_ban = "2026-01-30T12:34:56Z".parse().unwrap();
+    record.expiration = Some(record.time_of_ban + TimeDelta::hours(12));
+    record.ban_duration = Some("12h".into());
+    record.forced_expiration = Some(ForcedExpiration {
+        expired_by: Identity::console(),
+        date: record.time_of_ban + TimeDelta::hours(1),
+        reason: None,
+    });
+    let entries = vec![files::Entry {
+        file: "A.ljson".into(),
+        ban: record,
+    }];
+    let now = "2026-02-15T00:00:00Z".parse().unwrap();
+    for output in [
+        ban_lists::render::history(&entries, "ABC"),
+        ban_lists::render::summary(&entries, now),
+        ban_lists::render::details(&entries, "ABC", now),
+    ] {
+        assert!(output.contains("30 Jan, 2026"));
+        assert!(output.contains("12 Hours"));
+        assert!(!output.contains("12h"));
+        assert!(!output.contains("2026-01-30"));
+    }
+    let mut duration_only = entries.clone();
+    duration_only[0].ban.expiration = None;
+    assert!(ban_lists::render::history(&duration_only, "ABC").contains("12 Hours"));
+    duration_only[0].ban.ban_duration = None;
+    assert!(ban_lists::render::history(&duration_only, "ABC").contains("Permanent"));
 }
 
 #[test]
