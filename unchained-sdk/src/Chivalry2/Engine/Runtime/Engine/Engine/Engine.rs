@@ -5,6 +5,10 @@ use binary_bloodhound::BinaryMatcher;
 use patternsleuth::MemoryTrait;
 use unchained_macros_patternsleuth::define_custom_resolver;
 
+define_pattern_resolver!(UEngine__SetClientTravel, [
+    "40 57 48 83 EC 20 48 8B 81 58 0C 00 00 48 63 89 60 0C 00 00 48 89 6C 24 38 49 8B E8 48 89 74 24 40 4C 89 74 24 48 45 8B F1"
+]);
+
 // Independent callers, outside the scrollback renderer. Resolve their CALL targets.
 define_custom_resolver!(UEngine__GetSmallFont, {
     BinaryMatcher::patterns(["E8 | ?? ?? ?? ?? 48 85 C0 74 ?? 49 3B 87 ?? ?? ?? ?? 74 ?? 48"])?
@@ -35,6 +39,17 @@ pub struct UEngine {
 
 #[unchained_macros_core::runtime_bindings]
 impl UEngine {
+    /// Borrowed NUL-terminated TCHAR URL. ETravelType is a 32-bit native enum.
+    /// Shared endpoint for native console open and non-seamless client travel.
+    #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(UEngine__SetClientTravel)]
+    pub unsafe fn SetClientTravel(
+        self: *mut Self,
+        world: *mut crate::Chivalry2::Engine::UWorld,
+        url: *const u16,
+        travel_type: u32,
+    ) {
+    }
     /// # Safety
     /// Requires initialized bindings and a live GEngine. The returned font is borrowed.
     #[unchained_macros_core::bind_resolved_func(UEngine__GetSmallFont)]

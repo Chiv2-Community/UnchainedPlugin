@@ -1,6 +1,6 @@
 //! Credential-free browser URL and proof parsing; never authenticates claims.
 use sha2::{Digest, Sha256};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 pub const PROOF_KEY: &str = "UnchainedJoin_v1";
 pub const OPTIONS_BUDGET: usize = 16 * 1024;
@@ -26,6 +26,31 @@ pub fn claimed_account(url: &str) -> Option<&str> {
         let (key, value) = part.split_once('=')?;
         key.eq_ignore_ascii_case("PlayFabId").then_some(value)
     })
+}
+
+/// Literal-IP console destinations; omitted ports use Unreal's game default.
+pub fn direct_target(url: &str) -> Option<SocketAddr> {
+    if url.len() > OPTIONS_BUDGET || url.bytes().any(|b| b.is_ascii_control()) {
+        return None;
+    }
+    let address = url.split('?').next()?;
+    let target = address.parse::<SocketAddr>().ok().or_else(|| {
+        address.trim_matches(['[', ']']).parse::<IpAddr>().ok().map(|ip| SocketAddr::new(ip, 7777))
+    })?;
+    (target.port() != 0).then_some(target)
+}
+
+pub fn is_direct_address(url: &str) -> bool {
+    let address = url.split('?').next().unwrap_or_default();
+    address.parse::<SocketAddr>().is_ok() || address.trim_matches(['[', ']']).parse::<IpAddr>().is_ok()
+}
+
+pub fn with_local_account(url: &str, account: &str) -> Option<String> {
+    let address = direct_target(url)?;
+    if account.is_empty() || account.len() > 64 || !account.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("{address}?PlayFabId={}", account.to_ascii_uppercase()))
 }
 
 pub fn target(url: &str) -> Option<SocketAddr> {
@@ -135,6 +160,18 @@ mod tests {
         }
         assert!(target("127.0.0.1:0?PlayFabId=ABC").is_none());
         assert!(target(&format!("127.0.0.1:7777?PlayFabId=ABC?{}", "x".repeat(OPTIONS_BUDGET))).is_none());
+    }
+    #[test]
+    fn direct_open_uses_the_local_account_and_discards_supplied_secrets() {
+        assert_eq!(direct_target("127.0.0.1"), Some("127.0.0.1:7777".parse().unwrap()));
+        assert_eq!(direct_target("[::1]:7780"), Some("[::1]:7780".parse().unwrap()));
+        assert_eq!(direct_target("::1"), Some("[::1]:7777".parse().unwrap()));
+        for raw in ["Frontend", "/Game/Maps/Courtyard", "127.0.0.1:0", "127.0.0.1\n"] {
+            assert!(direct_target(raw).is_none());
+        }
+        assert_eq!(with_local_account("127.0.0.1:7780?UnofficialTicket=old?Name=private", "abc").as_deref(),
+            Some("127.0.0.1:7780?PlayFabId=ABC"));
+        assert!(with_local_account("127.0.0.1", "nothex").is_none());
     }
     #[test]
     fn replacement_removes_every_old_ticket_without_accepting_opaque_grants() {

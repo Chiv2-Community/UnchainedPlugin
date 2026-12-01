@@ -1,4 +1,4 @@
-//! Signed browser joins and connection-bound native identity authority.
+//! Signed client joins and connection-bound native identity authority.
 //! All native reads, ID construction and completion execute on the game thread.
 use crate::unchained::{
     features::{
@@ -18,11 +18,37 @@ use std::{
 use unchained_sdk::Chivalry2::{
     Engine::{
         AActor, AController, APlayerController, APlayerState, EObjectFlags, FGuid, FString, FWeakObjectPtr, GUObjectArray,
-        UObjectBase,
+        UObjectBase, UEngine, UGameplayStatics, UWorld,
     },
     Plugins::OnlineSubsystemPlayFab::IdentityInterop::{NativeBoolDelegate, OnlineSharedPtr, PlayFabJoinInterop},
     TBL::{ATBLGameMode, ATBLPlayerController, ATBLPlayerState},
 };
+
+// Native console open reaches SetClientTravel without the controller RPC wrapper.
+#[unchained_macros_core::bind_func_detour(UEngine::SetClientTravel, || cli_args().validated_player_identity)]
+unsafe fn signed_direct_travel(engine: *mut UEngine, world: *mut UWorld, url: *const u16, travel_type: u32) {
+    if TRAVEL_BYPASS.with(Cell::get) || url.is_null() {
+        return unsafe { engine.SetClientTravel(world, url, travel_type) };
+    }
+    let mut length = 0;
+    while length <= protocol::OPTIONS_BUDGET && unsafe { *url.add(length) } != 0 { length += 1; }
+    if length > protocol::OPTIONS_BUDGET { return; }
+    let Ok(raw) = String::from_utf16(unsafe { std::slice::from_raw_parts(url, length) }) else { return; };
+    if !protocol::is_direct_address(&raw) {
+        return unsafe { engine.SetClientTravel(world, url, travel_type) };
+    }
+    if crate::NATIVE_READY.get() != Some(&true) || world.is_null() || travel_type > 2 {
+        return;
+    }
+    let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
+    if controller.is_null() {
+        swarn!("Direct join requires a logged-in local player; travel cancelled");
+        return;
+    }
+    let url = FString::from(raw.as_str());
+    let guid = [0u8; 16];
+    unsafe { intercept_travel(controller, &url, travel_type as u8, false, guid.as_ptr().cast()); }
+}
 
 #[unchained_macros_core::bind_func_detour(ATBLGameMode::InitializePlayerIdentity, || cli_args().validated_player_identity)]
 unsafe fn initialize_identity_detour(mode: *mut ATBLGameMode, controller: *const AController) {
@@ -167,6 +193,7 @@ pub fn host_hooks_available() -> bool {
         "freeze_network_identity",
         "freeze_playfab_identity",
         "freeze_platform_identity",
+        "signed_direct_travel",
     ]
     .into_iter()
     .all(unchained_macros_core::detour_is_attached)
@@ -215,7 +242,7 @@ pub unsafe fn intercept_travel(
     if !cli_args().validated_player_identity {
         return false;
     }
-    let Some(raw) = (unsafe { url.as_ref() })
+    let Some(mut raw) = (unsafe { url.as_ref() })
         .filter(|value| value.len() <= protocol::OPTIONS_BUDGET + 1)
         .and_then(|value| value.copy_to_string().ok())
     else {
@@ -227,9 +254,14 @@ pub unsafe fn intercept_travel(
             .is_some_and(|key| key.eq_ignore_ascii_case("PlayFabId"))
     });
     if !has_account {
-        // Let local map travel proceed, but never send unsigned IP-targeted
-        // browser travel options when validation is enabled.
-        return raw.split('?').next().is_some_and(|s| s.parse::<std::net::SocketAddr>().is_ok());
+        if !protocol::is_direct_address(&raw) { return false; }
+        let state = unsafe { (*controller.cast::<AController>()).player_state.cast::<ATBLPlayerState>().as_ref() };
+        let account = state.and_then(|state| unsafe { state.playfab_oss_unique_id.to_native_string() });
+        let Some(normalized) = account.and_then(|account| protocol::with_local_account(&raw, &account)) else {
+            swarn!("Direct join requires a local PlayFab identity; travel cancelled");
+            return true;
+        };
+        raw = normalized;
     }
     let Some(target) = protocol::target(&raw) else {
         return true;
@@ -303,14 +335,12 @@ pub unsafe fn intercept_travel(
                 };
                 let mut url = FString::from(url.as_str());
                 let mut guid = guid;
-                sinfo!("Resuming validated browser travel");
+                sinfo!("Resuming validated client travel");
                 globals().set_world(std::ptr::null_mut());
                 // Binding calls bypass the travel detour; no second issuance.
+                let _bypass = TravelBypass::enter();
                 (object as *const UObjectBase as *mut APlayerController).ClientTravelInternal(
-                    &mut url,
-                    travel_type,
-                    seamless,
-                    guid.as_mut_ptr().cast(),
+                    &mut url, travel_type, seamless, guid.as_mut_ptr().cast(),
                 );
             }
         });
@@ -360,8 +390,20 @@ impl ConnectionWitness {
     }
 }
 thread_local! {
+    static TRAVEL_BYPASS: Cell<bool> = const { Cell::new(false) };
     static INITIALIZING: Cell<Option<AdmissionContext>>=const {Cell::new(None)};
     static VERIFIED_CONNECTIONS: RefCell<HashMap<*const UObjectBase,FWeakObjectPtr>>=RefCell::new(HashMap::new());
+}
+struct TravelBypass(bool);
+impl TravelBypass {
+    fn enter() -> Self {
+        Self(TRAVEL_BYPASS.with(|flag| flag.replace(true)))
+    }
+}
+impl Drop for TravelBypass {
+    fn drop(&mut self) {
+        TRAVEL_BYPASS.with(|flag| flag.set(self.0));
+    }
 }
 struct AdmissionCompletion {
     delegate: NativeBoolDelegate,

@@ -5,6 +5,14 @@ authoritative PlayFab identity. It requires `server_registration` (default).
 Hosts also need `--register`. Both sides use `--server-browser-backend` as the
 sole issuer URL.
 
+Direct console joins (`open IP:port`, or `open IP` with default port 7777)
+use the same proof/JWT flow. The client obtains its PlayFab ID from the local
+PlayerState and verifies account control through PlayFab before issuance.
+Existing ticket/name options are discarded. Local map travel stays native.
+The shared engine `SetClientTravel` hook covers console `open`, which bypasses
+the controller's browser-travel wrapper. A scoped bypass prevents a resumed
+signed join from issuing twice.
+
 ## Trust boundary
 
 - The client uses its PlayFab session only with fixed PlayFab HTTPS APIs.
@@ -73,7 +81,7 @@ prevent the first use of a stolen admission.
 ## Validation
 
 - Backend: 653 tests passed, 5 skipped after removal of obsolete endpoints.
-- Plugin: 84 host integration tests passed, one protocol smoke ignored in the
+- Plugin: 85 host integration tests passed, one protocol smoke ignored in the
   default run and passed separately against the real backend signer/JWKS.
 - Windows builds passed with registration enabled and disabled.
 - Fresh Steam/Epic scans uniquely found session-ban patch sites
@@ -82,10 +90,21 @@ prevent the first use of a stolen admission.
   - Steam: `d82b5eaa122aaee15366499bbce34e325741fecd06d6b7b5490fc650b5afb48b`
   - Epic: `43f864ae0c7af4f14b995ca4d59a17cdeed67ff66b7978a67831ff4066a6fd48`
 
+The PlayFab-only Steam browser join passed, with verified PlayFab replication,
+unchanged network IDs and provider-token RPC suppression. Native `BanById`
+recorded the PlayFab ID; a fresh client obtained an admission but was refused.
+The user also confirmed the ban worked. The original client's browser retry
+after being kicked did not reach issuance; that retry flow remains unresolved.
+
+Restarting the same host prefix lost the session ban, with no persistent native
+PlayFab ban entry saved. Persistent host bans are not implemented by these
+session-ban edits.
+
 The earlier version-1 Steam/Epic browser joins and Epic same-process reconnect
 passed, including EOS-token RPC suppression, but do not validate this
-PlayFab-only change. New native joins, ban/expiry/clear checks and spoof
-attempts remain required. Same-process UI leave/rejoin is user-operated.
+PlayFab-only change. Direct `open` joins, Epic joins, persistent bans,
+expiry/clear checks and spoof attempts remain to validate.
+Same-process UI leave/rejoin is user-operated.
 
 Protocol smoke:
 
