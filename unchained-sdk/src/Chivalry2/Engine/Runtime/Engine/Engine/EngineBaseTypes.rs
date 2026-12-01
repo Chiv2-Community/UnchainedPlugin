@@ -22,6 +22,9 @@ define_pattern_resolver!(
     FURL__ToString,
     ["40 53 57 41 57 48 83 EC 30 45 33 FF 48 89 6C 24 50 4C 89 3A 48 8B FA 4C 89 7A 08 41 0F B6 E8"]
 );
+define_pattern_resolver!(FURL__GetOption, [
+    "41 54 41 56 41 57 48 83 EC 20 4D 8B E0 4C 8B FA 4C 8B F1 48 C7 C0 FF FF FF FF 66 0F 1F 44 00 00 48 FF C0 66 83 3C 42 00 75 F6"
+]);
 
 #[unchained_macros_core::runtime_bindings]
 #[repr(u32)]
@@ -46,6 +49,13 @@ pub struct FURL {
 
 #[unchained_macros_core::runtime_bindings]
 impl FURL {
+    /// # Safety
+    /// Live URL and readable terminated key. Returns borrowed option storage,
+    /// or `default` when absent. No ownership is transferred; game-thread only.
+    #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(FURL__GetOption)]
+    pub unsafe fn GetOption(self: *const Self, key: *const u16, default: *const u16) -> *const u16 {}
+
     /// # Safety
     /// `self` is uninitialized writable FURL storage. Text is terminated and
     /// readable; non-absolute travel requires a live base. Game-thread only.

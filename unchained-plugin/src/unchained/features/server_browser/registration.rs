@@ -1,4 +1,4 @@
-use super::limits::{JOIN_OPTIONS_STORAGE_LIMIT, PLAYFAB_ID_STORAGE_LIMIT};
+use super::join_request::JoinRequest;
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::features::Mod;
@@ -115,36 +115,22 @@ impl Registration {
         if self.shutdown.is_cancelled() || self.task.is_finished() {
             return Err(AdmissionError::KeysUnavailable);
         }
-        let (account, token) = unsafe { admission_options(options) }?;
-        super::join_options::consume(&self.admissions, &account, &token)
+        let request = unsafe { JoinRequest::parse(options) }.ok_or(AdmissionError::Rejected)?;
+        unsafe { request.consume(&self.admissions) }
     }
 
     pub(crate) unsafe fn verify_admission_options(&self, options: &str) -> Result<GameAdmissionClaims, AdmissionError> {
         if self.shutdown.is_cancelled() || self.task.is_finished() {
             return Err(AdmissionError::KeysUnavailable);
         }
-        let (account, token) = unsafe { admission_options(options) }?;
-        super::join_options::verify(&self.admissions, &account, &token)
+        let request = unsafe { JoinRequest::parse(options) }.ok_or(AdmissionError::Rejected)?;
+        unsafe { request.verify(&self.admissions) }
     }
 
     /// Replace advertised active mods without waiting for an A2S refresh.
     pub(crate) fn set_active_mods(&self, mods: Vec<Mod>) {
         self.active_mods.send_replace(mods);
     }
-}
-
-unsafe fn admission_options(options: &str) -> Result<(String, String), AdmissionError> {
-    use unchained_sdk::Chivalry2::Engine::{FString, UGameplayStatics};
-    if !super::join_options::within_budget(options) {
-        return Err(AdmissionError::Rejected);
-    }
-    let account = unsafe { UGameplayStatics::parse_option(FString::from(options), &FString::from("PlayFabId")) }
-        .copy_to_string_bounded(PLAYFAB_ID_STORAGE_LIMIT)
-        .map_err(|_| AdmissionError::Rejected)?;
-    let token = unsafe { UGameplayStatics::parse_option(FString::from(options), &FString::from("UnofficialTicket")) }
-        .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
-        .map_err(|_| AdmissionError::Rejected)?;
-    Ok((account, token))
 }
 
 impl Drop for Registration {

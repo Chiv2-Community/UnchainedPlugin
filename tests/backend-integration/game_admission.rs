@@ -1,12 +1,7 @@
-#[path = "../../unchained-plugin/src/unchained/features/server_browser/join_options.rs"]
-mod join_options;
-#[path = "../../unchained-plugin/src/unchained/features/server_browser/limits.rs"]
-pub mod limits;
-
 use server_browser_client_sdk::{admission::AdmissionError, admission_lease::AdmissionLease};
 
 #[test]
-fn login_account_must_match_and_admission_consumes_once() {
+fn admission_lease_verifies_without_consuming_and_rejects_replay() {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
     use rsa::{pkcs1::EncodeRsaPrivateKey, rand_core::OsRng, traits::PublicKeyParts, RsaPrivateKey};
@@ -48,27 +43,13 @@ fn login_account_must_match_and_admission_consumes_once() {
         )
         .unwrap()
     };
-    let mismatched = sign("18e532b1-6733-4b5a-9ffb-1cd7838bc7e6");
+    let other = sign("18e532b1-6733-4b5a-9ffb-1cd7838bc7e6");
     let ticket = sign("18e532b1-6733-4b5a-9ffb-1cd7838bc7e5");
-    assert_eq!(
-        join_options::verify(&state, "DEF", &ticket),
-        Err(AdmissionError::Rejected)
-    );
-    assert_eq!(join_options::verify(&state, "", &ticket), Err(AdmissionError::Rejected));
-    assert_eq!(join_options::verify(&state, "ABC", ""), Err(AdmissionError::Rejected));
-    assert_eq!(join_options::verify(&state, "ABC", &ticket).unwrap().sub, "ABC");
-    assert_eq!(join_options::verify(&state, "ABC", &ticket).unwrap().sub, "ABC");
-    assert_eq!(
-        join_options::consume(&state, "DEF", &mismatched),
-        Err(AdmissionError::Rejected)
-    );
-    assert_eq!(
-        join_options::consume(&state, "ABC", &mismatched),
-        Err(AdmissionError::Replay)
-    );
-    assert_eq!(join_options::consume(&state, "ABC", &ticket).unwrap().sub, "ABC");
-    assert_eq!(
-        join_options::consume(&state, "ABC", &ticket),
-        Err(AdmissionError::Replay)
-    );
+    assert_eq!(state.verify(""), Err(AdmissionError::Rejected));
+    assert_eq!(state.verify(&ticket).unwrap().sub, "ABC");
+    assert_eq!(state.verify(&ticket).unwrap().sub, "ABC");
+    assert_eq!(state.consume(&other).unwrap().sub, "ABC");
+    assert_eq!(state.verify(&other), Err(AdmissionError::Replay));
+    assert_eq!(state.consume(&ticket).unwrap().sub, "ABC");
+    assert_eq!(state.consume(&ticket), Err(AdmissionError::Replay));
 }

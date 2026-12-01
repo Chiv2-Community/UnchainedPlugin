@@ -69,6 +69,11 @@ driver. No plugin-owned response observer or duplicate lease calculation remains
 
 ## Native URL handling
 
+`server_browser/join_request.rs` owns `JoinRequest { furl: FURL }`: parsing,
+account/ticket lookup, admission checks, and signed travel construction.
+Raw options are reduced to UE's first matching admission fields before being
+stored in the URL; other options are not retained by the request.
+
 `UGameplayStatics::ParseOption` and `HasOption` perform named option lookups.
 The plugin uses UE's first-match behavior, then validates the token and compares
 the returned account with its verified subject. There is no custom option
@@ -119,7 +124,7 @@ prevent the first use of a stolen admission.
 
 ## Validation
 
-- Plugin: 81 host/container tests passed under warnings-as-errors, including
+- Plugin: 79 host/container tests passed under warnings-as-errors, including
   normal backend restart and SDK-driven re-registration/JWKS fetch.
 - SDK: full Rust checks pass, including 45 SDK unit tests in debug and release.
   Protocol commitment tests now live beside the SDK implementation.
@@ -128,7 +133,8 @@ prevent the first use of a stolen admission.
   bounded copies and invalid/unterminated UTF-16 rejection.
 - Fresh Steam/Epic scans uniquely resolve native FURL construction (`0x1436f55b0`),
   AddOption (`0x1436fbb40`), ToString (`0x14371ebd0`), ParseOption (`0x1432ebe60`),
-  and HasOption (`0x1432e6010`). Each is a PE unwind function entry.
+  HasOption (`0x1432e6010`), and GetOption (`0x14370c120`).
+  Each is a PE unwind function entry.
 - Fresh Steam/Epic scans also uniquely resolve `AGameModeBase::Login`
   (`0x1432ea760`), `AGameMode::FindInactivePlayer` (`0x1432dc640`) and
   `AActor::Destroy` (`0x1430600e0`) at PE unwind entries. Current disassembly
@@ -140,6 +146,11 @@ prevent the first use of a stolen admission.
 - Epic also passed actual platform-ID RPC rejection, native same-account cache
   reactivation, and exclusion/retention of a seeded foreign-account cached state.
   A prefixed identity option could not override the verified account.
+- The `JoinRequest` refactor passed 11 native UE checks in an isolated Epic client,
+  including first-match/exact-key lookup, absent/empty IDs, option allowlisting,
+  lease delegation, and signed-URL round trips. The full-host rerun stopped before
+  registration at the native `Invalid join data` startup check; the full
+  Steam/Epic join evidence above predates this refactor.
 - Binary SHA-256:
   - Steam: `d82b5eaa122aaee15366499bbce34e325741fecd06d6b7b5490fc650b5afb48b`
   - Epic: `43f864ae0c7af4f14b995ca4d59a17cdeed67ff66b7978a67831ff4066a6fd48`

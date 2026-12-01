@@ -8,7 +8,6 @@ pub const MATCHMAKE_BODY_STORAGE_LIMIT: usize = 64 * 1024;
 #[cfg(feature = "server_registration")]
 pub const PLAYFAB_ID_CONTENT_LIMIT: usize = 64;
 #[cfg(feature = "server_registration")]
-pub const PLAYFAB_ID_STORAGE_LIMIT: usize = PLAYFAB_ID_CONTENT_LIMIT + 1;
 #[cfg(feature = "server_registration")]
 pub const HOST_STORAGE_LIMIT: usize = 256;
 #[cfg(feature = "server_registration")]

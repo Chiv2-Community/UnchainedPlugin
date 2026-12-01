@@ -3,7 +3,7 @@
 use crate::unchained::features::server_browser::limits::*;
 use crate::unchained::{
     features::{
-        server_browser::{join_options, join_protocol as protocol, playfab_proof},
+        server_browser::{join_request::JoinRequest, playfab_proof},
         tokio_runtime::TOKIO_RUNTIME,
     },
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
@@ -14,7 +14,7 @@ use unchained_sdk::Chivalry2::{
     Engine::{
         AActor, AController, AGameMode, AGameModeBase, APlayerController, FString, FUniqueNetIdRepl, FWeakObjectPtr,
         GUObjectArray, TArray, UEngine, UGameplayStatics, ULocalPlayer, UNetConnection, UObject, UObjectBase,
-        UObjectType, UPlayer, UWorld, FURL,
+        UObjectType, UPlayer, UWorld,
     },
     Plugins::OnlineSubsystemPlayFab::IdentityInterop::OnlineIdentity,
     TBL::{ATBLPlayerController, ATBLPlayerState},
@@ -30,19 +30,10 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
     let Ok(raw) = (unsafe { FString::copy_utf16_z_bounded(url, JOIN_OPTIONS_CONTENT_LIMIT) }) else {
         return;
     };
-    let Some(parsed) = (unsafe { protocol::destination(&raw) }) else {
+    let Some(request) = (unsafe { JoinRequest::parse(&raw) }) else {
         return;
     };
-    if parsed.valid == 0 {
-        return;
-    }
-    if parsed
-        .host
-        .copy_to_string_bounded(HOST_STORAGE_LIMIT)
-        .ok()
-        .is_some_and(|host| host.is_empty())
-        || parsed.host.is_empty()
-    {
+    if request.is_local() {
         super::travel::invalidate_world();
         return unsafe { engine.SetClientTravel(world, url, travel_type) };
     }
@@ -57,7 +48,7 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
         return;
     }
     unsafe {
-        acquire_admission(engine, world, controller, &raw, &parsed, travel_type, epoch);
+        acquire_admission(engine, world, controller, &request, travel_type, epoch);
     }
 }
 
@@ -116,7 +107,7 @@ unsafe fn restore_same_account(mode: *mut AGameMode, controller: *mut APlayerCon
     // Login assigned this ID before SetPlayer/PostLogin reached the lookup.
     let account = unsafe { ATBLPlayerState::from_ptr((*controller.cast::<AController>()).player_state) }
         .and_then(|state| unsafe { state.playfab_oss_unique_id.to_native_string() });
-    let Some(account) = account.filter(|account| join_options::account(account).is_some()) else {
+    let Some(account) = account.filter(|account| JoinRequest::valid_account(account)) else {
         return false;
     };
     // Keep UE's restore/override/reactivation behavior, but never let its
@@ -199,42 +190,32 @@ unsafe fn acquire_admission(
     engine: *mut UEngine,
     world: *mut UWorld,
     controller: *mut APlayerController,
-    raw: &str,
-    parsed: &FURL,
+    request: &JoinRequest,
     travel_type: u32,
     epoch: u64,
 ) {
-    let Some(target) = protocol::target(parsed) else {
+    let Some(target) = request.target() else {
         return;
     };
-    let options = raw.find('?').map_or("", |index| &raw[index..]);
-    let account_key = FString::from("PlayFabId");
-    let claimed = if !unsafe { UGameplayStatics::has_option(FString::from(options), &account_key) } {
-        let state = unsafe {
-            (*controller.cast::<AController>())
-                .player_state
-                .cast::<ATBLPlayerState>()
-                .as_ref()
-        };
-        let account = state.and_then(|state| unsafe { state.playfab_oss_unique_id.to_native_string() });
-        let Some(account) = account.filter(|id| {
-            !id.is_empty() && id.len() <= PLAYFAB_ID_CONTENT_LIMIT && id.bytes().all(|b| b.is_ascii_hexdigit())
-        }) else {
-            swarn!("Direct join requires a local PlayFab identity; travel cancelled");
-            return;
-        };
-        account.to_ascii_uppercase()
-    } else {
-        let Some(account) = (unsafe { UGameplayStatics::parse_option(FString::from(options), &account_key) })
-            .copy_to_string_bounded(PLAYFAB_ID_STORAGE_LIMIT)
-            .ok()
-            .filter(|account| join_options::account(account).is_some())
-        else {
-            return;
-        };
-        account.to_ascii_uppercase()
+    let claimed = match unsafe { request.playfab_id() } {
+        Err(_) => return,
+        Ok(Some(account)) => account.to_ascii_uppercase(),
+        Ok(None) => {
+            let state = unsafe {
+                (*controller.cast::<AController>())
+                    .player_state
+                    .cast::<ATBLPlayerState>()
+                    .as_ref()
+            };
+            let account = state.and_then(|state| unsafe { state.playfab_oss_unique_id.to_native_string() });
+            let Some(account) = account.filter(|id| JoinRequest::valid_account(id)) else {
+                swarn!("Direct join requires a local PlayFab identity; travel cancelled");
+                return;
+            };
+            account.to_ascii_uppercase()
+        }
     };
-    let Some(backend) = protocol::trusted_backend(&cli_args().server_browser_backend) else {
+    let Some(backend) = server_browser_client_sdk::playfab::trusted_backend(&cli_args().server_browser_backend) else {
         swarn!("Game identity trust configuration rejected; browser travel cancelled");
         return;
     };
@@ -284,11 +265,11 @@ unsafe fn acquire_admission(
                 {
                     return;
                 }
-                let Some(url) = protocol::signed_travel(target, &claimed, &ticket) else {
+                let Some(url) = JoinRequest::signed(target, &claimed, &ticket).and_then(|request| request.to_url())
+                else {
                     swarn!("Validated browser travel exceeds the URL budget; cancelled");
                     return;
                 };
-                let url = FString::from(url.as_str());
                 sinfo!("Resuming validated client travel");
                 super::travel::invalidate_world();
                 // Resume the same endpoint through its original trampoline.
