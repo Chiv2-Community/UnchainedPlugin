@@ -148,9 +148,14 @@ prevent the first use of a stolen admission.
   A prefixed identity option could not override the verified account.
 - The `JoinRequest` refactor passed 11 native UE checks in an isolated Epic client,
   including first-match/exact-key lookup, absent/empty IDs, option allowlisting,
-  lease delegation, and signed-URL round trips. The full-host rerun stopped before
-  registration at the native `Invalid join data` startup check; the full
-  Steam/Epic join evidence above predates this refactor.
+  lease delegation, and signed-URL round trips.
+- After refreshing the Steam login, the `JoinRequest` full-host rerun passed:
+  registration, signed direct join, fresh reconnect, same-account native cache
+  restoration, replay/unsigned/subject-mismatch rejection, identity-RPC blocking,
+  foreign-cache exclusion/retention, prefixed-option spoof prevention, and server
+  travel without another login. Native network IDs stayed unchanged. The earlier
+  `Invalid join data` startup failure did not recur. Full Epic join evidence
+  predates this refactor; its native request-model checks do not.
 - Binary SHA-256:
   - Steam: `d82b5eaa122aaee15366499bbce34e325741fecd06d6b7b5490fc650b5afb48b`
   - Epic: `43f864ae0c7af4f14b995ca4d59a17cdeed67ff66b7978a67831ff4066a6fd48`
