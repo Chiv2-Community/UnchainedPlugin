@@ -5,6 +5,9 @@ authoritative PlayFab identity. It requires `server_registration` (default).
 Hosts also need `--register`. Both sides use `--server-browser-backend` as the
 sole issuer URL.
 
+The protocol diagrams live in the backend's
+[authentication documentation](https://github.com/Chiv2-Community/C2ServerBrowserBackend/blob/investigate/session-validation/docs/unchained-authentication.md).
+
 Direct console joins (`open IP:port`, or `open IP` with default port 7777)
 use the same proof/JWT flow. The client obtains its PlayFab ID from the local
 PlayerState and verifies account control through PlayFab before issuance.
@@ -27,7 +30,7 @@ signed join from issuing twice.
 - PlayFab control does not establish storefront linkage or game ownership.
   EOS/network IDs remain networking data, not authenticated authorization keys.
 
-The plugin pins admission SDK/backend revision `c7edf3a`. The released
+The plugin pins admission SDK/backend revision `d86fff3`. The released
 `v1.3.0-alpha.3` SDK remains the registration transport.
 
 ## Host enforcement
@@ -37,8 +40,14 @@ It requires the login's single PlayFab option to equal the verified subject and
 checks native session bans using that verified subject. No token is consumed
 yet and no network request runs on the game thread.
 
-Native identity completion revalidates and atomically consumes the admission,
-rechecks session bans and verifies the live connection/PlayerState witness.
+Every successful registration/re-registration fetches the backend's current JWKS
+before publishing the admission lease. A failed fetch installs no usable keys;
+background refresh retries without clearing replay state. The backend generates
+a new signing key in memory at every restart. JWT claims, signatures, bounded
+JWKS fetching and replay validation live in the backend's Rust client SDK.
+
+Native identity completion revalidates and atomically consumes the admission
+and rechecks session bans and the live connection/PlayerState witness.
 It constructs and assigns only the verified PlayFab ID. The existing network
 ID is not replaced. Platform IDs are not authorization evidence.
 
@@ -80,9 +89,9 @@ prevent the first use of a stolen admission.
 
 ## Validation
 
-- Backend: 653 tests passed, 5 skipped after removal of obsolete endpoints.
-- Plugin: 85 host integration tests passed, one protocol smoke ignored in the
-  default run and passed separately against the real backend signer/JWKS.
+- Backend: 656 tests passed, 5 skipped, including fresh-key startup coverage.
+- Identity PR: 92 host/container tests passed under warnings-as-errors, including
+  normal backend restart, immediate registration JWKS fetch and periodic refresh.
 - Windows builds passed with registration enabled and disabled.
 - Fresh Steam/Epic scans uniquely found session-ban patch sites
   `0x141922258`, `0x141922277`, `0x1419222d8` in helper `0x1419221d0`.
@@ -106,10 +115,17 @@ PlayFab-only change. Direct `open` joins, Epic joins, persistent bans,
 expiry/clear checks and spoof attempts remain to validate.
 Same-process UI leave/rejoin is user-operated.
 
-Protocol smoke:
+The existing container integration suite runs C2ServerBrowserBackend's normal
+image and entrypoint, including its automatic process-local signing keys.
+It tests HTTP registration and verifies that restart changes the JWKS and
+registration UUID. SDK/unit tests cover signed tokens, claims and replay without
+provider credentials. CI builds the backend's own Dockerfile at the pinned SDK
+revision `d86fff3`; there is no
+separate admission service, Dockerfile, or startup wrapper.
+
+With that backend revision checked out locally:
 
 ```sh
-CARGO_TARGET_DIR=/path/to/isolated/host-target \
-  /path/to/backend/.venv/bin/python scripts/validate-signed-admission.py \
-  --backend /path/to/backend --output /path/to/new/private/run-directory
+docker build --tag c2serverbrowserbackend-test:admission-sdk /path/to/C2ServerBrowserBackend
+cargo test --locked -p plugin-backend-integration-tests --features container-tests
 ```

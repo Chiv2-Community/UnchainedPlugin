@@ -89,93 +89,37 @@ fn signed_admission_requires_matching_account_and_is_consumed_once() {
     let options = format!("?PlayFabId=ABC?UnofficialTicket={ticket}");
     assert!(!state.accepts(&options));
     state
-        .verifier_for_refresh()
-        .unwrap()
-        .replace_keys(JwksResponse::new(vec![public_key]))
+        .publish_registration(
+            ISSUER,
+            SERVER,
+            Instant::now() + Duration::from_secs(60),
+            JwksResponse::new(vec![public_key]),
+        )
         .unwrap();
     assert_eq!(state.verify_options(&options).unwrap().sub, "ABC");
     assert_eq!(state.verify_options(&options).unwrap().sub, "ABC");
-    assert!(state.verify_options(&format!("?PlayFabId=DEF?UnofficialTicket={ticket}")).is_err());
+    assert!(state
+        .verify_options(&format!("?PlayFabId=DEF?UnofficialTicket={ticket}"))
+        .is_err());
     state.pause();
     assert_eq!(state.verify_options(&options), Err(AdmissionError::KeysUnavailable));
-    state.publish(ISSUER, Some(SERVER), Some(Instant::now() + Duration::from_secs(60))).unwrap();
+    state
+        .publish(ISSUER, Some(SERVER), Some(Instant::now() + Duration::from_secs(60)))
+        .unwrap();
     assert!(state.accepts(&options));
     assert_eq!(state.verify_options(&options), Err(AdmissionError::Replay));
     assert!(!state.accepts(&options));
     let other = fixture("18e532b1-6733-4b5a-9ffb-1cd7838bc7e6");
     assert!(!state.accepts(&format!("?PlayFabId=DEF?UnofficialTicket={other}")));
-}
-
-/// Run through scripts/validate-signed-admission.py against an isolated backend.
-/// Tokens use synthetic identities and the real backend signer, not provider proofs.
-#[tokio::test]
-#[ignore = "requires an isolated backend and short-lived synthetic signed fixtures"]
-async fn admission_backend_protocol_smoke() {
-    use admission_sdk::models::JwksResponse;
-    use serde_json::Value;
-    let path = std::env::var("UNCHAINED_ADMISSION_FIXTURE").expect("fixture path");
-    let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let issuer = fixture["issuer"].as_str().unwrap();
-    let registration: server_browser_client::models::RegistrationResponse =
-        serde_json::from_value(fixture["registration"].clone()).unwrap();
-    let server = &registration.server.unique_id;
-    let state = HostAdmissions::default();
-    let end = Instant::now() + Duration::from_secs(60);
-    state.publish(issuer, Some(server), Some(end)).unwrap();
-    let verifier = state.verifier_for_refresh().unwrap();
-    let options = |name: &str, account: &str| {
-        format!(
-            "?PlayFabId={account}?UnofficialTicket={}",
-            fixture[name].as_str().unwrap()
+    let original = state.verifier_for_refresh().unwrap();
+    state
+        .publish_registration(
+            ISSUER,
+            SERVER,
+            Instant::now() + Duration::from_secs(60),
+            JwksResponse::new(vec![]),
         )
-    };
-    assert!(!state.accepts(&options("valid", "ABC123")), "no cached keys");
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5))
-        .build()
         .unwrap();
-    let response = client
-        .get(format!("{issuer}/api/v1/game-join-jwks.json"))
-        .send()
-        .await
-        .unwrap();
-    assert!(response.status().is_success());
-    assert_eq!(response.headers()["cache-control"], "no-store");
-    let keys: JwksResponse = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
-    verifier.replace_keys(keys).unwrap();
-    for case in ["wrong_audience", "wrong_issuer", "expired", "unknown_key", "tampered"] {
-        assert!(!state.accepts(&options(case, "ABC123")), "{case}");
-    }
-    assert!(!state.accepts(&options("wrong_subject", "ABC123")));
-    assert!(
-        !state.accepts(&options("wrong_subject", "DEF456")),
-        "subject mismatch spends token"
-    );
-    assert!(state.accepts(&options("valid", "ABC123")));
-    assert!(state.accepts(&options("rotated", "ABC123")), "new signing key");
-    assert!(!state.accepts(&options("valid", "ABC123")), "replay");
-    state.pause();
-    assert!(!state.accepts(&options("after_renewal", "ABC123")));
-    state.publish(issuer, Some(server), Some(end)).unwrap();
-    assert!(Arc::ptr_eq(&verifier, &state.verifier_for_refresh().unwrap()));
-    assert!(
-        !state.accepts(&options("valid", "ABC123")),
-        "renewal retains replay state"
-    );
-    assert!(state.accepts(&options("after_renewal", "ABC123")));
-    state.publish(issuer, Some(server), Some(Instant::now())).unwrap();
-    assert!(!state.accepts(&options("after_expiry", "ABC123")), "lease expiry");
-    state.publish(issuer, Some(server), Some(end)).unwrap();
-    assert!(state.accepts(&options("after_expiry", "ABC123")));
-    state
-        .publish(issuer, Some("18e532b1-6733-4b5a-9ffb-1cd7838bc7e5"), Some(end))
-        .unwrap();
-    state
-        .verifier_for_refresh()
-        .unwrap()
-        .replace_keys(serde_json::from_value(fixture["keys"].clone()).unwrap())
-        .unwrap();
-    assert!(!state.accepts(&options("after_new_registration", "ABC123")));
+    assert!(Arc::ptr_eq(&original, &state.verifier_for_refresh().unwrap()));
+    assert_eq!(state.verify_options(&options), Err(AdmissionError::KeysUnavailable));
 }

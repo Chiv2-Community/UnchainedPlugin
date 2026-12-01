@@ -3337,7 +3337,7 @@ dependencies = [
 [[package]]
 name = "server-browser-client"
 version = "1.0.0"
-source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=c7edf3a15f592052cb2fd44a99dabb3bcdf9e10a#c7edf3a15f592052cb2fd44a99dabb3bcdf9e10a"
+source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=d86fff31fc6a8e8a9f600bf94ac4a53a9ce94c80#d86fff31fc6a8e8a9f600bf94ac4a53a9ce94c80"
 dependencies = [
  "reqwest 0.12.28",
  "serde",
@@ -3361,7 +3361,7 @@ dependencies = [
 [[package]]
 name = "server-browser-client-sdk"
 version = "1.0.0"
-source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=c7edf3a15f592052cb2fd44a99dabb3bcdf9e10a#c7edf3a15f592052cb2fd44a99dabb3bcdf9e10a"
+source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=d86fff31fc6a8e8a9f600bf94ac4a53a9ce94c80#d86fff31fc6a8e8a9f600bf94ac4a53a9ce94c80"
 dependencies = [
  "base64 0.22.1",
  "jsonwebtoken",
@@ -3386,7 +3386,7 @@ dependencies = [
 [[package]]
 name = "server-browser-models"
 version = "1.0.0"
-source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=c7edf3a15f592052cb2fd44a99dabb3bcdf9e10a#c7edf3a15f592052cb2fd44a99dabb3bcdf9e10a"
+source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=d86fff31fc6a8e8a9f600bf94ac4a53a9ce94c80#d86fff31fc6a8e8a9f600bf94ac4a53a9ce94c80"
 dependencies = [
  "serde",
  "serde_json",

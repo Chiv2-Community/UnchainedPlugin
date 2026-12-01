@@ -6,14 +6,16 @@ use testcontainers::{
 };
 
 pub fn backend() -> (Container<GenericImage>, String) {
-    let image = GenericImage::new(
-        "ghcr.io/chiv2-community/c2serverbrowserbackend",
-        "1.3.0-alpha-2_e820a32",
-    );
-    // Registry files exist only in this disposable container.
+    // CI builds the backend's own Dockerfile at the pinned SDK revision.
+    let image = GenericImage::new("c2serverbrowserbackend-test", "admission-sdk");
+    // An explicit mapping stays fixed when Docker stops and starts this container.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
     let container = image
         .with_exposed_port(8080.tcp())
         .with_wait_for(WaitFor::message_on_stderr("Uvicorn running on"))
+        .with_mapped_port(port, 8080.tcp())
         .with_env_var("CONFIG_DIR", "/tmp/browser-test")
         .with_mount(Mount::tmpfs_mount("/tmp/browser-test"))
         .with_env_var("ADMIN_KEY", "container-test-admin")
@@ -29,10 +31,9 @@ pub fn backend() -> (Container<GenericImage>, String) {
         })
         .with_startup_timeout(Duration::from_secs(30))
         .start()
-        .expect("start backend container (Docker is required)");
+        .expect("start normal backend container (build its pinned Dockerfile first)");
     let url = format!(
-        "http://{}:{}",
-        container.get_host().unwrap(),
+        "http://127.0.0.1:{}",
         container.get_host_port_ipv4(8080).unwrap()
     );
     (container, url)
