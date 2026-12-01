@@ -1,3 +1,4 @@
+use super::limits::{JOIN_OPTIONS_CONTENT_LIMIT, JOIN_OPTION_COUNT_LIMIT};
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::features::Mod;
@@ -123,7 +124,11 @@ impl Registration {
             return Err(AdmissionError::Rejected);
         }
         let pairs = unsafe {
-            UGameplayStatics::option_pairs(&FString::from(options), super::join_options::OPTIONS_BUDGET, 128)
+            UGameplayStatics::option_pairs(
+                &FString::from(options),
+                JOIN_OPTIONS_CONTENT_LIMIT,
+                JOIN_OPTION_COUNT_LIMIT,
+            )
         }
         .ok_or(AdmissionError::Rejected)?;
         super::join_options::verify(&self.admissions, &pairs)
