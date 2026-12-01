@@ -3,6 +3,7 @@ pub use mod_metadata::Mod;
 
 pub mod rcon;
 pub(crate) mod server_browser;
+pub(crate) mod ban_lists;
 #[cfg(feature="mod_management")]
 #[macro_use]
 pub mod mod_management;
