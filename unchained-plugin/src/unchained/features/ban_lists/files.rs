@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -12,6 +13,23 @@ pub const MAX_ENTRIES: usize = 100_000;
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_DIRECTORY_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_LINE_BYTES: usize = 16 * 1024;
+const MAX_DIAGNOSTICS: usize = 1024;
+
+struct Source {
+    bytes: Vec<u8>,
+    records: Vec<Range<usize>>,
+}
+
+pub struct Loaded {
+    pub files: BTreeMap<String, Vec<Ban>>,
+    pub warnings: Vec<String>,
+    sources: BTreeMap<String, Source>,
+}
+
+pub struct Updated {
+    pub entries: Vec<Entry>,
+    pub warnings: Vec<String>,
+}
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -62,8 +80,11 @@ fn error(file: &str, line: usize, reason: &str) -> String {
     format!("Ban list {file}, line {line}: {reason}")
 }
 
-pub fn read(directory: &Path) -> Result<BTreeMap<String, Vec<Ban>>, String> {
+pub fn read(directory: &Path) -> Result<Loaded, String> {
     let mut result = BTreeMap::new();
+    let mut sources = BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut skipped = 0;
     let mut count = 0;
     let mut total_bytes = 0;
     for entry in fs::read_dir(directory).map_err(|_| "Cannot read ban-list directory")? {
@@ -95,26 +116,57 @@ pub fn read(directory: &Path) -> Result<BTreeMap<String, Vec<Ban>>, String> {
         if total_bytes > MAX_DIRECTORY_BYTES {
             return Err("Ban-list directory exceeds size limit".into());
         }
-        let text = std::str::from_utf8(&bytes).map_err(|_| format!("Ban list {name} is not UTF-8"))?;
         let mut bans = Vec::new();
-        for (line, text) in text.lines().enumerate() {
-            if text.trim().is_empty() {
-                continue;
+        let mut records = Vec::new();
+        let mut offset = 0;
+        for (line, raw) in bytes.split_inclusive(|byte| *byte == b'\n').enumerate() {
+            let span = offset..offset + raw.len();
+            offset = span.end;
+            let parsed = (|| {
+                if raw.len() > MAX_LINE_BYTES + usize::from(raw.ends_with(b"\n")) {
+                    return Err("record exceeds size limit");
+                }
+                let text = std::str::from_utf8(raw).map_err(|_| "record is not UTF-8")?;
+                if text.trim().is_empty() {
+                    return Ok(None);
+                }
+                let mut ban: Ban = serde_json::from_str(text).map_err(|_| "invalid JSON record")?;
+                ban.normalize()?;
+                Ok(Some(ban))
+            })();
+            match parsed {
+                Ok(Some(ban)) => {
+                    count += 1;
+                    if count > MAX_ENTRIES {
+                        return Err("Too many ban records".into());
+                    }
+                    bans.push(ban);
+                    records.push(span);
+                }
+                Ok(None) => {}
+                Err(reason) => {
+                    skipped += 1;
+                    if warnings.len() < MAX_DIAGNOSTICS {
+                        warnings.push(error(&name, line + 1, reason));
+                    }
+                }
             }
-            if text.len() > MAX_LINE_BYTES {
-                return Err(error(&name, line + 1, "record exceeds size limit"));
-            }
-            let mut ban: Ban = serde_json::from_str(text).map_err(|_| error(&name, line + 1, "invalid JSON record"))?;
-            ban.normalize().map_err(|reason| error(&name, line + 1, reason))?;
-            count += 1;
-            if count > MAX_ENTRIES {
-                return Err("Too many ban records".into());
-            }
-            bans.push(ban);
         }
+        sources.insert(name.clone(), Source { bytes, records });
         result.insert(name, bans);
     }
-    Ok(result)
+    warnings.sort();
+    if skipped > MAX_DIAGNOSTICS {
+        warnings.push(format!(
+            "{} additional malformed ban-list lines skipped",
+            skipped - MAX_DIAGNOSTICS
+        ));
+    }
+    Ok(Loaded {
+        files: result,
+        warnings,
+        sources,
+    })
 }
 
 pub fn entries(files: &BTreeMap<String, Vec<Ban>>) -> Vec<Entry> {
@@ -169,18 +221,33 @@ pub fn apply(files: &mut BTreeMap<String, Vec<Ban>>, own_file: &str, changes: &[
     }
 }
 
-fn encode(bans: &[Ban]) -> Result<Vec<u8>, String> {
+fn encode(bans: &[Ban], source: Option<&Source>) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
-    for ban in bans {
+    let mut offset = 0;
+    for (index, ban) in bans.iter().enumerate() {
+        if let Some((source, span)) = source.and_then(|source| source.records.get(index).map(|span| (source, span))) {
+            // Only replace valid record spans; preserve malformed/blank input verbatim.
+            bytes.extend_from_slice(&source.bytes[offset..span.start]);
+            offset = span.end;
+        } else if let Some(source) = source {
+            bytes.extend_from_slice(&source.bytes[offset..]);
+            offset = source.bytes.len();
+        }
+        if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+            bytes.push(b'\n');
+        }
         let line = serde_json::to_vec(ban).map_err(|_| "Cannot encode ban record")?;
         if line.len() > MAX_LINE_BYTES {
             return Err("Ban record exceeds size limit".into());
         }
         bytes.extend_from_slice(&line);
         bytes.push(b'\n');
-        if bytes.len() as u64 > MAX_FILE_BYTES {
-            return Err("Ban list exceeds size limit".into());
-        }
+    }
+    if let Some(source) = source {
+        bytes.extend_from_slice(&source.bytes[offset..]);
+    }
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err("Ban list exceeds size limit".into());
     }
     Ok(bytes)
 }
@@ -204,10 +271,10 @@ fn write(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     result.map_err(|_| format!("Cannot save ban list {name}"))
 }
 
-pub fn update(directory: &Path, own_file: &str, changes: &[Change]) -> Result<Vec<Entry>, String> {
+pub fn update(directory: &Path, own_file: &str, changes: &[Change]) -> Result<Updated, String> {
     let _lock = lock(directory)?;
     let original = read(directory)?;
-    let mut next = original.clone();
+    let mut next = original.files.clone();
     apply(&mut next, own_file, changes);
     if next.len() > MAX_FILES || next.values().map(Vec::len).sum::<usize>() > MAX_ENTRIES {
         return Err("Ban-list capacity exceeded".into());
@@ -215,18 +282,21 @@ pub fn update(directory: &Path, own_file: &str, changes: &[Change]) -> Result<Ve
     // Validate every output before replacing any file.
     let encoded: BTreeMap<_, _> = next
         .iter()
-        .map(|(name, bans)| encode(bans).map(|bytes| (name, bytes)))
+        .map(|(name, bans)| encode(bans, original.sources.get(name)).map(|bytes| (name, bytes)))
         .collect::<Result<_, _>>()?;
     let total_bytes: u64 = encoded.values().map(|bytes| bytes.len() as u64).sum();
     if total_bytes > MAX_DIRECTORY_BYTES {
         return Err("Ban-list directory exceeds size limit".into());
     }
     for (name, bans) in &next {
-        if original.get(name) != Some(bans) {
+        if original.files.get(name) != Some(bans) {
             write(directory, name, &encoded[name])?;
         }
     }
-    Ok(entries(&next))
+    Ok(Updated {
+        entries: entries(&next),
+        warnings: original.warnings,
+    })
 }
 
 pub fn directory(override_folder: Option<&Path>) -> Option<PathBuf> {

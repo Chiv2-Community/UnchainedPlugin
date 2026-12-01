@@ -50,6 +50,7 @@ name = "ban_lists"
 path = "ban_lists.rs"
 
 [dev-dependencies]
+log.workspace = true
 chrono.workspace = true
 notify.workspace = true
 humantime.workspace = true

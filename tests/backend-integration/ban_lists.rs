@@ -117,22 +117,23 @@ fn concurrent_servers_preserve_each_others_records() {
     for store in &stores {
         eventually(|| store.snapshot().unwrap().entries.len() == 4);
     }
-    assert_eq!(files::read(dir.path()).unwrap().len(), 4);
+    assert_eq!(files::read(dir.path()).unwrap().files.len(), 4);
 }
 
 #[test]
-fn malformed_files_fail_closed_and_recover_on_repair() {
+fn malformed_files_warn_and_recover_on_repair() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("External.ljson"), "{invalid\n").unwrap();
     let store = BanStore::start(dir.path().into(), "A").unwrap();
-    eventually(|| store.snapshot().unwrap().error.is_some());
-    assert!(store.is_banned("ABC", Utc::now()).is_err());
+    eventually(|| !store.snapshot().unwrap().warnings.is_empty());
+    assert_eq!(store.is_banned("ABC", Utc::now()), Ok(false));
     fs::write(
         dir.path().join("External.ljson"),
         format!("{}\n", serde_json::to_string(&ban("ABC")).unwrap()),
     )
     .unwrap();
     eventually(|| store.is_banned("ABC", Utc::now()) == Ok(true));
+    assert!(store.snapshot().unwrap().warnings.is_empty());
 }
 
 #[test]
@@ -183,7 +184,7 @@ fn servers_using_the_same_suffix_do_not_overwrite_each_other() {
             b.flush(Duration::from_secs(3)).unwrap();
         });
     });
-    assert_eq!(files::read(dir.path()).unwrap()["Shared.ljson"].len(), 2);
+    assert_eq!(files::read(dir.path()).unwrap().files["Shared.ljson"].len(), 2);
 }
 
 #[test]
@@ -205,24 +206,23 @@ fn retrying_a_saved_ban_does_not_resurrect_an_unbanned_record() {
         }],
     )
     .unwrap();
-    let entries = files::update(dir.path(), "A.ljson", &[change]).unwrap();
+    let entries = files::update(dir.path(), "A.ljson", &[change]).unwrap().entries;
     assert_eq!(entries.len(), 1);
     assert!(!entries[0].ban.is_active(Utc::now()));
 }
 
 #[test]
-fn corruption_keeps_last_snapshot_and_blocks_all_admission_until_repaired() {
+fn unreadable_files_keep_last_snapshot_and_block_admission_until_repaired() {
     let dir = tempfile::tempdir().unwrap();
     let store = BanStore::start(dir.path().into(), "A").unwrap();
     store.ban(ban("ABC")).unwrap();
     store.flush(Duration::from_secs(3)).unwrap();
-    let file = dir.path().join("A.ljson");
-    let original = fs::read(&file).unwrap();
-    fs::write(&file, "broken\n").unwrap();
+    let file = dir.path().join("Blocked.ljson");
+    fs::create_dir(&file).unwrap();
     eventually(|| store.snapshot().unwrap().error.is_some());
     assert_eq!(store.snapshot().unwrap().entries.len(), 1);
     assert!(store.is_banned("DEF", Utc::now()).is_err());
-    fs::write(&file, original).unwrap();
+    fs::remove_dir(&file).unwrap();
     eventually(|| store.is_banned("DEF", Utc::now()) == Ok(false));
 }
 
@@ -239,7 +239,7 @@ fn drop_drains_queued_writes_even_during_brief_lock_contention() {
         drop(lock);
         dropped.join().unwrap();
     });
-    assert_eq!(files::read(dir.path()).unwrap()["A.ljson"].len(), 1);
+    assert_eq!(files::read(dir.path()).unwrap().files["A.ljson"].len(), 1);
 }
 
 #[test]
@@ -303,7 +303,7 @@ fn unban_preserves_original_expiration_and_shares_actor_audit_across_files_and_r
     assert_eq!(a.is_banned("ABC", Utc::now()), Ok(false));
     a.flush(Duration::from_secs(3)).unwrap();
     eventually(|| b.is_banned("ABC", Utc::now()) == Ok(false));
-    let records = files::read(dir.path()).unwrap();
+    let records = files::read(dir.path()).unwrap().files;
     for (name, original) in [("A.ljson", timed), ("B.ljson", permanent)] {
         let saved = &records[name][0];
         let forced = saved.forced_expiration.as_ref().unwrap();
@@ -367,7 +367,7 @@ fn external_forced_expiration_edits_are_watched_and_new_bans_still_apply() {
         .unban("ABC", original.banned_by.clone(), Some("Repeated request".into()))
         .unwrap();
     store.flush(Duration::from_secs(3)).unwrap();
-    assert_eq!(files::read(dir.path()).unwrap()["External.ljson"][0], edited);
+    assert_eq!(files::read(dir.path()).unwrap().files["External.ljson"][0], edited);
     store.ban(ban("ABC")).unwrap();
     assert_eq!(store.is_banned("ABC", Utc::now()), Ok(true));
     store.flush(Duration::from_secs(3)).unwrap();
@@ -422,7 +422,7 @@ fn delayed_unban_does_not_clear_newer_bans() {
     assert_eq!(store.is_banned("ABC", Utc::now()), Ok(true));
     store.flush(Duration::from_secs(3)).unwrap();
     assert_eq!(store.is_banned("ABC", Utc::now()), Ok(true));
-    assert!(files::read(dir.path()).unwrap()["B.ljson"][0]
+    assert!(files::read(dir.path()).unwrap().files["B.ljson"][0]
         .forced_expiration
         .is_none());
 }
@@ -452,4 +452,183 @@ fn unban_reason_is_optional_bounded_and_sanitized_for_display() {
     let json = serde_json::to_value(&record).unwrap();
     assert!(json["forced_expiration"].get("reason").is_none());
     assert_eq!(serde_json::from_value::<Ban>(json).unwrap(), record);
+}
+
+#[test]
+fn repeated_malformed_lines_do_not_stop_the_watcher_or_hide_valid_neighbors() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = ban("ABC");
+    let valid = serde_json::to_vec(&original).unwrap();
+    let file = dir.path().join("External.ljson");
+    fs::write(&file, &valid).unwrap();
+    let store = BanStore::start(dir.path().into(), "A").unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+
+    let mut missing_time = serde_json::to_value(&original).unwrap();
+    missing_time.as_object_mut().unwrap().remove("time_of_ban");
+    let mut bad_id = original.clone();
+    bad_id.offender.playfab_id = Some("not-an-id".into());
+    let mut bad_duration = original.clone();
+    bad_duration.ban_duration = Some("not-a-duration".into());
+    let mut bad_date = serde_json::to_value(&original).unwrap();
+    bad_date["forced_expiration"] = serde_json::json!({
+        "expired_by": Identity::console(), "date": "not-a-date"
+    });
+    let mut bad_reason = original.clone();
+    bad_reason.reason = Some("x".repeat(4097));
+    let deeply_nested = format!("{}0{}", "[".repeat(256), "]".repeat(256));
+    let cases = [
+        (b"{truncated".to_vec(), "invalid JSON record"),
+        (serde_json::to_vec(&missing_time).unwrap(), "invalid JSON record"),
+        (serde_json::to_vec(&bad_id).unwrap(), "invalid PlayFab ID"),
+        (serde_json::to_vec(&bad_duration).unwrap(), "invalid ban duration"),
+        (serde_json::to_vec(&bad_date).unwrap(), "invalid JSON record"),
+        (serde_json::to_vec(&bad_reason).unwrap(), "ban field exceeds limit"),
+        (deeply_nested.into_bytes(), "invalid JSON record"),
+        (vec![b'x'; 16 * 1024 + 1], "record exceeds size limit"),
+        (vec![0xff, 0xfe], "not UTF-8"),
+    ];
+    for (malformed, expected_error) in cases {
+        // Both valid neighbors must load even when the middle record is malformed.
+        let mut contents = valid.clone();
+        contents.extend_from_slice(b"\n\n");
+        contents.extend_from_slice(&malformed);
+        contents.push(b'\n');
+        contents.extend_from_slice(&serde_json::to_vec(&ban("DEF")).unwrap());
+        fs::write(&file, &contents).unwrap();
+        eventually(|| {
+            let snapshot = store.snapshot().unwrap();
+            snapshot.entries.len() == 2 && snapshot.warnings.iter().any(|error| error.contains(expected_error))
+        });
+        let snapshot = store.snapshot().unwrap();
+        assert!(snapshot.error.is_none());
+        assert!(snapshot
+            .warnings
+            .iter()
+            .any(|error| error.contains("External.ljson, line 3")));
+        assert_eq!(store.is_banned("ABC", Utc::now()), Ok(true));
+        assert_eq!(store.is_banned("DEF", Utc::now()), Ok(true));
+        assert_eq!(
+            snapshot
+                .entries
+                .iter()
+                .find(|entry| entry.ban.playfab_id() == "ABC")
+                .unwrap()
+                .ban,
+            original
+        );
+
+        fs::write(&file, &valid).unwrap();
+        eventually(|| store.snapshot().unwrap().warnings.is_empty());
+        assert_eq!(store.is_banned("DEF", Utc::now()), Ok(false));
+    }
+
+    // A fresh change after all repairs still arrives via the same directory watcher.
+    fs::write(&file, serde_json::to_vec(&ban("DEF")).unwrap()).unwrap();
+    eventually(|| store.is_banned("DEF", Utc::now()) == Ok(true));
+    assert_eq!(store.is_banned("ABC", Utc::now()), Ok(false));
+}
+
+#[test]
+fn malformed_lines_do_not_block_ban_or_unban_writes_and_are_preserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("External.ljson");
+    let original = serde_json::to_vec(&ban("ABC")).unwrap();
+    fs::write(&file, &original).unwrap();
+    let store = BanStore::start(dir.path().into(), "A").unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    let mut contents = b"{broken\r\n\n".to_vec();
+    contents.extend_from_slice(&original);
+    contents.extend_from_slice(b"\n\xff\xfe");
+    fs::write(&file, &contents).unwrap();
+    eventually(|| store.snapshot().unwrap().warnings.len() == 2);
+    store.ban(ban("DEF")).unwrap();
+    store
+        .unban("ABC", Identity::console(), Some("Appeal accepted".into()))
+        .unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    assert_eq!(store.snapshot().unwrap().pending, 0);
+    assert_eq!(store.is_banned("ABC", Utc::now()), Ok(false));
+    assert_eq!(store.is_banned("DEF", Utc::now()), Ok(true));
+    let saved = files::read(dir.path()).unwrap().files;
+    assert_eq!(saved["A.ljson"][0].playfab_id(), "DEF");
+    assert_eq!(
+        saved["External.ljson"][0]
+            .forced_expiration
+            .as_ref()
+            .unwrap()
+            .reason
+            .as_deref(),
+        Some("Appeal accepted")
+    );
+    let bytes = fs::read(&file).unwrap();
+    assert!(bytes.starts_with(b"{broken\r\n\n"));
+    assert!(bytes.ends_with(b"\n\xff\xfe"));
+    assert_eq!(store.snapshot().unwrap().warnings.len(), 2);
+    let other = BanStore::start(dir.path().into(), "B").unwrap();
+    other.flush(Duration::from_secs(3)).unwrap();
+    assert_eq!(other.is_banned("ABC", Utc::now()), Ok(false));
+    assert_eq!(other.is_banned("DEF", Utc::now()), Ok(true));
+}
+
+#[test]
+fn appending_to_an_all_malformed_file_keeps_bad_bytes_and_separates_the_new_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("A.ljson");
+    fs::write(&file, b"{broken\n\xff").unwrap();
+    let store = BanStore::start(dir.path().into(), "A").unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    store.ban(ban("ABC")).unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    assert!(fs::read(&file).unwrap().starts_with(b"{broken\n\xff\n"));
+    let loaded = files::read(dir.path()).unwrap();
+    assert_eq!(loaded.warnings.len(), 2);
+    assert_eq!(loaded.files["A.ljson"][0].playfab_id(), "ABC");
+}
+
+#[test]
+fn malformed_diagnostic_limits_do_not_stop_parsing_later_valid_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut contents = "{broken\n".repeat(1026);
+    contents.push_str(&serde_json::to_string(&ban("ABC")).unwrap());
+    fs::write(dir.path().join("A.ljson"), contents).unwrap();
+    let loaded = files::read(dir.path()).unwrap();
+    assert_eq!(loaded.files["A.ljson"][0].playfab_id(), "ABC");
+    assert_eq!(loaded.warnings.len(), 1025);
+    assert_eq!(
+        loaded.warnings.last().unwrap(),
+        "2 additional malformed ban-list lines skipped"
+    );
+}
+
+#[test]
+fn malformed_diagnostics_reach_the_reporter_without_repeating_on_every_write() {
+    static REPORTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("External.ljson"), "{broken\n").unwrap();
+    let store = BanStore::start_with_reporter(dir.path().into(), "A", |message| {
+        REPORTED.lock().unwrap().push(message.to_owned());
+    })
+    .unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    eventually(|| {
+        REPORTED
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|message| message == "Ban list External.ljson, line 1: invalid JSON record")
+    });
+    for id in ["ABC", "DEF"] {
+        store.ban(ban(id)).unwrap();
+        store.flush(Duration::from_secs(3)).unwrap();
+    }
+    assert_eq!(
+        REPORTED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|message| { message.as_str() == "Ban list External.ljson, line 1: invalid JSON record" })
+            .count(),
+        1
+    );
 }

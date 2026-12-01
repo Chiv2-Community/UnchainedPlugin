@@ -40,6 +40,19 @@ Unban adds this field to each matching active ban, across all loaded files:
 - Detail tables include the unbanning actor's name, PlayFab/network IDs, date,
   and unban reason.
 
+## Malformed files
+
+- Log and skip individual lines with invalid JSON, schema fields, timestamps,
+  IDs, durations, UTF-8, or excessive length. Continue loading valid lines before
+  and after them, and valid records in other files.
+- Diagnostics include filenames and line numbers, are capped at 1024 plus an
+  overflow count, and are reported when the diagnostics change rather than on
+  every reconciliation.
+- Malformed lines do not block admission or ban/unban writes. Preserve their
+  bytes during writes so manual repairs remain possible.
+- Keep watching after errors and repairs. Filesystem/read failures and directory
+  capacity violations still preserve the last snapshot and fail admission closed.
+
 ## Native integration plan
 
 Reuse the built-in command name, extending plugin dispatch to accept
