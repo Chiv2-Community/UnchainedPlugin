@@ -1,6 +1,6 @@
 //! Registration-bound offline admission state. No network work occurs here.
 use admission_sdk::admission::{AdmissionError, AdmissionVerifier};
-use admission_sdk::models::GameAdmissionClaims;
+use admission_sdk::models::{GameAdmissionClaims, JwksResponse};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
@@ -28,6 +28,26 @@ impl HostAdmissions {
         server_id: Option<&str>,
         deadline: Option<Instant>,
     ) -> Result<(), AdmissionError> {
+        self.publish_keys(issuer, server_id, deadline, None)
+    }
+
+    pub fn publish_registration(
+        &self,
+        issuer: &str,
+        server_id: &str,
+        deadline: Instant,
+        keys: JwksResponse,
+    ) -> Result<(), AdmissionError> {
+        self.publish_keys(issuer, Some(server_id), Some(deadline), Some(keys))
+    }
+
+    fn publish_keys(
+        &self,
+        issuer: &str,
+        server_id: Option<&str>,
+        deadline: Option<Instant>,
+        keys: Option<JwksResponse>,
+    ) -> Result<(), AdmissionError> {
         let mut lease = self.lease.lock().map_err(|_| AdmissionError::KeysUnavailable)?;
         let Some(server_id) = server_id else {
             *lease = None;
@@ -46,6 +66,12 @@ impl HostAdmissions {
                 verifier: Arc::new(AdmissionVerifier::new(issuer, server_id)?),
                 deadline,
             });
+        }
+        if let (Some(current), Some(keys)) = (lease.as_mut(), keys) {
+            if let Err(error) = current.verifier.replace_keys(keys) {
+                current.deadline = None;
+                return Err(error);
+            }
         }
         Ok(())
     }

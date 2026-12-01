@@ -1,5 +1,6 @@
 //! Observe lease evidence without changing the registration SDK's retry policy.
 use super::admission::HostAdmissions;
+use admission_sdk::{admission::AdmissionVerifier, models::JwksResponse};
 use server_browser_client::models::{
     RegistrationResponse, ServerRegistrationRequest, UpdateRegisteredServer, UpdateResponse,
 };
@@ -13,7 +14,13 @@ use std::{
 pub(super) struct ObservedTransport {
     pub client: HttpTransport,
     pub admissions: Option<Arc<HostAdmissions>>,
-    pending: Arc<Mutex<Option<(String, Instant)>>>,
+    pending: Arc<Mutex<Option<Pending>>>,
+}
+
+struct Pending {
+    id: String,
+    end: Instant,
+    registration_keys: Option<JwksResponse>,
 }
 
 impl ObservedTransport {
@@ -25,12 +32,23 @@ impl ObservedTransport {
         }
     }
 
-    fn record(&self, started: Instant, id: &str, refresh: f64, heartbeat: f64) {
+    fn record(
+        &self,
+        started: Instant,
+        id: &str,
+        refresh: f64,
+        heartbeat: f64,
+        registration_keys: Option<JwksResponse>,
+    ) {
         if self.admissions.is_some() {
             *self.pending.lock().unwrap() = Duration::try_from_secs_f64(refresh - heartbeat)
                 .ok()
                 .and_then(|ttl| started.checked_add(ttl))
-                .map(|end| (id.to_owned(), end));
+                .map(|end| Pending {
+                    id: id.to_owned(),
+                    end,
+                    registration_keys,
+                });
         }
     }
 
@@ -40,11 +58,18 @@ impl ObservedTransport {
         match event {
             Event::Registered { .. } | Event::Updated | Event::Heartbeat => {
                 let pending = self.pending.lock().unwrap().take();
-                if let Some((id, end)) = pending {
-                    if state
-                        .publish(&self.client.configuration().base_path, Some(&id), Some(end))
-                        .is_ok()
-                    {
+                if let Some(Pending {
+                    id,
+                    end,
+                    registration_keys,
+                }) = pending
+                {
+                    let issuer = &self.client.configuration().base_path;
+                    let published = match registration_keys {
+                        Some(keys) => state.publish_registration(issuer, &id, end, keys),
+                        None => state.publish(issuer, Some(&id), Some(end)),
+                    };
+                    if published.is_ok() {
                         return;
                     }
                 }
@@ -60,11 +85,20 @@ impl RegistrationTransport for ObservedTransport {
     async fn register(&self, request: ServerRegistrationRequest) -> Result<RegistrationResponse, RequestFailure> {
         let start = Instant::now();
         let response = self.client.register(request).await?;
+        // Every registration, including re-registration, fetches the current
+        // backend process's key set before its lease can enable admission.
+        let config = self.client.configuration();
+        let keys = match AdmissionVerifier::new(&config.base_path, &response.server.unique_id) {
+            Ok(verifier) => verifier.refresh_keys(&config.client).await.ok(),
+            Err(_) => None,
+        };
+        let keys = Some(keys.unwrap_or_else(|| JwksResponse::new(vec![])));
         self.record(
             start,
             &response.server.unique_id,
             response.refresh_before,
             response.server.last_heartbeat,
+            keys,
         );
         Ok(response)
     }
@@ -82,6 +116,7 @@ impl RegistrationTransport for ObservedTransport {
             &response.server.unique_id,
             response.refresh_before,
             response.server.last_heartbeat,
+            None,
         );
         Ok(response)
     }
@@ -94,6 +129,7 @@ impl RegistrationTransport for ObservedTransport {
             &response.server.unique_id,
             response.refresh_before,
             response.server.last_heartbeat,
+            None,
         );
         Ok(response)
     }
@@ -112,26 +148,11 @@ pub(super) async fn refresh_keys(transport: &ObservedTransport) {
         return std::future::pending().await;
     };
     let config = transport.client.configuration();
-    let url = format!("{}/api/v1/game-join-jwks.json", config.base_path);
     loop {
         let mut delay = 2;
         // A verifier exists only after validation of the configured issuer.
         if let Some(verifier) = state.verifier_for_refresh() {
-            let fetch = async {
-                let mut response = config.client.get(&url).send().await.ok()?.error_for_status().ok()?;
-                if !response.status().is_success() {
-                    return None;
-                }
-                let mut bytes = Vec::new();
-                while let Some(chunk) = response.chunk().await.ok()? {
-                    if chunk.len() > 32_768 - bytes.len() {
-                        return None;
-                    }
-                    bytes.extend_from_slice(&chunk);
-                }
-                verifier.replace_keys(serde_json::from_slice(&bytes).ok()?).ok()
-            };
-            if fetch.await.is_some() {
+            if verifier.refresh_keys(&config.client).await.is_ok() {
                 delay = 30;
             }
         }

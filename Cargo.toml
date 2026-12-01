@@ -68,8 +68,8 @@ serde_urlencoded = "0.7"
 serde_yaml = "0.9"
 serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "model", "native_tls_backend"] }
 server-browser-client = { git = "https://github.com/Chiv2-Community/C2ServerBrowserBackend.git", tag = "v1.3.0-alpha.3" }
-admission-sdk = { package = "server-browser-client-sdk", git = "https://github.com/Chiv2-Community/C2ServerBrowserBackend.git", rev = "c7edf3a15f592052cb2fd44a99dabb3bcdf9e10a" }
-admission-client = { package = "server-browser-client", git = "https://github.com/Chiv2-Community/C2ServerBrowserBackend.git", rev = "c7edf3a15f592052cb2fd44a99dabb3bcdf9e10a" }
+admission-sdk = { package = "server-browser-client-sdk", git = "https://github.com/Chiv2-Community/C2ServerBrowserBackend.git", rev = "d86fff31fc6a8e8a9f600bf94ac4a53a9ce94c80" }
+admission-client = { package = "server-browser-client", git = "https://github.com/Chiv2-Community/C2ServerBrowserBackend.git", rev = "d86fff31fc6a8e8a9f600bf94ac4a53a9ce94c80" }
 sha2 = "0.10"
 server-browser-client-sdk = { git = "https://github.com/Chiv2-Community/C2ServerBrowserBackend.git", tag = "v1.3.0-alpha.3" }
 shlex = "1.3.0"
