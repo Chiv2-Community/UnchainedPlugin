@@ -12,11 +12,11 @@ use unchained_sdk::Chivalry2::TBL::{
 // Copy PlayFabOSSUniqueId (+0x5c8), including its shared reference and replication
 // bytes, instead of base UniqueId (+0x288). Native expiry, timers, removal and
 // clear operations then keep using one consistent typed ID. No player ID changes.
-#[register_patch(ATBLGameMode__SessionBanIdentity, || cli_args().validated_player_identity)]
+#[register_patch(ATBLGameMode__SessionBanIdentity, || !cli_args().no_validate_players)]
 static SESSION_BAN_PLAYFAB_ID: Patch = Patch::bytes(3, &0x5d0u32.to_le_bytes());
-#[register_patch(ATBLGameMode__SessionBanReferenceController, || cli_args().validated_player_identity)]
+#[register_patch(ATBLGameMode__SessionBanReferenceController, || !cli_args().no_validate_players)]
 static SESSION_BAN_PLAYFAB_REFERENCE: Patch = Patch::bytes(3, &0x5d8u32.to_le_bytes());
-#[register_patch(ATBLGameMode__SessionBanReplicationBytes, || cli_args().validated_player_identity)]
+#[register_patch(ATBLGameMode__SessionBanReplicationBytes, || !cli_args().no_validate_players)]
 static SESSION_BAN_PLAYFAB_BYTES: Patch = Patch::bytes(3, &0x5e0u32.to_le_bytes());
 
 /// Read native storage only on the game thread with a live game mode.

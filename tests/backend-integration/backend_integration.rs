@@ -94,7 +94,7 @@ fn backend_restart_replaces_signing_keys_and_registrations() {
             probe(&first_keys.keys[0].kid)
         ))
         .is_err());
-    assert!(!state.accepts("?invalid"));
+    assert!(state.verify_options("?invalid").is_err());
     container.stop().unwrap();
     container.start().unwrap();
     let second_keys = runtime.block_on(async {

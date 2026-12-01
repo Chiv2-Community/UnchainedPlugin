@@ -87,7 +87,7 @@ fn signed_admission_requires_matching_account_and_is_consumed_once() {
     };
     let ticket = fixture("18e532b1-6733-4b5a-9ffb-1cd7838bc7e5");
     let options = format!("?PlayFabId=ABC?UnofficialTicket={ticket}");
-    assert!(!state.accepts(&options));
+    assert!(state.verify_options(&options).is_err());
     state
         .publish_registration(
             ISSUER,
@@ -106,13 +106,14 @@ fn signed_admission_requires_matching_account_and_is_consumed_once() {
     state
         .publish(ISSUER, Some(SERVER), Some(Instant::now() + Duration::from_secs(60)))
         .unwrap();
-    assert!(state.accepts(&options));
+    assert_eq!(state.consume(&ticket).unwrap().sub, "ABC");
     assert_eq!(state.verify_options(&options), Err(AdmissionError::Replay));
-    assert!(!state.accepts(&options));
+    assert_eq!(state.consume(&ticket), Err(AdmissionError::Replay));
     let other = fixture("18e532b1-6733-4b5a-9ffb-1cd7838bc7e6");
-    assert!(!state.accepts(&format!("?PlayFabId=DEF?UnofficialTicket={other}")));
+    assert!(state.verify_options(&format!("?PlayFabId=DEF?UnofficialTicket={other}")).is_err());
     // A mismatched claimed ID must not burn an otherwise valid admission.
-    assert!(state.accepts(&format!("?PlayFabId=ABC?UnofficialTicket={other}")));
+    assert_eq!(state.verify_options(&format!("?PlayFabId=ABC?UnofficialTicket={other}")).unwrap().sub, "ABC");
+    assert_eq!(state.consume(&other).unwrap().sub, "ABC");
     let original = state.verifier_for_refresh().unwrap();
     state
         .publish_registration(

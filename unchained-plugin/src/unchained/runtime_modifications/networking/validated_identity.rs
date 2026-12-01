@@ -25,7 +25,7 @@ use unchained_sdk::Chivalry2::{
 };
 
 // Native console open reaches SetClientTravel without the controller RPC wrapper.
-#[unchained_macros_core::bind_func_detour(UEngine::SetClientTravel, || cli_args().validated_player_identity)]
+#[unchained_macros_core::bind_func_detour(UEngine::SetClientTravel, || !cli_args().no_validate_players)]
 unsafe fn signed_direct_travel(engine: *mut UEngine, world: *mut UWorld, url: *const u16, travel_type: u32) {
     if TRAVEL_BYPASS.with(Cell::get) || url.is_null() {
         return unsafe { engine.SetClientTravel(world, url, travel_type) };
@@ -50,7 +50,7 @@ unsafe fn signed_direct_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
     unsafe { intercept_travel(controller, &url, travel_type as u8, false, guid.as_ptr().cast()); }
 }
 
-#[unchained_macros_core::bind_func_detour(ATBLGameMode::InitializePlayerIdentity, || cli_args().validated_player_identity)]
+#[unchained_macros_core::bind_func_detour(ATBLGameMode::InitializePlayerIdentity, || !cli_args().no_validate_players)]
 unsafe fn initialize_identity_detour(mode: *mut ATBLGameMode, controller: *const AController) {
     if controller.is_null() {
         return unsafe { mode.InitializePlayerIdentity(controller) };
@@ -107,7 +107,7 @@ unsafe fn initialize_identity_detour(mode: *mut ATBLGameMode, controller: *const
     }
 }
 
-#[unchained_macros_core::bind_func_detour(PlayFabJoinInterop::ConfirmJoin, || cli_args().validated_player_identity)]
+#[unchained_macros_core::bind_func_detour(PlayFabJoinInterop::ConfirmJoin, || !cli_args().no_validate_players)]
 unsafe fn confirm_identity_detour(
     _context: *mut c_void,
     playfab: *const FString,
@@ -176,7 +176,7 @@ unsafe fn protect_platform_identity_detour(
     controller: *mut ATBLPlayerController,
     id: *const unchained_sdk::Chivalry2::Engine::FUniqueNetIdRepl,
 ) {
-    if cli_args().validated_player_identity && cli_args().is_server() {
+    if !cli_args().no_validate_players && cli_args().is_server() {
         return;
     }
     unsafe {
@@ -201,19 +201,19 @@ pub fn host_hooks_available() -> bool {
 
 // Client replication callbacks run in a different process with no verified
 // connection entries. Freeze host identities only after verified completion.
-#[unchained_macros_core::bind_func_detour(APlayerState::SetUniqueId, || cli_args().validated_player_identity)]
+#[unchained_macros_core::bind_func_detour(APlayerState::SetUniqueId, || !cli_args().no_validate_players)]
 unsafe fn freeze_network_identity(state: *mut APlayerState, id: *const OnlineSharedPtr) {
     if unsafe { identity_is_frozen(state.cast()) } { return; }
     unsafe { state.SetUniqueId(id); }
 }
 
-#[unchained_macros_core::bind_func_detour(ATBLPlayerState::SetPlayFabOSSUniqueId, || cli_args().validated_player_identity)]
+#[unchained_macros_core::bind_func_detour(ATBLPlayerState::SetPlayFabOSSUniqueId, || !cli_args().no_validate_players)]
 unsafe fn freeze_playfab_identity(state: *mut ATBLPlayerState, id: *const OnlineSharedPtr) {
     if unsafe { identity_is_frozen(state) } { return; }
     unsafe { state.SetPlayFabOSSUniqueId(id); }
 }
 
-#[unchained_macros_core::bind_func_detour(ATBLPlayerState::SetPlatformOSSUniqueId, || cli_args().validated_player_identity)]
+#[unchained_macros_core::bind_func_detour(ATBLPlayerState::SetPlatformOSSUniqueId, || !cli_args().no_validate_players)]
 unsafe fn freeze_platform_identity(state: *mut ATBLPlayerState, id: *const OnlineSharedPtr) {
     if unsafe { identity_is_frozen(state) } { return; }
     unsafe { state.SetPlatformOSSUniqueId(id); }
@@ -221,7 +221,7 @@ unsafe fn freeze_platform_identity(state: *mut ATBLPlayerState, id: *const Onlin
 
 // Block before native RPC routing. A server-side filter would already have
 // received the reusable EOS identity proof and would not protect client privacy.
-#[unchained_macros_core::bind_func_detour(ATBLPlayerController::ServerSubmitIdToken, || cli_args().validated_player_identity)]
+#[unchained_macros_core::bind_func_detour(ATBLPlayerController::ServerSubmitIdToken, || !cli_args().no_validate_players)]
 unsafe fn suppress_provider_token_rpc(_controller: *mut ATBLPlayerController, _token: *const FString) {
     sdebug!("Suppressed native EOS identity-token RPC for validated admission");
 }
@@ -239,7 +239,7 @@ pub unsafe fn intercept_travel(
     guid: *const FGuid,
 ) -> bool {
     let epoch = TRAVEL_EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
-    if !cli_args().validated_player_identity {
+    if cli_args().no_validate_players {
         return false;
     }
     let Some(mut raw) = (unsafe { url.as_ref() })

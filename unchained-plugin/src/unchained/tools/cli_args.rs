@@ -78,12 +78,9 @@ pub struct CLIArgs {
     /// Register the server with the server browser backend (servers only).
     #[arg(long = "register")]
     pub register: bool,
-    /// Require a registration-bound signed browser ticket at server PreLogin.
+    /// Disable signed admission and authoritative PlayFab identity validation.
     #[arg(long)]
-    pub require_signed_admission: bool,
-    /// Validate browser proofs and assign server-owned native player identities.
-    #[arg(long)]
-    pub validated_player_identity: bool,
+    pub no_validate_players: bool,
 
     #[arg(
         long = "server-browser-backend",
@@ -211,7 +208,7 @@ impl std::fmt::Debug for CLIArgs {
             #[cfg(feature = "move-autonomous-desync")]
             tick_actor_patch,
             use_backend_banlist, ban_list_folder, is_headless, next_map, launched_profile,
-            unchained_profile_location, playable_listen, register, require_signed_admission, validated_player_identity, server_browser_backend: _,
+            unchained_profile_location, playable_listen, register, no_validate_players, server_browser_backend: _,
             local_ip, server_password, platform, saved_dir_suffix, log4rs_yaml, attach_stdio, no_spawn_console,
             game_server_ping_port, game_server_query_port, game_port, mod_map_batch, mod_asset_registry_only,
             discord_admin_channel_id, discord_general_channel_id, discord_dashboard_channel_id,
@@ -236,8 +233,7 @@ impl std::fmt::Debug for CLIArgs {
             .field("unchained_profile_location", unchained_profile_location)
             .field("playable_listen", playable_listen)
             .field("register", register)
-            .field("require_signed_admission", require_signed_admission)
-            .field("validated_player_identity", validated_player_identity)
+            .field("no_validate_players", no_validate_players)
             // URLs may contain credentials in userinfo, query strings or paths.
             .field("server_browser_backend", &"[REDACTED]")
             .field("local_ip", local_ip)
@@ -384,15 +380,14 @@ pub fn load_cli() -> Result<CLIArgs, clap::error::Error> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn validated_identity_is_explicit_and_uses_the_existing_backend_option() {
+    fn player_validation_defaults_on_with_a_single_opt_out() {
         use clap::Parser;
-        assert!(!CLIArgs::try_parse_from(["app"]).unwrap().validated_player_identity);
+        assert!(!CLIArgs::try_parse_from(["app"]).unwrap().no_validate_players);
         let args = CLIArgs::try_parse_from([
-            "app", "--validated-player-identity",
+            "app", "--no-validate-players",
             "--server-browser-backend", "http://127.0.0.1:12345",
         ]).unwrap();
-        assert!(args.validated_player_identity);
-        assert!(!args.require_signed_admission);
+        assert!(args.no_validate_players);
         assert_eq!(args.server_browser_backend, "http://127.0.0.1:12345");
     }
     use super::*;

@@ -39,17 +39,6 @@ impl HostAdmissions {
         self.lease.verifier_for_refresh()
     }
 
-    pub(crate) fn accepts(&self, options: &str) -> bool {
-        // Check account equality before consuming, including in gate-only mode.
-        let Ok(claims) = self.verify_options(options) else {
-            return false;
-        };
-        let Some((_, token)) = super::join_options::admission(options) else {
-            return false;
-        };
-        self.consume(token).is_ok_and(|consumed| consumed.sub == claims.sub)
-    }
-
     pub fn verify_options(&self, options: &str) -> Result<GameAdmissionClaims, AdmissionError> {
         let (account, token) = super::join_options::admission(options).ok_or(AdmissionError::Rejected)?;
         let claims = self.lease.verify(token)?;
