@@ -97,15 +97,6 @@ XWIN_ARCH=x86_64 cargo xwin build --locked --target x86_64-pc-windows-msvc --lib
 See [Discord delivery](docs/discord-delivery.md) for queueing, batching, ordering,
 and diagnosing delayed messages.
 
-## Player list
-
-On a listen or dedicated server, `listplayers` includes an `IP` column with each
-remote player's connected address (IPv4 or IPv6, without the port). Local players
-and unavailable addresses show `NULL`. Client output does not include this column.
-
-The output goes to the host's console, system log, and clipboard, not game chat
-or Discord. Treat saved output as private player information.
-
 ## Registry integration
 
 CI and release workflows validate `plugin.json` using zero-infra-mod-registry's
