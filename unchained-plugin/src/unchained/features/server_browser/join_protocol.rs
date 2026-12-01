@@ -1,24 +1,8 @@
 //! Credential-free browser URL and proof parsing; never authenticates claims.
-use sha2::{Digest, Sha256};
+pub use admission_sdk::playfab::{admission_ticket, trusted_backend};
 use std::net::{IpAddr, SocketAddr};
 
-pub const PROOF_KEY: &str = "UnchainedJoin_v1";
 pub const OPTIONS_BUDGET: usize = 16 * 1024;
-
-pub fn trusted_backend(browser: &str) -> Option<String> {
-    let url = reqwest::Url::parse(browser).ok()?;
-    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
-        return None;
-    }
-    let loopback = url
-        .host_str()?
-        .trim_matches(['[', ']'])
-        .parse::<std::net::IpAddr>()
-        .ok()
-        .is_some_and(|ip| ip.is_loopback());
-    (url.scheme() == "https" || (url.scheme() == "http" && loopback))
-        .then(|| url.as_str().trim_end_matches('/').to_owned())
-}
 
 pub fn claimed_account(url: &str) -> Option<&str> {
     target(url)?;
@@ -35,7 +19,11 @@ pub fn direct_target(url: &str) -> Option<SocketAddr> {
     }
     let address = url.split('?').next()?;
     let target = address.parse::<SocketAddr>().ok().or_else(|| {
-        address.trim_matches(['[', ']']).parse::<IpAddr>().ok().map(|ip| SocketAddr::new(ip, 7777))
+        address
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .ok()
+            .map(|ip| SocketAddr::new(ip, 7777))
     })?;
     (target.port() != 0).then_some(target)
 }
@@ -68,50 +56,6 @@ pub fn target(url: &str) -> Option<SocketAddr> {
     }
     let address: SocketAddr = address.parse().ok()?;
     (address.port() != 0).then_some(address)
-}
-
-pub fn proof_value(audience: &str, server: &str, playfab: &str, challenge: &str, commitment: &str) -> Option<String> {
-    if trusted_backend(audience).as_deref() != Some(audience)
-        || server.is_empty()
-        || server.len() > 128
-        || !server.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-        || challenge.len() != 43
-        || !challenge
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-        || playfab.is_empty()
-        || playfab.len() > 64
-        || !playfab.bytes().all(|b| b.is_ascii_hexdigit())
-        || commitment.len() != 64
-        || !commitment
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return None;
-    }
-    let id = playfab.to_ascii_uppercase();
-    let material = [
-        "unchained-playfab-proof-v1",
-        audience,
-        server,
-        &id,
-        challenge,
-        commitment,
-    ]
-    .join("\0");
-    Some(format!("uc-proof-v1:{:x}", Sha256::digest(material.as_bytes())))
-}
-
-pub fn admission_ticket(value: &str) -> bool {
-    if value.len() > OPTIONS_BUDGET || value.starts_with("ucj1.") {
-        return false;
-    }
-    let mut parts = value.split('.');
-    (0..3).all(|_| {
-        parts.next().is_some_and(|part| {
-            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-        })
-    }) && parts.next().is_none()
 }
 
 pub fn replace_ticket(url: &str, ticket: &str) -> Option<String> {
@@ -169,8 +113,10 @@ mod tests {
         for raw in ["Frontend", "/Game/Maps/Courtyard", "127.0.0.1:0", "127.0.0.1\n"] {
             assert!(direct_target(raw).is_none());
         }
-        assert_eq!(with_local_account("127.0.0.1:7780?UnofficialTicket=old?Name=private", "abc").as_deref(),
-            Some("127.0.0.1:7780?PlayFabId=ABC"));
+        assert_eq!(
+            with_local_account("127.0.0.1:7780?UnofficialTicket=old?Name=private", "abc").as_deref(),
+            Some("127.0.0.1:7780?PlayFabId=ABC")
+        );
         assert!(with_local_account("127.0.0.1", "nothex").is_none());
     }
     #[test]
@@ -178,7 +124,13 @@ mod tests {
         for url in ["127.0.0.1", "127.0.0.1:7777?Name=player", "::1", "[::1]", "[::1]:7780"] {
             assert!(is_direct_address(url), "{url}");
         }
-        for url in ["", "Frontend", "/Game/Maps/Courtyard", "server.example:7777", "127.0.0.1:invalid"] {
+        for url in [
+            "",
+            "Frontend",
+            "/Game/Maps/Courtyard",
+            "server.example:7777",
+            "127.0.0.1:invalid",
+        ] {
             assert!(!is_direct_address(url), "{url}");
         }
         // Invalid direct destinations must still enter the signed path and fail
@@ -196,38 +148,6 @@ mod tests {
         assert!(replace_ticket(url, "ucj1.server.ticket").is_none());
         assert!(replace_ticket(url, "a..b").is_none());
         let full = format!("127.0.0.1:7777?PlayFabId=ABC?{}", "x".repeat(OPTIONS_BUDGET - 30));
-        assert!(replace_ticket(&full, &format!("h.{}.s", "x".repeat(OPTIONS_BUDGET-4))).is_none());
-    }
-    #[test]
-    fn proof_commitment_binds_origin_server_account_and_challenge() {
-        assert_eq!(PROOF_KEY, "UnchainedJoin_v1");
-        assert_eq!(
-            proof_value("https://browser.example", "server-1", "abc123", &"c".repeat(43), &"d".repeat(64)).unwrap(),
-            "uc-proof-v1:6205faeb8b646982ebe2fbc7aaa3c6e34d7ed72f03222965824407f5342557d8"
-        );
-        let proof = |origin: &str, server: &str, id: &str, challenge: &str| {
-            proof_value(origin, server, id, challenge, &"b".repeat(64))
-        };
-        let first = proof("https://browser.example", "server", "ABC", &"c".repeat(43)).unwrap();
-        assert_eq!(
-            first,
-            proof("https://browser.example", "server", "abc", &"c".repeat(43)).unwrap()
-        );
-        assert_ne!(
-            first,
-            proof("https://other.example", "server", "ABC", &"c".repeat(43)).unwrap()
-        );
-        assert_ne!(
-            first,
-            proof("https://browser.example", "other", "ABC", &"c".repeat(43)).unwrap()
-        );
-        assert_ne!(
-            first,
-            proof("https://browser.example", "server", "DEF", &"c".repeat(43)).unwrap()
-        );
-        assert_ne!(
-            first,
-            proof("https://browser.example", "server", "ABC", &"d".repeat(43)).unwrap()
-        );
+        assert!(replace_ticket(&full, &format!("h.{}.s", "x".repeat(OPTIONS_BUDGET - 4))).is_none());
     }
 }

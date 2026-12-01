@@ -34,7 +34,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Chiv2-Community/C2ServerBrowserBackend
-          ref: d86fff31fc6a8e8a9f600bf94ac4a53a9ce94c80
+          ref: 502e670ea3b6164171dbae45f3cc778ea0bf6ea0
           path: .ci-backend
       - name: Build normal backend image
         run: docker build --tag c2serverbrowserbackend-test:admission-sdk .ci-backend

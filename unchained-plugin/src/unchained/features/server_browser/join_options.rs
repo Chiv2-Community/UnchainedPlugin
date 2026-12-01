@@ -22,15 +22,7 @@ pub(crate) fn admission(options: &str) -> Option<(&str, &str)> {
     }
     let account = account(options)?;
     let ticket = single(options, "UnofficialTicket")?;
-    let mut parts = ticket.split('.');
-    for _ in 0..3 {
-        let part = parts.next()?;
-        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)) {
-            return None;
-        }
-    }
-    // The old opaque envelope can also have exactly three base64url-shaped parts.
-    (parts.next().is_none() && !ticket.starts_with("ucj1.")).then_some((account, ticket))
+    admission_sdk::playfab::admission_ticket(ticket).then_some((account, ticket))
 }
 
 #[cfg(test)]
