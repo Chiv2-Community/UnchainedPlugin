@@ -1,7 +1,8 @@
 # Signed admission and validated PlayFab identity
 
-`--validated-player-identity` enables signed native browser joins and
-authoritative PlayFab identity. It requires `server_registration` (default).
+Signed native browser joins and authoritative PlayFab identity are enabled by
+default. `--no-validate-players` disables the entire validation path and restores
+native identity behavior. Validation requires `server_registration` (default).
 Hosts also need `--register`. Both sides use `--server-browser-backend` as the
 sole issuer URL.
 
@@ -75,8 +76,8 @@ Ban commands, PlayFab-keyed session bans, and persistent shared ban lists belong
 to a separate dependent change. This change leaves native ban behavior intact;
 it does not enforce bans using the verified PlayFab subject.
 
-The older `--require-signed-admission` flag remains gate-only; it consumes at
-`PreLogin` and does not enable verified native identity.
+There is no separate gate-only mode. `PreLogin` verifies without consuming;
+native completion revalidates and consumes atomically.
 
 ## Credential handling
 
