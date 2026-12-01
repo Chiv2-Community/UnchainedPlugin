@@ -33,11 +33,12 @@ The plugin pins admission SDK/backend revision `c7edf3a`. The released
 ## Host enforcement
 
 `PreLogin` verifies the JWT and registration lease locally using cached JWKS.
-It requires the login's single PlayFab option to equal the verified subject.
-No token is consumed yet and no network request runs on the game thread.
+It requires the login's single PlayFab option to equal the verified subject and
+checks native session bans using that verified subject. No token is consumed
+yet and no network request runs on the game thread.
 
-Native identity completion revalidates and atomically consumes the admission
-and verifies the live connection/PlayerState witness.
+Native identity completion revalidates and atomically consumes the admission,
+rechecks session bans and verifies the live connection/PlayerState witness.
 It constructs and assigns only the verified PlayFab ID. The existing network
 ID is not replaced. Platform IDs are not authorization evidence.
 
@@ -54,14 +55,19 @@ Replay state stays on the host: bounded random `jti` values and expiry times,
 never raw JWTs. Key refresh and lease pause/renewal retain it. New host processes
 must use fresh registration UUIDs.
 
-## Scope
+## Session bans
 
-Ban commands, PlayFab-keyed session bans, and persistent shared ban lists belong
-to a separate dependent change. This change leaves native ban behavior intact;
-it does not enforce bans using the verified PlayFab subject.
+Three native instruction edits make session-ban construction copy
+`PlayFabOSSUniqueId`, including its shared reference and replication bytes,
+instead of the base network ID. Native expiry, timers, removal and clear
+operations continue to operate on that same typed record.
+
+The verified-subject check runs both at `PreLogin` and completion. No temporary
+changes to a player's networking identity are used. Feature-disabled and
+non-full-mode operation keeps the original native behavior.
 
 The older `--require-signed-admission` flag remains gate-only; it consumes at
-`PreLogin` and does not enable verified native identity.
+`PreLogin` and does not enable verified native identity or PlayFab session bans.
 
 ## Credential handling
 
@@ -78,19 +84,26 @@ prevent the first use of a stolen admission.
 - Plugin: 85 host integration tests passed, one protocol smoke ignored in the
   default run and passed separately against the real backend signer/JWKS.
 - Windows builds passed with registration enabled and disabled.
+- Fresh Steam/Epic scans uniquely found session-ban patch sites
+  `0x141922258`, `0x141922277`, `0x1419222d8` in helper `0x1419221d0`.
 - Binary SHA-256:
   - Steam: `d82b5eaa122aaee15366499bbce34e325741fecd06d6b7b5490fc650b5afb48b`
   - Epic: `43f864ae0c7af4f14b995ca4d59a17cdeed67ff66b7978a67831ff4066a6fd48`
 
 The PlayFab-only Steam browser join passed, with verified PlayFab replication,
-unchanged network IDs and provider-token RPC suppression on the original combined
-branch. Those live tests predate the PR split; no post-split live game test has
-been run. Ban-test evidence is excluded from this identity-only change.
+unchanged network IDs and provider-token RPC suppression. Native `BanById`
+recorded the PlayFab ID; a fresh client obtained an admission but was refused.
+The user also confirmed the ban worked. The original client's browser retry
+after being kicked did not reach issuance; that retry flow remains unresolved.
+
+Restarting the same host prefix lost the session ban, with no persistent native
+PlayFab ban entry saved. Persistent host bans are not implemented by these
+session-ban edits.
 
 The earlier version-1 Steam/Epic browser joins and Epic same-process reconnect
 passed, including EOS-token RPC suppression, but do not validate this
-PlayFab-only change. Direct `open` joins, Epic joins and spoof attempts remain
-to validate.
+PlayFab-only change. Direct `open` joins, Epic joins, persistent bans,
+expiry/clear checks and spoof attempts remain to validate.
 Same-process UI leave/rejoin is user-operated.
 
 Protocol smoke:

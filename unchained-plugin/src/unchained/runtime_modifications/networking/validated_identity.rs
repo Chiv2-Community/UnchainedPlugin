@@ -88,6 +88,7 @@ unsafe fn initialize_identity_detour(mode: *mut ATBLGameMode, controller: *const
         current.replace(Some(AdmissionContext {
             witness,
             started: false,
+            mode: FWeakObjectPtr::new(unsafe { &*mode.cast::<UObjectBase>() }),
         }))
     });
     unsafe {
@@ -138,7 +139,15 @@ unsafe fn confirm_identity_detour(
             unsafe { playfab.as_ref() }
                 .and_then(|value| value.copy_to_string().ok())
                 .is_some_and(|claimed| claimed == claims.sub)
-        });
+        })
+        .filter(|claims| INITIALIZING.with(|current| {
+            let Some(context) = current.get() else { return false; };
+            let array = unsafe { &*GUObjectArray.read() };
+            let Some(mode) = (unsafe { context.mode.get(array) }).filter(|mode| array.is_live(*mode)) else { return false; };
+            unsafe { crate::unchained::runtime_modifications::hosting::session_bans::is_banned(
+                (mode as *const UObjectBase).cast(), &claims.sub,
+            ) == Some(false) }
+        }));
     let ids = claims
         .as_ref()
         .and_then(|claims| unsafe { VerifiedIds::prepare(claims) });
@@ -349,6 +358,7 @@ struct ConnectionWitness {
 struct AdmissionContext {
     witness: ConnectionWitness,
     started: bool,
+    mode: FWeakObjectPtr,
 }
 unsafe fn connection_for(state: *const ATBLPlayerState) -> *const UObjectBase {
     unsafe { state.cast::<AActor>().GetNetConnection().cast() }
