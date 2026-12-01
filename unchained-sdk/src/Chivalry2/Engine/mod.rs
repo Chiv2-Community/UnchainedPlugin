@@ -79,6 +79,7 @@ pub use self::Runtime::Engine::GameFramework::Character::*;
 pub use self::Runtime::Engine::GameFramework::CharacterMovementComponent::*;
 pub use self::Runtime::Engine::GameFramework::Controller::*;
 pub use self::Runtime::Engine::GameFramework::GameMode::*;
+pub use self::Runtime::Engine::GameFramework::GameModeBase::*;
 pub use self::Runtime::Engine::GameFramework::Info::*;
 pub use self::Runtime::Engine::GameFramework::OnlineReplStructs::*;
 pub use self::Runtime::Engine::GameFramework::Pawn::*;

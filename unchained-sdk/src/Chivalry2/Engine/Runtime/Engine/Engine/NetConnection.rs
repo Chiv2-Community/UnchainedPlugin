@@ -6,3 +6,8 @@
 pub struct UNetConnection {
     _opaque: [u8; 0],
 }
+
+// SAFETY: The native UObject base is at offset zero.
+unsafe impl crate::Chivalry2::Engine::UObjectType for UNetConnection {
+    const CLASS_NAME: &'static str = "NetConnection";
+}

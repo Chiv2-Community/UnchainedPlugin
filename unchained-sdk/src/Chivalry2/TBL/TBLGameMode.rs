@@ -9,24 +9,11 @@ use crate::Chivalry2::TBL::EChatType::EChatType;
 use std::ffi::c_void;
 
 define_pattern_resolver!(
-    ATBLGameMode__InitializePlayerIdentity,
-    ["48 89 54 24 10 48 89 4C 24 08 55 53 56 57 41 54 41 56 41 57 48 8D AC 24 60 FE FF FF 48 81 EC A0 02 00 00"]
-);
-
-define_pattern_resolver!(
     ATBLGameMode__PreLogin,
     ["4C 89 4C 24 ?? 48 89 54 24 ?? 48 89 4C 24 ?? 55 53 57 41 55"]
 );
 
 define_pattern_resolver!(ATBLGameMode__Logout, ["48 8B C4 55 56 41 54 41 57 48 8B EC"]);
-
-#[cfg(feature = "server_registration")]
-#[unchained_macros_core::runtime_bindings]
-impl ATBLGameMode {
-    /// Binary-recovered integration alias for server player identity initialization.
-    #[unchained_macros_core::bind_resolved_func(ATBLGameMode__InitializePlayerIdentity)]
-    pub unsafe fn InitializePlayerIdentity(self: *mut Self, controller: *const AController) {}
-}
 
 #[unchained_macros_core::runtime_bindings]
 #[repr(C)]

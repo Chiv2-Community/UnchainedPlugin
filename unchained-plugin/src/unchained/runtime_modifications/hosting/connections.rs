@@ -32,7 +32,7 @@ pub(crate) unsafe fn pre_login_detour(
     if !cli_args().no_validate_players {
         #[cfg(feature = "server_registration")]
         let accepted = {
-            // Verify against cached keys/lease now; consume only at completion.
+            // Reject early; Login atomically consumes before publishing identity.
             globals()
                 .registration
                 .lock()

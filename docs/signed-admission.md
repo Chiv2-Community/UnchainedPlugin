@@ -38,8 +38,19 @@ The plugin pins browser client and SDK revision `2b89618` together.
 ## Host enforcement
 
 `PreLogin` verifies the JWT and registration lease locally using cached JWKS.
-It requires the login's single PlayFab option to equal the verified subject.
+It requires the login's PlayFab option to equal the verified subject.
 No token is consumed yet and no network request runs on the game thread.
+
+`AGameModeBase::Login` revalidates and atomically consumes the admission before
+calling native login. It assigns only the verified PlayFab ID to the returned
+PlayerState. Failed login attempts require fresh admission. Local players and
+bots keep their native path.
+
+`AGameMode::FindInactivePlayer` sees only cached PlayerStates belonging to that
+verified PlayFab account. UE still performs its own network-ID/address lookup,
+state override and reactivation. Other live cached states are restored to the
+cache after the synchronous call. A reconnect requires fresh admission even if
+UE restores a cached state; seamless travel retains the existing connection.
 
 Every successful registration/re-registration fetches the backend's current JWKS
 before publishing the admission lease. A failed fetch installs no usable keys;
@@ -72,19 +83,17 @@ Bounded FString copies, weak-object liveness checks, and typed online identity
 handles live in the native SDK. Connection association and trust decisions remain
 in the plugin.
 
-Native identity completion revalidates and atomically consumes the admission
-and verifies the live connection/PlayerState witness.
-It constructs and assigns only the verified PlayFab ID. The existing network
-ID is not replaced. Platform IDs are not authorization evidence.
-
-After verified completion, host-side native setters freeze all three identity
-fields. The platform-ID server RPC is blocked throughout full mode.
-Server-to-client property replication remains enabled. Required hooks fail
-startup if unavailable.
+There is no callback bridge, initialization TLS, verified-connection registry,
+or blanket setter freeze. The platform-ID server RPC is blocked at its native
+server implementation. Native networking IDs and server-to-client property
+replication remain intact. Platform IDs are not authorization evidence.
+Required hooks fail startup if unavailable.
 
 The native `ServerSubmitIdToken` wrapper is suppressed before RPC dispatch,
 so it does not disclose an EOS provider proof to the joining host. There is no
 EOS token-capture hook or backend EOS verification.
+Its server implementation is a shared no-op in the available Steam/Epic builds;
+that shared stub is not hooked.
 
 Replay state stays on the host: bounded random `jti` values and expiry times,
 never raw JWTs. Key refresh and lease pause/renewal retain it. New host processes
@@ -97,7 +106,7 @@ to a separate dependent change. This change leaves native ban behavior intact;
 it does not enforce bans using the verified PlayFab subject.
 
 There is no separate gate-only mode. `PreLogin` verifies without consuming;
-native completion revalidates and consumes atomically.
+`Login` revalidates and consumes atomically.
 
 ## Credential handling
 
@@ -120,22 +129,25 @@ prevent the first use of a stolen admission.
 - Fresh Steam/Epic scans uniquely resolve native FURL construction (`0x1436f55b0`),
   AddOption (`0x1436fbb40`), ToString (`0x14371ebd0`), ParseOption (`0x1432ebe60`),
   and HasOption (`0x1432e6010`). Each is a PE unwind function entry.
-- Native URL binding behavior still needs live game validation; host tests cover
-  policy over engine-returned fields, not execution of engine parsing.
+- Fresh Steam/Epic scans also uniquely resolve `AGameModeBase::Login`
+  (`0x1432ea760`), `AGameMode::FindInactivePlayer` (`0x1432dc640`) and
+  `AActor::Destroy` (`0x1430600e0`) at PE unwind entries. Current disassembly
+  verifies the inactive-player array at `AGameMode + 0x320`.
+- Isolated Steam/Epic runtime validation passed signed direct `open`, fresh reconnect,
+  rejection of replayed/unsigned/subject-mismatched admissions, and server travel.
+  PlayFab replication and native network IDs remained correct. Server travel did
+  not re-enter `Login`. Host tests alone do not execute engine parsing.
+- Epic also passed actual platform-ID RPC rejection, native same-account cache
+  reactivation, and exclusion/retention of a seeded foreign-account cached state.
+  A prefixed identity option could not override the verified account.
 - Binary SHA-256:
   - Steam: `d82b5eaa122aaee15366499bbce34e325741fecd06d6b7b5490fc650b5afb48b`
   - Epic: `43f864ae0c7af4f14b995ca4d59a17cdeed67ff66b7978a67831ff4066a6fd48`
 
-The PlayFab-only Steam browser join passed, with verified PlayFab replication,
-unchanged network IDs and provider-token RPC suppression on the original combined
-branch. Those live tests predate the PR split; no post-split live game test has
-been run. Ban-test evidence is excluded from this identity-only change.
-
-The earlier version-1 Steam/Epic browser joins and Epic same-process reconnect
-passed, including EOS-token RPC suppression, but do not validate this
-PlayFab-only change. Direct `open` joins, Epic joins and spoof attempts remain
-to validate.
-Same-process UI leave/rejoin is user-operated.
+These runtime checks use the identity-only branch and normal version-2 backend,
+with a separately logged-in verifier account. Temporary probes drive isolated
+game copies and retain only account/identity assertions, never session tickets
+or admissions. Ban-test evidence is excluded.
 
 The existing container integration suite runs C2ServerBrowserBackend's normal
 image and entrypoint, including its automatic process-local signing keys.

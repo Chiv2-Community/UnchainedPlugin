@@ -11,14 +11,6 @@ use std::os::raw::c_void;
 define_pattern_resolver!(ATBLPlayerState__SetPlayFabOSSUniqueId, [
     "48 89 54 24 10 55 53 56 57 41 54 41 56 41 57 48 8D AC 24 10 FF FF FF 48 81 EC F0 01 00 00 45 33 FF 48 8B F1 48 8B 0A 4C 8B E2"
 ]);
-define_pattern_resolver!(
-    ATBLPlayerState__SetPlatformOSSUniqueId,
-    ["48 89 5C 24 08 57 48 83 EC 30 48 8B D9 48 8B FA 48 8B 0A 48 85 C9 0F 84 ?? ?? ?? ?? 48 8B 01 FF 50 28 84 C0"]
-);
-define_pattern_resolver!(ATBLPlayerState__ConfirmUnofficialJoin, [
-    "48 8B C4 4C 89 48 20 55 48 8D 68 E8 48 81 EC 10 01 00 00 48 89 58 08 48 63 5A 08 48 89 78 E8 48 8B 3A 4C 89 60 E0 45 33 E4 4C"
-]);
-
 unsafe impl crate::Chivalry2::Engine::UObjectType for ATBLPlayerState {
     const CLASS_NAME: &'static str = "TBLPlayerState";
 }
@@ -203,15 +195,4 @@ pub struct ATBLPlayerState {
 impl ATBLPlayerState {
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerState__SetPlayFabOSSUniqueId)]
     pub unsafe fn SetPlayFabOSSUniqueId(self: *mut Self, id: *const OnlineSharedPtr) {}
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerState__SetPlatformOSSUniqueId)]
-    pub unsafe fn SetPlatformOSSUniqueId(self: *mut Self, id: *const OnlineSharedPtr) {}
-    /// Recovered integration alias: builds the native weak-player completion.
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerState__ConfirmUnofficialJoin)]
-    pub unsafe fn ConfirmUnofficialJoin(
-        self: *const Self,
-        playfab: *const FString,
-        unique: *const FString,
-        ticket: *const FString,
-    ) {
-    }
 }
