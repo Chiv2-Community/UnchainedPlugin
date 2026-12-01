@@ -1,8 +1,8 @@
 //! Admission policy over engine-parsed option pairs; no Unreal syntax parser.
-pub const OPTIONS_BUDGET: usize = 16 * 1024;
+use super::limits::{JOIN_OPTIONS_CONTENT_LIMIT, PLAYFAB_ID_CONTENT_LIMIT};
 
 pub fn within_budget(raw: &str) -> bool {
-    raw.len() <= OPTIONS_BUDGET && !raw.bytes().any(|byte| byte.is_ascii_control())
+    raw.len() <= JOIN_OPTIONS_CONTENT_LIMIT && !raw.bytes().any(|byte| byte.is_ascii_control())
 }
 
 pub fn unique<'a>(pairs: &'a [(String, String)], key: &str) -> Result<Option<&'a str>, ()> {
@@ -16,7 +16,7 @@ pub fn unique<'a>(pairs: &'a [(String, String)], key: &str) -> Result<Option<&'a
 
 pub fn account(pairs: &[(String, String)]) -> Option<&str> {
     let id = unique(pairs, "PlayFabId").ok()??;
-    (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
+    (!id.is_empty() && id.len() <= PLAYFAB_ID_CONTENT_LIMIT && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
 }
 
 pub fn verify(
@@ -42,8 +42,8 @@ mod tests {
     use super::*;
     #[test]
     fn admission_input_is_bounded_before_native_parsing() {
-        assert!(within_budget(&"a".repeat(OPTIONS_BUDGET)));
-        assert!(!within_budget(&"a".repeat(OPTIONS_BUDGET + 1)));
+        assert!(within_budget(&"a".repeat(JOIN_OPTIONS_CONTENT_LIMIT)));
+        assert!(!within_budget(&"a".repeat(JOIN_OPTIONS_CONTENT_LIMIT + 1)));
         assert!(!within_budget("?PlayFabId=ABC\n"));
     }
     #[test]
@@ -56,7 +56,7 @@ mod tests {
         let mut duplicate = pairs.clone();
         duplicate.push(("PLAYFABID".into(), String::new()));
         assert!(account(&duplicate).is_none());
-        for invalid in ["", "nothex", &"a".repeat(65)] {
+        for invalid in ["", "nothex", &"a".repeat(PLAYFAB_ID_CONTENT_LIMIT + 1)] {
             assert!(account(&[("PlayFabId".into(), invalid.into())]).is_none());
         }
         let duplicate = vec![

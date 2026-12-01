@@ -1,5 +1,6 @@
 //! Server-browser request routing, endpoint overrides, and request-token handling.
 
+use crate::unchained::features::server_browser::limits::MATCHMAKE_BODY_STORAGE_LIMIT;
 use crate::unchained::features::server_browser::urls::playfab_matchmake_url;
 use crate::unchained::tools::hook_globals::cli_args;
 use server_browser_client::models::MatchmakeRequest;
@@ -51,8 +52,7 @@ pub(crate) unsafe fn send_request_detour(
         "https://EBF8D.playfabapi.com/Client/Matchmake?sdk=Chiv2_Version" => {
             let target = playfab_matchmake_url(&cli_args().server_browser_backend);
             let json = unsafe { body.as_ref() }
-                .filter(|s| s.len() <= 65536)
-                .and_then(|s| s.copy_to_string().ok())
+                .and_then(|s| s.copy_to_string_bounded(MATCHMAKE_BODY_STORAGE_LIMIT).ok())
                 .and_then(|s| matchmake_body(&s))
                 .unwrap_or_else(|| "{}".into());
             (FString::from(target.as_str()), FString::from(json.as_str()))

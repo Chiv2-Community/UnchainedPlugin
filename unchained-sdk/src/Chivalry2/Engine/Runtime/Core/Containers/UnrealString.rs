@@ -5,6 +5,8 @@ use crate::Chivalry2::Engine::TArray;
 use crate::Chivalry2::Engine::TCHAR;
 use ::windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use ::windows::Win32::System::Threading::GetCurrentProcess;
+// UTF-16 storage units, including the terminator.
+const MAX_STRING_STORAGE_LIMIT: usize = 1024 * 1024;
 
 define_pattern_resolver!(FString__AppendChars, [
     "45 85 C0 0F 84 89 00 00 00 48 89 5C 24 18 48 89 6C 24 20 56 48 83 EC 20 48 89 7C 24 30 48 8B EA 48 63 79 08 48 8B D9 4C 89 74 24 38 45 33 F6 85 FF 49 63 F0 41 8B C6 0F 94 C0 03 C7 03 C6 89 41 08 3B 41 0C 7E 07 8B D7 E8 ?? ?? ?? ?? 85 FF 49 8B C6 48 8B CF 48 8B D5 0F 95 C0 48 2B C8 48 8B 03 48 8D 1C 36 4C 8B C3 48 8D 3C 48 48 8B CF E8 ?? ?? ?? ?? 48 8B 6C 24 48 66 44 89 34 3B 4C 8B 74 24 38 48 8B 7C 24 30 48 8B 5C 24 40 48 83 C4 20 5E C3" // Universal
@@ -80,7 +82,7 @@ impl FString {
     /// violation. A header whose length is negative, exceeds its capacity or is implausibly large
     /// is rejected before anything is allocated.
     pub fn copy_to_string(&self) -> Result<String, FStringCopyError> {
-        self.copy_to_string_bounded(1 << 20)
+        self.copy_to_string_bounded(MAX_STRING_STORAGE_LIMIT)
     }
 
     /// Copy at most `max_code_units` native storage units, including a terminator.
@@ -93,14 +95,13 @@ impl FString {
             num: i32,
             max: i32,
         }
-        const MAX_CODE_UNITS: i32 = 1 << 20;
 
         let header = crate::Chivalry2::Engine::FMemory::try_read(self as *const Self as *const Header)
             .ok_or(FStringCopyError::MemoryReadFailed)?;
         if header.num == 0 || header.data.is_null() {
             return Err(FStringCopyError::NullOrEmptyBuffer);
         }
-        if header.num < 0 || header.num > header.max || header.num > MAX_CODE_UNITS {
+        if header.num < 0 || header.num > header.max || header.num as usize > MAX_STRING_STORAGE_LIMIT {
             return Err(FStringCopyError::ImplausibleHeader);
         }
         let utf16_len = header.num as usize;

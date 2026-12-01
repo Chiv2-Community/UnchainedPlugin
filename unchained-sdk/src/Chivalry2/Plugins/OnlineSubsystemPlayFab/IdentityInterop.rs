@@ -6,6 +6,9 @@ use std::{
     ffi::c_void,
     sync::atomic::{AtomicI32, Ordering},
 };
+// UTF-16 units; native storage includes the terminator.
+const AUTH_TOKEN_CONTENT_LIMIT: usize = 8 * 1024;
+const AUTH_TOKEN_STORAGE_LIMIT: usize = AUTH_TOKEN_CONTENT_LIMIT + 1;
 
 define_pattern_resolver!(PlayFabJoinInterop__ConfirmJoin, [
     "48 89 5C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 00 FF FF FF 48 81 EC 00 02 00 00 48 8B 05 E2 83 4F 04 48 33 C4 48 89 85 F0 00 00 00 48 8B 85 60 01 00 00 33 F6 4D 8B F0"
@@ -122,7 +125,9 @@ impl OnlineIdentity {
         unsafe {
             self.0.object.cast::<OnlineIdentityView>().GetAuthToken(&mut text, 0);
         }
-        text.copy_to_string_bounded(8193).ok().filter(|value| !value.is_empty())
+        text.copy_to_string_bounded(AUTH_TOKEN_STORAGE_LIMIT)
+            .ok()
+            .filter(|value| !value.is_empty())
     }
     /// Use the verified FString overload at +0x100 (not the byte-buffer overload).
     pub unsafe fn create_player_id(&self, value: &str) -> Option<OnlinePlayerId> {

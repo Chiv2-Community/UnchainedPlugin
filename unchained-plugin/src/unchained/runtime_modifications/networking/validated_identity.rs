@@ -1,5 +1,6 @@
 //! Signed client joins and connection-bound native identity authority.
 //! All native reads, ID construction and completion execute on the game thread.
+use crate::unchained::features::server_browser::limits::*;
 use crate::unchained::{
     features::{
         server_browser::{join_options, join_protocol as protocol, playfab_proof},
@@ -31,7 +32,7 @@ unsafe fn signed_direct_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
     if TRAVEL_BYPASS.with(Cell::get) || url.is_null() {
         return unsafe { engine.SetClientTravel(world, url, travel_type) };
     }
-    let Ok(raw) = (unsafe { FString::copy_utf16_z_bounded(url, protocol::OPTIONS_BUDGET) }) else {
+    let Ok(raw) = (unsafe { FString::copy_utf16_z_bounded(url, JOIN_OPTIONS_CONTENT_LIMIT) }) else {
         return;
     };
     let Some(parsed) = (unsafe { protocol::destination(&raw) }) else {
@@ -42,7 +43,7 @@ unsafe fn signed_direct_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
     }
     if parsed
         .host
-        .copy_to_string_bounded(256)
+        .copy_to_string_bounded(HOST_STORAGE_LIMIT)
         .ok()
         .is_some_and(|host| host.is_empty())
         || parsed.host.is_empty()
@@ -141,7 +142,7 @@ unsafe fn confirm_identity_detour(
     });
     let mut completion = AdmissionCompletion { delegate, witness };
     let raw = unsafe { ticket.as_ref() }
-        .and_then(|value| value.copy_to_string_bounded(protocol::OPTIONS_BUDGET + 1).ok())
+        .and_then(|value| value.copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT).ok())
         .unwrap_or_default();
     let claims = protocol::admission_ticket(&raw)
         .then(|| ())
@@ -151,7 +152,7 @@ unsafe fn confirm_identity_detour(
         })
         .filter(|claims| {
             unsafe { playfab.as_ref() }
-                .and_then(|value| value.copy_to_string_bounded(65).ok())
+                .and_then(|value| value.copy_to_string_bounded(PLAYFAB_ID_STORAGE_LIMIT).ok())
                 .is_some_and(|claimed| claimed == claims.sub)
         });
     let ids = claims
@@ -261,7 +262,7 @@ pub unsafe fn intercept_travel(
         return false;
     }
     let Some(raw) =
-        (unsafe { url.as_ref() }).and_then(|value| value.copy_to_string_bounded(protocol::OPTIONS_BUDGET + 1).ok())
+        (unsafe { url.as_ref() }).and_then(|value| value.copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT).ok())
     else {
         return true;
     };
@@ -272,16 +273,20 @@ pub unsafe fn intercept_travel(
         return true;
     }
     let options = raw.find('?').map_or("", |index| &raw[index..]);
-    let Some(pairs) =
-        (unsafe { UGameplayStatics::option_pairs(&FString::from(options), protocol::OPTIONS_BUDGET, 128) })
-    else {
+    let Some(pairs) = (unsafe {
+        UGameplayStatics::option_pairs(
+            &FString::from(options),
+            JOIN_OPTIONS_CONTENT_LIMIT,
+            JOIN_OPTION_COUNT_LIMIT,
+        )
+    }) else {
         return true;
     };
     let (target, claimed) = if matches!(join_options::unique(&pairs, "PlayFabId"), Ok(None)) {
         if parsed.host.is_empty()
             || parsed
                 .host
-                .copy_to_string_bounded(256)
+                .copy_to_string_bounded(HOST_STORAGE_LIMIT)
                 .ok()
                 .is_some_and(|host| host.is_empty())
         {
@@ -294,9 +299,9 @@ pub unsafe fn intercept_travel(
                 .as_ref()
         };
         let account = state.and_then(|state| unsafe { state.playfab_oss_unique_id.to_native_string() });
-        let Some(account) =
-            account.filter(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-        else {
+        let Some(account) = account.filter(|id| {
+            !id.is_empty() && id.len() <= PLAYFAB_ID_CONTENT_LIMIT && id.bytes().all(|b| b.is_ascii_hexdigit())
+        }) else {
             swarn!("Direct join requires a local PlayFab identity; travel cancelled");
             return true;
         };

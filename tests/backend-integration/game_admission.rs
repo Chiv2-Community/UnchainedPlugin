@@ -1,5 +1,7 @@
 #[path = "../../unchained-plugin/src/unchained/features/server_browser/join_options.rs"]
 mod join_options;
+#[path = "../../unchained-plugin/src/unchained/features/server_browser/limits.rs"]
+pub mod limits;
 
 use server_browser_client_sdk::{admission::AdmissionError, admission_lease::AdmissionLease};
 
