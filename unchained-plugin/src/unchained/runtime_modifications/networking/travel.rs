@@ -21,7 +21,7 @@ pub(crate) unsafe fn client_travel_internal_detour(
         || (seamless && travel_type == 2)
     {
         #[cfg(feature = "server_registration")]
-        super::validated_identity::cancel_pending_admission();
+        super::client_admission::cancel_pending_admission();
         invalidate_world();
     }
     unsafe { this.ClientTravelInternal(url, travel_type, seamless, guid) }

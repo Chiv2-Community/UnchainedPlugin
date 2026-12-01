@@ -1,12 +1,9 @@
-use super::join_request::JoinRequest;
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::features::Mod;
 use a2s::info::Info;
 use server_browser_client::models::{Chivalry2Ports, ServerRegistrationRequest};
-use server_browser_client_sdk::{
-    admission::AdmissionError, admission_lease::AdmissionLease, models::GameAdmissionClaims,
-};
+use server_browser_client_sdk::{admission::AdmissionError, admission_lease::AdmissionLease};
 use server_browser_client_sdk::{Event, HttpTransport, Policy, Registration as SdkRegistration, RegistrationControl};
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
@@ -108,23 +105,11 @@ impl Registration {
         }
     }
 
-    pub(crate) unsafe fn consume_admission_options(
-        &self,
-        options: &str,
-    ) -> Result<GameAdmissionClaims, AdmissionError> {
+    pub(crate) fn admissions(&self) -> Result<&AdmissionLease, AdmissionError> {
         if self.shutdown.is_cancelled() || self.task.is_finished() {
             return Err(AdmissionError::KeysUnavailable);
         }
-        let request = unsafe { JoinRequest::parse(options) }.ok_or(AdmissionError::Rejected)?;
-        unsafe { request.consume(&self.admissions) }
-    }
-
-    pub(crate) unsafe fn verify_admission_options(&self, options: &str) -> Result<GameAdmissionClaims, AdmissionError> {
-        if self.shutdown.is_cancelled() || self.task.is_finished() {
-            return Err(AdmissionError::KeysUnavailable);
-        }
-        let request = unsafe { JoinRequest::parse(options) }.ok_or(AdmissionError::Rejected)?;
-        unsafe { request.verify(&self.admissions) }
+        Ok(&self.admissions)
     }
 
     /// Replace advertised active mods without waiting for an A2S refresh.
@@ -298,6 +283,31 @@ impl MetadataCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn admission_access_requires_a_running_registration() {
+        let (active_mods, _) = watch::channel(Vec::new());
+        let mut registration = Registration {
+            shutdown: CancellationToken::new(),
+            task: tokio::spawn(std::future::pending()),
+            admissions: Arc::new(AdmissionLease::default()),
+            active_mods,
+        };
+        assert!(registration.admissions().is_ok());
+        registration.shutdown.cancel();
+        assert!(matches!(
+            registration.admissions(),
+            Err(AdmissionError::KeysUnavailable)
+        ));
+        registration.task.abort();
+        let _ = (&mut registration.task).await;
+
+        registration.shutdown = CancellationToken::new();
+        assert!(matches!(
+            registration.admissions(),
+            Err(AdmissionError::KeysUnavailable)
+        ));
+    }
 
     #[tokio::test]
     async fn active_mod_updates_preserve_available_mods_without_a2s() {

@@ -66,6 +66,11 @@ credentials, parses travel options, and compares their account with verified
 
 Registration/admission coordination and periodic JWKS refresh run inside the SDK
 driver. No plugin-owned response observer or duplicate lease calculation remains.
+Registration exposes its live SDK lease; `JoinRequest` performs verification and
+consumption. A stopped or cancelled registration exposes no lease.
+`networking/client_admission.rs` owns asynchronous travel acquisition and provider
+RPC suppression. `networking/validated_identity.rs` owns synchronous host login,
+identity-RPC filtering, and native reconnect scoping.
 
 ## Native URL handling
 
@@ -121,6 +126,30 @@ its own fields. Do not log request bodies, credentials or JWTs.
 
 The admission is a short-lived bearer credential. Replay detection does not
 prevent the first use of a stolen admission.
+
+## Native ticket reuse
+
+The current Steam binary has a native unofficial-session ticket path:
+
+- Session join `0x1414be0e0` calls `GetJoinTicket` (`0x14139f8a0`) when
+  the selected result's `OFFICIAL` flag is false.
+- It reads RedpointEOS identity data and PlayFab `TBToken`. The request writes
+  a `Token` header and an `IdToken` JSON field (`0x1413aef70`, `0x1413c0c30`).
+- The response envelope contains `Success`, `Error`, `ErrorMessage`, and
+  `Data.Ticket` (`0x1413749c0`, `0x1413c0b80`). The continuation
+  `0x1414b9120` stores the ticket as `UnofficialTicket`.
+- Confirmation helper `0x1414f0c70` calls `ConfirmJoinTicket` (`0x141370340`).
+  Its serializer writes `PlayFabId`, `Ticket`, and `EosIdentity`
+  (`0x1413bf900`); request construction also writes the `Token` header.
+
+This supports reusing native ticket transport, not trusting native identity
+claims or redirecting credential-bearing requests unchanged. An adapter must
+retain SDK-owned PlayFab account-control proof, strip native credentials, and
+cover direct console `open`, which does not require a session search result.
+Native browser coverage and callable callback ABIs are not yet verified.
+Keep the shared `SetClientTravel` acquisition hook and synchronous host validation
+until those requirements are proven. No native ticket endpoints are redirected
+by this change. These addresses are evidence, not new callable bindings.
 
 ## Validation
 

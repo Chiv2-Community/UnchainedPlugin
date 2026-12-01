@@ -6,8 +6,6 @@ pub(crate) mod http;
 pub(crate) mod join_request;
 pub(crate) mod limits;
 #[cfg(feature = "server_registration")]
-pub(crate) mod playfab_proof;
-#[cfg(feature = "server_registration")]
 pub(crate) mod registration;
 #[cfg(feature = "server_registration")]
 pub(crate) mod server_metadata;

@@ -38,7 +38,11 @@ pub(crate) unsafe fn pre_login_detour(
                 .lock()
                 .ok()
                 .and_then(|registration| {
-                    unsafe { registration.as_ref()?.verify_admission_options(&options_string) }.ok()
+                    let admissions = registration.as_ref()?.admissions().ok()?;
+                    let request = unsafe {
+                        crate::unchained::features::server_browser::join_request::JoinRequest::parse(&options_string)
+                    }?;
+                    unsafe { request.verify(admissions) }.ok()
                 })
                 .is_some()
         };

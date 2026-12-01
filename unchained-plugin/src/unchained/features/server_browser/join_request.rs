@@ -30,17 +30,17 @@ impl JoinRequest {
         }
         let mut request = Self { furl };
         if !options.is_empty() {
-            let options = format!("?{options}");
+            let options = &raw[destination.len()..];
             for key in ["PlayFabId", "UnofficialTicket"] {
                 let native_key = FString::from(key);
-                if unsafe { UGameplayStatics::has_option(FString::from(options.as_str()), &native_key) } {
-                    let value = unsafe { UGameplayStatics::parse_option(FString::from(options.as_str()), &native_key) };
-                    let value = if value.is_empty() {
-                        String::new()
-                    } else {
-                        value.copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT).ok()?
-                    };
-                    unsafe { request.add_option(key, &value) };
+                if unsafe { UGameplayStatics::has_option(FString::from(options), &native_key) } {
+                    let value = unsafe { UGameplayStatics::parse_option(FString::from(options), &native_key) };
+                    let mut option = FString::from(format!("{key}=").as_str());
+                    // ParseOption returns owned native storage, including its terminator.
+                    unsafe {
+                        (&mut option as *mut FString).AppendChars(value.as_ptr(), value.len().saturating_sub(1) as i32);
+                        (&mut request.furl as *mut FURL).AddOption(option.as_ptr());
+                    }
                 }
             }
         }
