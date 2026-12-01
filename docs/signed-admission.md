@@ -31,8 +31,7 @@ signed join from issuing twice.
 - PlayFab control does not establish storefront linkage or game ownership.
   EOS/network IDs remain networking data, not authenticated authorization keys.
 
-The plugin pins admission SDK/backend revision `502e670`. The released
-`v1.3.0-alpha.3` SDK remains the registration transport.
+The plugin pins browser client and SDK revision `2b89618` together.
 
 ## Host enforcement
 
@@ -52,6 +51,24 @@ PlayFab proof exchange: account confirmation, random secrets, commitment
 publication, issuance, and bounded cleanup. The plugin supplies native local
 credentials, parses travel options, and compares their account with verified
 `sub`. Player sessions are sent only to the fixed PlayFab title endpoint.
+
+Registration/admission coordination and periodic JWKS refresh run inside the SDK
+driver. No plugin-owned response observer or duplicate lease calculation remains.
+
+## Native URL handling
+
+`UGameplayStatics::GrabOption` and `GetKeyValue` enumerate incoming options.
+The plugin rejects duplicate identity/ticket keys and validates account/token
+policy; it does not reimplement Unreal option syntax.
+
+`FURL` parses the destination and builds outgoing travel through `AddOption`
+and `ToString`. Incoming options are never passed to its constructor: `AddOption`
+silently replaces duplicate keys, and native `?-Key` handling can modify config.
+Outgoing URLs start fresh and contain only the account and admission token.
+
+Bounded FString copies, weak-object liveness checks, and typed online identity
+handles live in the native SDK. Connection association and trust decisions remain
+in the plugin.
 
 Native identity completion revalidates and atomically consumes the admission
 and rechecks session bans and the live connection/PlayerState witness.
@@ -96,14 +113,20 @@ prevent the first use of a stolen admission.
 
 ## Validation
 
-- Backend: 656 tests passed, 5 skipped, including fresh-key startup coverage.
-- Identity PR: 91 host/container tests passed under warnings-as-errors, including
-  normal backend restart, immediate registration JWKS fetch and periodic refresh.
-- SDK: full Rust checks pass, including 41 SDK unit tests in debug and release.
-  Protocol commitment tests now live beside the SDK implementation.
-- Windows builds passed with registration enabled and disabled.
 - Fresh Steam/Epic scans uniquely found session-ban patch sites
   `0x141922258`, `0x141922277`, `0x1419222d8` in helper `0x1419221d0`.
+- Identity PR: 82 host/container tests passed under warnings-as-errors, including
+  normal backend restart and SDK-driven re-registration/JWKS fetch.
+- SDK: full Rust checks pass, including 45 SDK unit tests in debug and release.
+  Protocol commitment tests now live beside the SDK implementation.
+- Windows builds passed with registration enabled and disabled.
+- Three native FString unit tests passed in an isolated Wine prefix, including
+  bounded copies and invalid/unterminated UTF-16 rejection.
+- Fresh Steam/Epic scans uniquely resolve native FURL construction (`0x1436f55b0`),
+  AddOption (`0x1436fbb40`), ToString (`0x14371ebd0`), GrabOption (`0x1432e1e70`),
+  and GetKeyValue (`0x1432df7e0`). Each is a PE unwind function entry.
+- Native URL binding behavior still needs live game validation; host tests cover
+  policy over engine-parsed pairs, not execution of engine parsing.
 - Binary SHA-256:
   - Steam: `d82b5eaa122aaee15366499bbce34e325741fecd06d6b7b5490fc650b5afb48b`
   - Epic: `43f864ae0c7af4f14b995ca4d59a17cdeed67ff66b7978a67831ff4066a6fd48`
@@ -129,7 +152,7 @@ image and entrypoint, including its automatic process-local signing keys.
 It tests HTTP registration and verifies that restart changes the JWKS and
 registration UUID. SDK/unit tests cover signed tokens, claims and replay without
 provider credentials. CI builds the backend's own Dockerfile at the pinned SDK
-revision `502e670`; there is no
+revision `2b89618`; there is no
 separate admission service, Dockerfile, or startup wrapper.
 
 With that backend revision checked out locally:

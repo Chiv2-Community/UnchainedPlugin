@@ -90,33 +90,45 @@ impl Drop for OnlineSharedPtr {
         }
     }
 }
-impl OnlineSharedPtr {
+/// Owned identity-interface handle, distinct from a unique-player-ID handle.
+/// Rust ownership wrapper; not a declaration of native object layout.
+pub struct OnlineIdentity(OnlineSharedPtr);
+
+/// Owned unique-player-ID handle. Keep on the game thread.
+pub struct OnlinePlayerId(OnlineSharedPtr);
+
+impl OnlinePlayerId {
+    pub fn as_shared_ptr(&self) -> &OnlineSharedPtr {
+        &self.0
+    }
+}
+
+impl OnlineIdentity {
     /// Get identity interface; callers must have initialized native bindings.
-    pub unsafe fn identity(subsystem: &str) -> Option<Self> {
+    pub unsafe fn get(subsystem: &str) -> Option<Self> {
         let name = unsafe { FName::new(&FString::from(subsystem)) };
         let subsystem = unsafe { PlayFabJoinInterop::GetSubsystem(&name) };
         if subsystem.is_null() {
             return None;
         }
-        let mut output = Self::default();
+        let mut output = OnlineSharedPtr::default();
         unsafe {
             subsystem.GetIdentityInterface(&mut output);
         }
-        (!output.object.is_null()).then_some(output)
+        (!output.object.is_null()).then_some(Self(output))
     }
     pub unsafe fn auth_token(&self) -> Option<String> {
         let mut text = FString::new();
         unsafe {
-            self.object.cast::<OnlineIdentityView>().GetAuthToken(&mut text, 0);
+            self.0.object.cast::<OnlineIdentityView>().GetAuthToken(&mut text, 0);
         }
-        text.copy_to_string().ok().filter(|value| !value.is_empty())
+        text.copy_to_string_bounded(8193).ok().filter(|value| !value.is_empty())
     }
     /// Use the verified FString overload at +0x100 (not the byte-buffer overload).
-    pub unsafe fn create_id(subsystem: &str, value: &str) -> Option<Self> {
-        let identity = unsafe { Self::identity(subsystem) }?;
-        let mut output = Self::default();
+    pub unsafe fn create_player_id(&self, value: &str) -> Option<OnlinePlayerId> {
+        let mut output = OnlineSharedPtr::default();
         unsafe {
-            identity
+            self.0
                 .object
                 .cast::<OnlineIdentityView>()
                 .CreateUniquePlayerId(&mut output, &FString::from(value));
@@ -126,7 +138,7 @@ impl OnlineSharedPtr {
             return None;
         }
         let actual = unsafe { id.to_native_string() };
-        (actual == value).then_some(output)
+        (actual == value).then_some(OnlinePlayerId(output))
     }
 }
 

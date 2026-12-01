@@ -1,12 +1,5 @@
 //! Player admission, bans, and connection lifecycle.
 
-use unchained_sdk::Chivalry2::Engine::AController;
-use unchained_sdk::Chivalry2::Engine::FString;
-use unchained_sdk::Chivalry2::Engine::FStringCopyError;
-use unchained_sdk::Chivalry2::Engine::FUniqueNetIdRepl;
-use unchained_sdk::Chivalry2::Engine::PlayerFlags;
-use unchained_sdk::Chivalry2::TBL::ATBLGameMode;
-use unchained_sdk::Chivalry2::Engine::Runtime::Engine::Engine::GameEngine::AllowAlternateBackend;
 use crate::unchained::events::models::{GameEvent, Join, Leave};
 use crate::unchained::features::events::EVENT_SYSTEM;
 #[cfg(feature = "server_registration")]
@@ -14,6 +7,13 @@ use crate::unchained::features::server_browser::http;
 use crate::unchained::tools::hook_globals::cli_args;
 use crate::unchained::tools::hook_globals::globals;
 use unchained_macros_core::{register_patch, Patch};
+use unchained_sdk::Chivalry2::Engine::AController;
+use unchained_sdk::Chivalry2::Engine::FString;
+use unchained_sdk::Chivalry2::Engine::FStringCopyError;
+use unchained_sdk::Chivalry2::Engine::FUniqueNetIdRepl;
+use unchained_sdk::Chivalry2::Engine::PlayerFlags;
+use unchained_sdk::Chivalry2::Engine::Runtime::Engine::Engine::GameEngine::AllowAlternateBackend;
+use unchained_sdk::Chivalry2::TBL::ATBLGameMode;
 
 #[unchained_macros_core::bind_func_detour(ATBLGameMode::PreLogin)]
 pub(crate) unsafe fn pre_login_detour(
@@ -25,8 +25,7 @@ pub(crate) unsafe fn pre_login_detour(
 ) {
     let this_ptr = this;
     let options_string = unsafe { options.as_ref() }
-        .filter(|o| cli_args().no_validate_players || o.len() <= 16 * 1024 + 1)
-        .and_then(|o| o.copy_to_string().ok())
+        .and_then(|o| o.copy_to_string_bounded(16 * 1024 + 1).ok())
         .unwrap_or_else(|| "<empty-string>".to_string());
 
     if !cli_args().no_validate_players {
@@ -34,7 +33,7 @@ pub(crate) unsafe fn pre_login_detour(
         let accepted = {
             // Verify against cached keys/lease now; consume only at completion.
             let claims = globals().registration.lock().ok().and_then(|registration| {
-                registration.as_ref()?.verify_admission_options(&options_string).ok()
+                unsafe { registration.as_ref()?.verify_admission_options(&options_string) }.ok()
             });
             match claims {
                 Some(claims) => match unsafe { super::session_bans::is_banned(this, &claims.sub) } {
@@ -61,20 +60,14 @@ pub(crate) unsafe fn pre_login_detour(
         }
     }
 
-    if !cfg!(feature = "server_registration")
-        || !cli_args().use_backend_banlist
-        || address.is_null()
-    {
+    if !cfg!(feature = "server_registration") || !cli_args().use_backend_banlist || address.is_null() {
         let result = unsafe { this_ptr.PreLogin(options, address, unique_id, error_message) };
         if !error_message.is_null() && !(*error_message).is_empty() {
             return result;
         }
 
         let display_name = resolve_player_display_name(&options_string);
-        sinfo!(
-            "Player '{}' joined (backend banlist disabled)",
-            display_name
-        );
+        sinfo!("Player '{}' joined (backend banlist disabled)", display_name);
         EVENT_SYSTEM
             .game_event_publisher
             .publish(GameEvent::JoinEvent(Join { name: display_name }));
@@ -167,24 +160,19 @@ pub(crate) unsafe fn logout_detour(this: *mut ATBLGameMode, exiting_player: *mut
 #[register_patch(AllowAlternateBackend)]
 static ALLOW_ALTERNATE_BACKEND: Patch = Patch::bytes(0x4D, &[0x90, 0xE9]);
 
-/// Extracts a value from UE4 options strings of the form `?Key1=Val1?Key2=Val2`.
-fn extract_option_value<'a>(options: &'a str, key: &str) -> Option<&'a str> {
-    let search = format!("?{}=", key);
-    let start = options.find(&search)? + search.len();
-    let rest = &options[start..];
-    let end = rest.find('?').unwrap_or(rest.len());
-    let value = &rest[..end];
-    if value.is_empty() {
-        None
-    } else {
-        Some(value)
-    }
-}
-
 fn resolve_player_display_name(options: &str) -> String {
-    extract_option_value(options, "Name")
-        .or_else(|| extract_option_value(options, "PlayFabId"))
-        .map(String::from)
+    // Engine option enumeration preserves duplicates; ambiguous display fields
+    // are not selected arbitrarily for audit output.
+    let native = FString::from(options);
+    unsafe { unchained_sdk::Chivalry2::Engine::UGameplayStatics::option_pairs(&native, 16 * 1024, 128) }
+        .and_then(|pairs| {
+            let unique = |key: &str| {
+                let mut matches = pairs.iter().filter(|(name, _)| name.eq_ignore_ascii_case(key));
+                let (_, value) = matches.next()?;
+                (matches.next().is_none() && !value.is_empty()).then(|| value.clone())
+            };
+            unique("Name").or_else(|| unique("PlayFabId"))
+        })
         .unwrap_or_else(|| "Error: Player name and identifier unknown".to_string())
 }
 
@@ -221,9 +209,7 @@ impl LeaveNameResolutionError {
     fn as_str(self) -> &'static str {
         match self {
             LeaveNameResolutionError::NullController => "Logout received null AController pointer",
-            LeaveNameResolutionError::NullPlayerState => {
-                "Logout controller had null PlayerState pointer"
-            }
+            LeaveNameResolutionError::NullPlayerState => "Logout controller had null PlayerState pointer",
             LeaveNameResolutionError::PlayerNameCopyFailed(error) => error.as_str(),
             LeaveNameResolutionError::EmptyPlayerName => "Logout PlayerState name was empty",
         }
@@ -233,11 +219,9 @@ impl LeaveNameResolutionError {
 fn resolve_leave_name_from_controller(
     exiting_player: *mut AController,
 ) -> Result<Option<String>, LeaveNameResolutionError> {
-    let controller =
-        unsafe { exiting_player.as_ref() }.ok_or(LeaveNameResolutionError::NullController)?;
+    let controller = unsafe { exiting_player.as_ref() }.ok_or(LeaveNameResolutionError::NullController)?;
 
-    let player_state = unsafe { controller.player_state.as_ref() }
-        .ok_or(LeaveNameResolutionError::NullPlayerState)?;
+    let player_state = unsafe { controller.player_state.as_ref() }.ok_or(LeaveNameResolutionError::NullPlayerState)?;
 
     if player_state.player_flags.contains(PlayerFlags::IS_A_BOT) {
         return Ok(None);

@@ -80,6 +80,12 @@ impl FString {
     /// violation. A header whose length is negative, exceeds its capacity or is implausibly large
     /// is rejected before anything is allocated.
     pub fn copy_to_string(&self) -> Result<String, FStringCopyError> {
+        self.copy_to_string_bounded(1 << 20)
+    }
+
+    /// Copy at most `max_code_units` native storage units, including a terminator.
+    /// The header is copied before validating the limit or allocating the buffer.
+    pub fn copy_to_string_bounded(&self, max_code_units: usize) -> Result<String, FStringCopyError> {
         #[derive(Clone, Copy)]
         #[repr(C)]
         struct Header {
@@ -98,6 +104,9 @@ impl FString {
             return Err(FStringCopyError::ImplausibleHeader);
         }
         let utf16_len = header.num as usize;
+        if utf16_len > max_code_units {
+            return Err(FStringCopyError::LimitExceeded);
+        }
         let utf16_ptr = header.data;
 
         let byte_len = utf16_len
@@ -128,6 +137,38 @@ impl FString {
         String::from_utf16(trimmed_utf16).map_err(|_| FStringCopyError::Utf16DecodeFailed)
     }
 
+    /// Copy a terminated native UTF-16 argument without an unbounded pointer scan.
+    /// `max_code_units` bounds content; the following terminator is also read.
+    ///
+    /// # Safety
+    /// `text` must identify the intended native string. Call while its storage
+    /// cannot change or be freed. Readability checks do not establish ownership.
+    pub unsafe fn copy_utf16_z_bounded(text: *const TCHAR, max_code_units: usize) -> Result<String, FStringCopyError> {
+        if text.is_null() {
+            return Err(FStringCopyError::NullOrEmptyBuffer);
+        }
+        let mut units = Vec::new();
+        for index in 0..=max_code_units {
+            let address = (text as usize)
+                .checked_add(
+                    index
+                        .checked_mul(std::mem::size_of::<TCHAR>())
+                        .ok_or(FStringCopyError::LengthOverflow)?,
+                )
+                .ok_or(FStringCopyError::LengthOverflow)?;
+            let unit = crate::Chivalry2::Engine::FMemory::try_read(address as *const TCHAR)
+                .ok_or(FStringCopyError::MemoryReadFailed)?;
+            if unit == 0 {
+                return String::from_utf16(&units).map_err(|_| FStringCopyError::Utf16DecodeFailed);
+            }
+            if index == max_code_units {
+                return Err(FStringCopyError::LimitExceeded);
+            }
+            units.push(unit);
+        }
+        Err(FStringCopyError::LimitExceeded)
+    }
+
     #[unchained_macros_core::bind_resolved_func(FString__Find)]
     pub unsafe fn Find(
         self: *const Self,
@@ -156,6 +197,7 @@ pub enum FStringCopyError {
     PartialRead,
     Utf16DecodeFailed,
     ImplausibleHeader,
+    LimitExceeded,
 }
 
 impl FStringCopyError {
@@ -163,6 +205,7 @@ impl FStringCopyError {
         match self {
             FStringCopyError::NullOrEmptyBuffer => "FString had null or empty backing buffer",
             FStringCopyError::LengthOverflow => "FString backing length overflowed byte conversion",
+            FStringCopyError::LimitExceeded => "Native string exceeded the caller's copy limit",
             FStringCopyError::MemoryReadFailed => "FString backing memory copy failed",
             FStringCopyError::PartialRead => "FString backing memory copy was partial",
             FStringCopyError::Utf16DecodeFailed => "FString UTF-16 decode failed",
@@ -222,5 +265,33 @@ mod tests {
         assert_eq!(string.as_slice(), buffer);
         assert_eq!(string.to_string(), "A🦀");
         assert_eq!(string.copy_to_string().unwrap(), "A🦀");
+        assert_eq!(string.copy_to_string_bounded(buffer.len()).unwrap(), "A🦀");
+        assert!(matches!(
+            string.copy_to_string_bounded(buffer.len() - 1),
+            Err(FStringCopyError::LimitExceeded)
+        ));
+        assert_eq!(
+            unsafe { FString::copy_utf16_z_bounded(buffer.as_ptr(), buffer.len() - 1) }.unwrap(),
+            "A🦀"
+        );
+        assert!(matches!(
+            unsafe { FString::copy_utf16_z_bounded(buffer.as_ptr(), 1) },
+            Err(FStringCopyError::LimitExceeded)
+        ));
+    }
+
+    #[test]
+    fn bounded_utf16_copy_rejects_invalid_or_unterminated_input() {
+        let invalid = [0xd800, 0];
+        assert!(matches!(
+            unsafe { FString::copy_utf16_z_bounded(invalid.as_ptr(), 1) },
+            Err(FStringCopyError::Utf16DecodeFailed)
+        ));
+        let unterminated = [65, 66];
+        assert!(matches!(
+            unsafe { FString::copy_utf16_z_bounded(unterminated.as_ptr(), 1) },
+            Err(FStringCopyError::LimitExceeded)
+        ));
+        assert!(unsafe { FString::copy_utf16_z_bounded(std::ptr::null(), 1) }.is_err());
     }
 }

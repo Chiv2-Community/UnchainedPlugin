@@ -8,10 +8,6 @@ mod a2s_query;
 #[cfg(feature = "server_registration")]
 pub(crate) mod registration;
 #[cfg(feature = "server_registration")]
-pub(crate) mod admission;
-#[cfg(feature = "server_registration")]
-pub(crate) mod admission_transport;
-#[cfg(feature = "server_registration")]
 pub(crate) mod join_options;
 #[cfg(feature = "server_registration")]
 pub(crate) mod join_protocol;
