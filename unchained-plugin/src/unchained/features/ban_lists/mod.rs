@@ -52,6 +52,7 @@ struct State {
     pending: Vec<(u64, Change)>,
     next: u64,
     error: Option<String>,
+    warnings: Vec<String>,
     ready: bool,
 }
 
@@ -74,6 +75,7 @@ pub struct Snapshot {
     pub entries: Vec<Entry>,
     pub pending: usize,
     pub error: Option<String>,
+    pub warnings: Vec<String>,
 }
 
 pub struct BanStore {
@@ -86,7 +88,7 @@ pub struct BanStore {
 
 impl BanStore {
     pub fn start(directory: PathBuf, suffix: &str) -> Result<Self, String> {
-        Self::start_with_reporter(directory, suffix, |_| {})
+        Self::start_with_reporter(directory, suffix, |message| log::error!("{message}"))
     }
 
     pub fn start_with_reporter(directory: PathBuf, suffix: &str, report: fn(&str)) -> Result<Self, String> {
@@ -126,8 +128,11 @@ impl BanStore {
                         let result = files::update(&directory, &filename, &changes);
                         let mut state = worker_state.lock().unwrap_or_else(|p| p.into_inner());
                         let previous_error = state.error.clone();
+                        let previous_warnings = state.warnings.clone();
                         match result {
-                            Ok(entries) => {
+                            Ok(updated) => {
+                                let entries = updated.entries;
+                                state.warnings = updated.warnings;
                                 state.active.clear();
                                 for entry in &entries {
                                     let id = entry.ban.playfab_id().to_owned();
@@ -147,9 +152,22 @@ impl BanStore {
                             }
                         }
                         let current_error = state.error.clone();
+                        let current_warnings = state.warnings.clone();
                         drop(state);
                         if previous_error != current_error {
-                            report(current_error.as_deref().unwrap_or("Ban-list synchronization restored"));
+                            if let Some(error) = current_error.as_deref() {
+                                report(error);
+                            } else {
+                                log::info!("Ban-list synchronization restored");
+                            }
+                        }
+                        if previous_warnings != current_warnings {
+                            for warning in &current_warnings {
+                                report(warning);
+                            }
+                            if current_warnings.is_empty() {
+                                log::info!("Malformed ban-list lines repaired");
+                            }
                         }
                         dirty = false;
                         refreshed = Instant::now();
@@ -265,6 +283,7 @@ impl BanStore {
         Ok(Snapshot {
             entries: files::entries(&files),
             pending: state.pending.len(),
+            warnings: state.warnings.clone(),
             error: state
                 .error
                 .clone()
