@@ -7,7 +7,9 @@
 pub struct AActor {
     #[inherit]
     pub base: crate::Chivalry2::Engine::UObject,
-    _private: [u8; 0x230],
+    _padding_to_owner: [u8; 0xC0],
+    pub owner: *mut AActor, // 0x00E8
+    _remaining: [u8; 0x168],
 }
 
 // SAFETY: This repr(C) layout models the native class prefix at offset zero.

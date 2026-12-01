@@ -5,8 +5,8 @@ use tabled::{
 };
 use unchained_sdk::Chivalry2::{
     Engine::{
-        APlayerController, ENetMode, FName, FString, FWindowsPlatformApplicationMisc, UClass, UIpConnection,
-        UIpNetDriver, ULocalPlayer, UObject, UObjectType, UWorld,
+        APlayerController, ENetMode, FName, FString, FWindowsPlatformApplicationMisc, UIpConnection, UIpNetDriver,
+        ULocalPlayer, UObjectType, UWorld,
     },
     TBL::{ATBLGameState, ATBLPlayerController, ATBLPlayerState},
 };
@@ -87,22 +87,8 @@ unsafe fn player_output(world: Option<&UWorld>) -> String {
 }
 
 unsafe fn player_ip(player: &ATBLPlayerState) -> Option<String> {
-    // PlayerState's Owner is its controller. Resolve the reflected field rather
-    // than hard-coding an AActor offset. SavedNetworkAddress truncates IPv6.
-    let object = player as *const ATBLPlayerState as *const UObject;
-    let class = (*object).uobject_base_utility.uobject_base.class_private;
-    let owner = UClass::find_property(class, "Owner")?;
-    let size = (*class).ustruct.properties_size.max(0) as usize;
-    if owner.type_name != "ObjectProperty" || owner.offset.checked_add(std::mem::size_of::<*mut UObject>())? > size {
-        return None;
-    }
-    let owner = object
-        .cast::<u8>()
-        .add(owner.offset)
-        .cast::<*mut UObject>()
-        .read_unaligned();
-    let controller = APlayerController::from_ptr(owner)?;
-    let connection = UIpConnection::from_ptr(controller.player)?;
+    let controller = player.base.player_controller()?;
+    let connection = controller.ip_connection()?;
     Some(connection.remote_addr.as_ref()?.to_native_string(false))
 }
 
