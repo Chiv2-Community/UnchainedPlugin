@@ -15,6 +15,18 @@ pub struct Identity {
 pub struct ForcedExpiration {
     pub expired_by: Identity,
     pub date: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl ForcedExpiration {
+    pub(super) fn normalize(&mut self) -> Result<(), &'static str> {
+        self.expired_by.normalize()?;
+        if self.reason.as_ref().is_some_and(|reason| reason.len() > 4096) {
+            return Err("unban reason exceeds limit");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +73,7 @@ impl Ban {
         self.offender.normalize()?;
         self.banned_by.normalize()?;
         if let Some(forced) = &mut self.forced_expiration {
-            forced.expired_by.normalize()?;
+            forced.normalize()?;
             if forced.date < self.time_of_ban {
                 return Err("forced expiration precedes ban creation");
             }

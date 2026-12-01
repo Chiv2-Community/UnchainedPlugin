@@ -23,30 +23,36 @@ Unban adds this field to each matching active ban, across all loaded files:
       "playfab_id": "ABC123",
       "network_id": "network-id-at-unban"
     },
-    "date": "2026-11-30T12:00:00Z"
+    "date": "2026-11-30T12:00:00Z",
+    "reason": "Appeal accepted"
   }
 }
 ```
 
 - Preserve the original expiration, duration, reason, and banning actor.
+- The optional unban reason belongs in `forced_expiration.reason`, not the
+  original ban's `reason`. Its limit is 4096 UTF-8 bytes, matching ban reasons.
 - Enforcement ends at the earlier of `expiration` and `forced_expiration.date`.
 - Console unbans use `Server Console` with null player IDs.
 - Do not overwrite an existing completed unban or clear a newer ban.
 - Background atomic replacements notify other servers. External edits are
   watched too; restart reloads the same audit records.
-- Detail tables include the unbanning actor's name, PlayFab/network IDs, and date.
+- Detail tables include the unbanning actor's name, PlayFab/network IDs, date,
+  and unban reason.
 
 ## Native integration plan
 
-Reuse the built-in `UnbanById <PlayFab ID>` command; no separate unban command
-is needed. The analyzed Steam binary's reflected exec at `0x141c3c7f0` calls
+Reuse the built-in command name, extending plugin dispatch to accept
+`UnbanById <PlayFab ID> [reason]`. Native `UnbanById` accepts only the ID;
+the plugin must capture the optional reason before native parsing discards it.
+The analyzed Steam binary's reflected exec at `0x141c3c7f0` calls
 the implementation at `0x14196a6a0`. Native behavior only edits the community
 server list when community mode is enabled.
 
 - Resolve and hook that implementation for the shared store, including ordinary
   hosts. Preserve the native remote-admin permission boundary.
 - Capture the verified invoking moderator, or the console identity for local
-  console/RCON. Pass that snapshot to `BanStore::unban`.
+  console/RCON. Pass that snapshot and the optional reason to `BanStore::unban`.
 - Wire startup to `files::directory(args.ban_list_folder.as_deref())`; watch and
   write only that selected directory.
 - Replace native-only ban lookup with the store's effective-expiration checks.

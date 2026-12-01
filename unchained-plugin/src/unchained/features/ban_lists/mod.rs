@@ -204,17 +204,19 @@ impl BanStore {
         self.queue(Change::Ban(ban))
     }
 
-    pub fn unban(&self, playfab_id: &str, mut expired_by: Identity) -> Result<(), String> {
+    pub fn unban(&self, playfab_id: &str, expired_by: Identity, reason: Option<String>) -> Result<(), String> {
         if playfab_id.is_empty() || playfab_id.len() > 64 || !playfab_id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Invalid PlayFab ID".into());
         }
-        expired_by.normalize()?;
+        let mut forced_expiration = ForcedExpiration {
+            expired_by,
+            date: Utc::now(),
+            reason,
+        };
+        forced_expiration.normalize()?;
         self.queue(Change::Unban {
             playfab_id: playfab_id.to_ascii_uppercase(),
-            forced_expiration: ForcedExpiration {
-                expired_by,
-                date: Utc::now(),
-            },
+            forced_expiration,
         })
     }
 
