@@ -1,13 +1,13 @@
 //! Replace native ticket acquisition; retain the native weak completion and travel lifecycle.
 use crate::unchained::{
-    features::auth::{self, continuation, AdmissionProof, JoinRequest},
+    features::auth::{self, continuation, AdmissionProof},
     tools::hook_globals::cli_args,
 };
 use std::net::{IpAddr, SocketAddr};
 use unchained_sdk::Chivalry2::{
     Engine::TSharedPtrIHttpRequest,
     Plugins::OnlineSubsystemPlayFab::{
-        JoinTicketInterop::{game_session_ticket, JoinTicketDelegate},
+        JoinTicketInterop::JoinTicketDelegate,
         OpenAPIMerged::OpenAPIClientApi::{GenericRequest, OpenAPIClientAPI},
     },
 };
@@ -26,28 +26,18 @@ unsafe fn get_join_ticket_detour(
     }
     // Native caller checks for an empty request and reports join failure itself.
     unsafe { result.cast::<[usize; 2]>().write([0; 2]) };
-    let (delegate, proof) = match unsafe { prepare_join(api, request, delegate) } {
-        Ok(join) => join,
-        Err(error) => {
-            swarn!("Aborting: {error}");
-            return result;
-        }
-    };
-    unsafe {
-        continuation::start_native(proof, delegate, || {
-            // The caller requires a request handle; never submit this request.
-            api.CreateHttpRequest(result, request);
-            *result.cast::<usize>() != 0
-        });
+    if let Err(error) = unsafe { start_join(api, result, request, delegate) } {
+        swarn!("Aborting: {error}");
     }
     result
 }
 
-unsafe fn prepare_join(
+unsafe fn start_join(
     api: *mut OpenAPIClientAPI,
+    result: *mut TSharedPtrIHttpRequest,
     request: *mut GenericRequest,
     delegate: *mut JoinTicketDelegate,
-) -> Result<(JoinTicketDelegate, AdmissionProof), &'static str> {
+) -> Result<(), &'static str> {
     if api.is_null() || request.is_null() {
         return Err("Null native API or request");
     }
@@ -60,25 +50,14 @@ unsafe fn prepare_join(
         .map_err(|_| "Native join destination is not an IP address")?;
     let account = unsafe { auth::local_account() }.ok_or("Local PlayFab account unavailable")?;
     let proof = unsafe { AdmissionProof::new(SocketAddr::new(ip, port), &account) }?;
-    Ok((delegate, proof))
-}
-
-/// Native ownership selects the transport path; host verification remains authoritative.
-pub(super) unsafe fn owns_admission(request: &JoinRequest) -> bool {
-    let Some(target) = request.target() else {
-        return false;
-    };
-    let Ok(Some(ticket)) = (unsafe { request.ticket() }) else {
-        return false;
-    };
-    if !server_browser_client_sdk::playfab::admission_ticket(&ticket) {
-        return false;
+    unsafe {
+        continuation::start_native(proof, delegate, || {
+            // The caller requires a request handle; never submit this request.
+            api.CreateHttpRequest(result, request);
+            *result.cast::<usize>() != 0
+        });
     }
-    let Some((address, current_ticket)) = (unsafe { game_session_ticket() }) else {
-        return false;
-    };
-    ticket == current_ticket
-        && unsafe { JoinRequest::parse(&address) }.and_then(|current| current.target()) == Some(target)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -103,7 +82,15 @@ mod tests {
 
     #[test]
     fn preparation_rejects_null_inputs_before_native_access() {
-        let result = unsafe { prepare_join(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+        let mut output = [0usize; 2];
+        let result = unsafe {
+            start_join(
+                std::ptr::null_mut(),
+                output.as_mut_ptr().cast(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
         assert_eq!(result.err(), Some("Null native API or request"));
     }
 }

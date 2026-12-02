@@ -22,7 +22,7 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
         None => return,
         Some(request) if request.is_local() => {}
         Some(_) if crate::NATIVE_READY.get() != Some(&true) || world.is_null() || travel_type > 2 => return,
-        Some(request) if unsafe { super::native_ticket::owns_admission(&request) } => {}
+        Some(request) if unsafe { request.matches_native_session() } => {}
         Some(request) => {
             return unsafe { acquire_admission(engine, world, &request) };
         }

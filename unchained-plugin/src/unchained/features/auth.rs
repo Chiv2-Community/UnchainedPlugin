@@ -73,6 +73,23 @@ pub(crate) struct JoinRequest {
 }
 
 impl JoinRequest {
+    /// Select native travel only for the current session's ticket and destination.
+    /// # Safety
+    /// Native URL and PlayFab bindings must be initialized; game-thread only.
+    pub(crate) unsafe fn matches_native_session(&self) -> bool {
+        use unchained_sdk::Chivalry2::Plugins::OnlineSubsystemPlayFab::JoinTicketInterop::game_session_ticket;
+
+        let Some(target) = self.target() else { return false };
+        let Ok(Some(ticket)) = (unsafe { self.ticket() }) else {
+            return false;
+        };
+        admission_ticket(&ticket)
+            && unsafe { game_session_ticket() }.is_some_and(|(address, current_ticket)| {
+                ticket == current_ticket
+                    && unsafe { Self::parse(&address) }.and_then(|current| current.target()) == Some(target)
+            })
+    }
+
     /// # Safety
     /// `url` must be the live native travel string; the `parse` contract applies.
     pub unsafe fn from_travel_url(url: *const u16) -> Option<Self> {
