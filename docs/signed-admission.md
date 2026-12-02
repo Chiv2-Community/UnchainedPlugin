@@ -70,9 +70,9 @@ Registration/admission coordination and periodic JWKS refresh run inside the SDK
 driver. No plugin-owned response observer or duplicate lease calculation remains.
 Registration exposes its live SDK lease; `JoinRequest` performs verification and
 consumption. A stopped or cancelled registration exposes no lease.
-`servertravel/client/native_ticket.rs` replaces native unofficial-ticket acquisition.
-`servertravel/client/client_admission.rs` owns asynchronous fallback acquisition and provider
-RPC suppression. `servertravel/server/validated_identity.rs` owns synchronous host login,
+`travel/client/native_ticket.rs` replaces native unofficial-ticket acquisition.
+`travel/client/admission.rs` owns asynchronous fallback acquisition and provider
+RPC suppression. `travel/server/validated_identity.rs` owns synchronous host login,
 identity-RPC filtering, and native reconnect scoping.
 
 ## Native URL handling

@@ -17,5 +17,5 @@ pub mod loose_assets;
 pub mod messages;
 pub mod ownership_overrides;
 pub mod pak_mount;
-pub mod servertravel;
+pub mod travel;
 pub mod unchained_integration;

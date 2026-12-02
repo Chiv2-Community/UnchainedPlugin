@@ -31,7 +31,7 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
             return unsafe { acquire_admission(engine, world, &request, travel_type) };
         }
     }
-    super::travel::invalidate_world();
+    super::world::invalidate_world();
     unsafe { engine.SetClientTravel(world, url, travel_type) };
 }
 
@@ -65,6 +65,19 @@ thread_local! {
     static PENDING: RefCell<Pending> = const { RefCell::new(Pending::Idle) };
 }
 
+impl Pending {
+    fn reserve(self) -> bool {
+        PENDING.with_borrow_mut(|slot| {
+            if !matches!(slot, Pending::Idle) {
+                swarn!("Admission acquisition already pending");
+                return false;
+            }
+            *slot = self;
+            true
+        })
+    }
+}
+
 pub(super) unsafe fn local_account() -> Option<String> {
     let world = globals().world()?;
     let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
@@ -85,33 +98,23 @@ pub(super) struct AdmissionProof {
     credential: String,
 }
 
-pub(super) struct GrantedAdmission {
+struct GrantedAdmission {
     target: SocketAddr,
     account: String,
-    pub(super) ticket: String,
+    ticket: String,
 }
 
 impl AdmissionProof {
     pub(super) unsafe fn start_native(self, delegate: JoinTicketDelegate, create_request: impl FnOnce() -> bool) {
-        if self.reserve(Pending::Native(delegate)) {
-            if create_request() {
-                sinfo!("Native join-ticket acquisition replaced with SDK account-control proof");
-                self.spawn();
-            } else {
-                PENDING.take();
-            }
+        if !Pending::Native(delegate).reserve() {
+            return;
         }
-    }
-
-    fn reserve(&self, completion: Pending) -> bool {
-        PENDING.with_borrow_mut(|slot| {
-            if !matches!(slot, Pending::Idle) {
-                swarn!("Admission acquisition already pending");
-                return false;
-            }
-            *slot = completion;
-            true
-        })
+        if !create_request() {
+            PENDING.take();
+            return;
+        }
+        sinfo!("Native join-ticket acquisition replaced with SDK account-control proof");
+        self.spawn();
     }
 
     fn spawn(self) {
@@ -145,7 +148,7 @@ impl AdmissionProof {
         })
     }
 
-    pub(super) async fn issue(self) -> Option<GrantedAdmission> {
+    async fn issue(self) -> Option<GrantedAdmission> {
         let result = server_browser_client_sdk::playfab::issue_admission(
             &self.backend,
             self.target,
@@ -193,7 +196,7 @@ impl PreparedTravel {
             .and_then(|request| unsafe { request.to_url() })
             .ok_or("Unable to construct validated travel URL")?;
         sinfo!("Resuming validated client travel");
-        super::travel::invalidate_world();
+        super::world::invalidate_world();
         // Resume the same endpoint through its original trampoline.
         unsafe {
             (engine as *const UObjectBase as *mut UEngine).SetClientTravel(
@@ -240,7 +243,7 @@ unsafe fn acquire_admission(engine: *mut UEngine, world: *mut UWorld, request: &
             return;
         }
     };
-    if proof.reserve(Pending::Travel(travel, travel_type)) {
+    if Pending::Travel(travel, travel_type).reserve() {
         proof.spawn();
     }
 }

@@ -1,4 +1,4 @@
-//! Track connection metadata and invalidate world state during travel.
+//! Invalidate cached world state during client travel.
 
 #![allow(c_void_returns)]
 
@@ -21,7 +21,7 @@ pub(crate) unsafe fn client_travel_internal_detour(
         || (seamless && travel_type == 2)
     {
         #[cfg(feature = "server_registration")]
-        super::client_admission::cancel_pending_admission();
+        super::admission::cancel_pending_admission();
         invalidate_world();
     }
     unsafe { this.ClientTravelInternal(url, travel_type, seamless, guid) }

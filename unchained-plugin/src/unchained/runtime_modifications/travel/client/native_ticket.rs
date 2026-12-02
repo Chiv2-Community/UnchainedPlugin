@@ -1,5 +1,5 @@
 //! Replace native ticket acquisition; retain the native weak completion and travel lifecycle.
-use super::client_admission::{self, AdmissionProof};
+use super::admission::{self, AdmissionProof};
 use crate::unchained::{features::server_browser::join_request::JoinRequest, tools::hook_globals::cli_args};
 use std::net::{IpAddr, SocketAddr};
 use unchained_sdk::Chivalry2::{
@@ -30,7 +30,7 @@ unsafe fn prepare_join(
         .trim_matches(['[', ']'])
         .parse::<IpAddr>()
         .map_err(|_| "Native join destination is not an IP address")?;
-    let account = unsafe { client_admission::local_account() }.ok_or("Local PlayFab account unavailable")?;
+    let account = unsafe { admission::local_account() }.ok_or("Local PlayFab account unavailable")?;
     let proof = unsafe { AdmissionProof::new(SocketAddr::new(ip, port), account) }?;
     Ok(PreparedJoin { delegate, proof })
 }
@@ -54,7 +54,7 @@ unsafe fn get_join_ticket_detour(
             return result;
         }
     };
-    client_admission::cancel_pending_admission();
+    admission::cancel_pending_admission();
     unsafe {
         proof.start_native(delegate, || {
             // The caller requires a request handle; never submit this request.
