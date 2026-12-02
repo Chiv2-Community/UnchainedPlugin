@@ -22,6 +22,11 @@ impl PlayFabJoinInterop {
     pub unsafe fn GetSubsystem(name: *const FName) -> *const OnlineSubsystemView {}
 }
 
+pub(super) unsafe fn playfab_subsystem() -> Option<std::ptr::NonNull<OnlineSubsystemView>> {
+    let name = unsafe { FName::new(&FString::from("PlayFab")) };
+    std::ptr::NonNull::new(unsafe { PlayFabJoinInterop::GetSubsystem(&name) }.cast_mut())
+}
+
 // Sparse views of the UE OnlineSubsystem ABI, verified at native call sites.
 #[rust_ctables::cpp_struct]
 pub struct OnlineSubsystemView {
@@ -98,15 +103,11 @@ impl OnlinePlayerId {
 
 impl OnlineIdentity {
     /// Get identity interface; callers must have initialized native bindings.
-    pub unsafe fn get(subsystem: &str) -> Option<Self> {
-        let name = unsafe { FName::new(&FString::from(subsystem)) };
-        let subsystem = unsafe { PlayFabJoinInterop::GetSubsystem(&name) };
-        if subsystem.is_null() {
-            return None;
-        }
+    pub unsafe fn playfab() -> Option<Self> {
+        let subsystem = unsafe { playfab_subsystem() }?;
         let mut output = OnlineSharedPtr::default();
         unsafe {
-            subsystem.GetIdentityInterface(&mut output);
+            subsystem.as_ptr().GetIdentityInterface(&mut output);
         }
         (!output.object.is_null()).then_some(Self(output))
     }

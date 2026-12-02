@@ -1,7 +1,7 @@
 //! Synchronous login authority and account-scoped native reconnects.
 use crate::unchained::{
     features::{auth::JoinRequest, server_browser::limits::JOIN_OPTIONS_STORAGE_LIMIT},
-    tools::hook_globals::{cli_args, globals},
+    tools::hook_globals::cli_args,
 };
 use unchained_sdk::Chivalry2::{
     Engine::{
@@ -125,20 +125,9 @@ unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result
         .ok_or("Missing login options")?
         .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
         .map_err(|_| "Unable to read login options")?;
-    let claims = {
-        let registration = globals()
-            .registration
-            .lock()
-            .map_err(|_| "Registration lock unavailable")?;
-        let admissions = registration
-            .as_ref()
-            .ok_or("Server registration unavailable")?
-            .admissions()
-            .map_err(|_| "Admission verifier unavailable")?;
-        let request = unsafe { JoinRequest::parse(&options) }.ok_or("Invalid login options")?;
-        unsafe { request.consume(admissions) }.map_err(|_| "Invalid signed admission")?
-    };
-    let identity = unsafe { OnlineIdentity::get("PlayFab") }.ok_or("PlayFab identity interface unavailable")?;
+    let request = unsafe { JoinRequest::parse(&options) }.ok_or("Invalid login options")?;
+    let claims = unsafe { request.consume() }.map_err(|_| "Signed admission unavailable or invalid")?;
+    let identity = unsafe { OnlineIdentity::playfab() }.ok_or("PlayFab identity interface unavailable")?;
     unsafe { identity.create_player_id(&claims.sub) }.ok_or("Unable to create verified PlayFab identity")
 }
 

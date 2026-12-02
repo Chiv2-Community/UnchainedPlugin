@@ -107,9 +107,7 @@ pub(crate) unsafe fn logout_detour(this: *mut ATBLGameMode, exiting_player: *mut
 unsafe fn verify_admission(options: &str) -> Option<()> {
     use crate::unchained::features::auth::JoinRequest;
     let request = unsafe { JoinRequest::parse(options) }?;
-    let registration = globals().registration.lock().ok()?;
-    let admissions = registration.as_ref()?.admissions().ok()?;
-    unsafe { request.verify(admissions) }.ok()?;
+    unsafe { request.verify() }.ok()?;
     Some(())
 }
 

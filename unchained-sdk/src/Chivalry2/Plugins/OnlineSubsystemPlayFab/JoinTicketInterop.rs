@@ -1,7 +1,7 @@
 //! Integration aliases for the native GetJoinTicket completion specialization.
 //! Current Steam/EGS: request 0x14139f8a0, completion 0x1414b9120.
 //! Native source unavailable; these are sparse binary-recovered views.
-use super::IdentityInterop::{OnlineSharedPtr, PlayFabJoinInterop};
+use super::IdentityInterop::{playfab_subsystem, OnlineSharedPtr};
 use super::OnlineSessionInterfacePlayFab::FOnlineSessionPlayFab;
 use crate::Chivalry2::Engine::{FName, FString, GMalloc};
 
@@ -40,12 +40,9 @@ struct SessionInfoView {
 /// Native bindings must be ready; game-thread only. The PlayFab session
 /// interface must own its native FOnlineSessionInfoPlayFab specialization.
 pub unsafe fn game_session_ticket() -> Option<(String, String)> {
-    let subsystem = unsafe { PlayFabJoinInterop::GetSubsystem(&FName::new(&FString::from("PlayFab"))) };
-    if subsystem.is_null() {
-        return None;
-    }
+    let subsystem = unsafe { playfab_subsystem() }?;
     let mut session = OnlineSharedPtr::default();
-    unsafe { subsystem.GetSessionInterface(&mut session) };
+    unsafe { subsystem.as_ptr().GetSessionInterface(&mut session) };
     if session.object.is_null() {
         return None;
     }

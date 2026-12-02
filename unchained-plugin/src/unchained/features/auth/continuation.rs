@@ -1,5 +1,5 @@
 //! Complete SDK admission on the game thread for direct travel or a native join.
-use super::{controller_account, AdmissionProof, JoinRequest};
+use super::{client::controller_account, AdmissionProof, JoinRequest};
 use crate::unchained::{
     features::tokio_runtime::TOKIO_RUNTIME,
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread, tools::hook_globals::globals,
@@ -103,10 +103,10 @@ impl PreparedTravel {
         if globals().world() != Some(world.cast()) {
             return Err("Travel world is no longer current");
         }
-        let url =
-            unsafe { JoinRequest::signed(self.target, &self.account, ticket, self.destination_password.as_deref()) }
-                .and_then(|request| unsafe { request.to_url() })
-                .ok_or("Unable to construct validated travel URL")?;
+        let url = unsafe {
+            JoinRequest::signed_url(self.target, &self.account, ticket, self.destination_password.as_deref())
+        }
+        .ok_or("Unable to construct validated travel URL")?;
         sinfo!("Resuming validated client travel");
         globals().invalidate_world();
         // This fresh signed URL must not inherit options from LastURL.
