@@ -40,8 +40,9 @@ unsafe fn assign_verified_identity(
     id: &OnlinePlayerId,
 ) -> Result<(), &'static str> {
     let controller = unsafe { controller.cast::<AController>().as_ref() }.ok_or("Missing player controller")?;
-    let state = unsafe { ATBLPlayerState::from_ptr(controller.player_state) }.ok_or("Missing player state")?;
-    unsafe { (state as *const ATBLPlayerState as *mut ATBLPlayerState).SetPlayFabOSSUniqueId(id.as_shared_ptr()) };
+    let state = controller.player_state;
+    unsafe { ATBLPlayerState::from_ptr(state) }.ok_or("Missing player state")?;
+    unsafe { state.cast::<ATBLPlayerState>().SetPlayFabOSSUniqueId(id.as_shared_ptr()) };
     Ok(())
 }
 
