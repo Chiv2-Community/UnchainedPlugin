@@ -12,6 +12,7 @@ pub(crate) struct JoinRequest {
 
 impl JoinRequest {
     /// Parse the complete URL using native option and duplicate-key semantics.
+    /// Host login callers supply options only; travel callers supply a destination.
     /// # Safety
     /// Native bindings and URL configuration must be ready; game-thread only.
     pub unsafe fn parse(raw: &str) -> Option<Self> {
@@ -22,6 +23,7 @@ impl JoinRequest {
         (furl.valid != 0).then_some(Self { furl })
     }
 
+    /// Classify travel URLs; options-only host requests have no destination.
     pub fn is_local(&self) -> bool {
         self.furl.host.is_empty()
             || self

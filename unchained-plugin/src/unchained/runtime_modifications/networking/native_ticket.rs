@@ -19,6 +19,43 @@ use unchained_sdk::Chivalry2::{
     },
 };
 
+struct PreparedJoin {
+    delegate: JoinTicketDelegate,
+    target: SocketAddr,
+    account: String,
+    credential: String,
+    backend: String,
+}
+
+unsafe fn prepare_join(
+    api: *mut OpenAPIClientAPI,
+    request: *mut GenericRequest,
+    delegate: *mut JoinTicketDelegate,
+) -> Result<PreparedJoin, &'static str> {
+    if api.is_null() || request.is_null() {
+        return Err("Null native API or request");
+    }
+    let delegate = unsafe { delegate.as_ref() }.ok_or("Missing native completion delegate")?;
+    let delegate = unsafe { delegate.copy_session_join() }.ok_or("Unsupported native completion delegate")?;
+    let (host, port) = unsafe { delegate.destination() }.ok_or("Invalid native join destination")?;
+    let ip = host
+        .trim_matches(['[', ']'])
+        .parse::<IpAddr>()
+        .map_err(|_| "Native join destination is not an IP address")?;
+    let account = unsafe { client_admission::local_account() }.ok_or("Local PlayFab account unavailable")?;
+    let identity = unsafe { OnlineIdentity::get("PlayFab") }.ok_or("PlayFab identity interface unavailable")?;
+    let credential = unsafe { identity.auth_token() }.ok_or("PlayFab credential unavailable")?;
+    let backend = server_browser_client_sdk::playfab::trusted_backend(&cli_args().server_browser_backend)
+        .ok_or("Invalid server-browser backend URL")?;
+    Ok(PreparedJoin {
+        delegate,
+        target: SocketAddr::new(ip, port),
+        account,
+        credential,
+        backend,
+    })
+}
+
 #[unchained_macros_core::bind_func_detour(OpenAPIClientAPI::GetPost_GetJoinTicket, || !cli_args().no_validate_players)]
 unsafe fn acquire_native_join_ticket(
     api: *mut OpenAPIClientAPI,
@@ -31,31 +68,18 @@ unsafe fn acquire_native_join_ticket(
     }
     // Native caller checks for an empty request and reports join failure itself.
     unsafe { result.cast::<[usize; 2]>().write([0; 2]) };
-    if api.is_null() || request.is_null() {
-        return result;
-    }
-    let Some(delegate) = (unsafe { delegate.as_ref() }).and_then(|delegate| unsafe { delegate.copy_session_join() })
-    else {
-        swarn!("Unsupported native join-ticket completion; join cancelled");
-        return result;
-    };
-    let Some((host, port)) = (unsafe { delegate.destination() }) else {
-        return result;
-    };
-    let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() else {
-        return result;
-    };
-    let target = SocketAddr::new(ip, port);
-    let Some(account) = (unsafe { client_admission::local_account() }) else {
-        return result;
-    };
-    let Some(credential) =
-        (unsafe { OnlineIdentity::get("PlayFab") }).and_then(|identity| unsafe { identity.auth_token() })
-    else {
-        return result;
-    };
-    let Some(backend) = server_browser_client_sdk::playfab::trusted_backend(&cli_args().server_browser_backend) else {
-        return result;
+    let PreparedJoin {
+        delegate,
+        target,
+        account,
+        credential,
+        backend,
+    } = match unsafe { prepare_join(api, request, delegate) } {
+        Ok(join) => join,
+        Err(error) => {
+            swarn!("Native join cancelled: {error}");
+            return result;
+        }
     };
     client_admission::cancel_pending_admission();
     let Ok(permit) = client_admission::CLIENT_SLOT.try_acquire() else {
@@ -127,4 +151,15 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     // Never move native delegate ownership or reference-count work off the game thread.
     static PENDING: RefCell<Option<(u64, JoinTicketDelegate)>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preparation_rejects_null_inputs_before_native_access() {
+        let result = unsafe { prepare_join(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+        assert_eq!(result.err(), Some("Null native API or request"));
+    }
 }
