@@ -1,8 +1,8 @@
 //! Complete SDK admission on the game thread for direct travel or a native join.
 use crate::unchained::{
     features::{
+        auth::JoinRequest,
         auth::{controller_account, AdmissionProof},
-        server_browser::join_request::JoinRequest,
         tokio_runtime::TOKIO_RUNTIME,
     },
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread,

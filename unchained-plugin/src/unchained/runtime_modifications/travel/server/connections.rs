@@ -105,7 +105,7 @@ pub(crate) unsafe fn logout_detour(this: *mut ATBLGameMode, exiting_player: *mut
 // PreLogin verifies; Login consumes the admission before publishing identity.
 #[cfg(feature = "server_registration")]
 unsafe fn verify_admission(options: &str) -> Option<()> {
-    use crate::unchained::features::server_browser::join_request::JoinRequest;
+    use crate::unchained::features::auth::JoinRequest;
     let request = unsafe { JoinRequest::parse(options) }?;
     let registration = globals().registration.lock().ok()?;
     let admissions = registration.as_ref()?.admissions().ok()?;

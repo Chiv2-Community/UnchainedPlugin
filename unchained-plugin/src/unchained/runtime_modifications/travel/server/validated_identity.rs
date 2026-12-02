@@ -1,6 +1,6 @@
 //! Synchronous login authority and account-scoped native reconnects.
 use crate::unchained::{
-    features::server_browser::{join_request::JoinRequest, limits::JOIN_OPTIONS_STORAGE_LIMIT},
+    features::{auth::JoinRequest, server_browser::limits::JOIN_OPTIONS_STORAGE_LIMIT},
     tools::hook_globals::{cli_args, globals},
 };
 use unchained_sdk::Chivalry2::{
@@ -149,7 +149,11 @@ unsafe fn assign_verified_identity(
     let controller = unsafe { controller.cast::<AController>().as_ref() }.ok_or("Missing player controller")?;
     let state = controller.player_state;
     unsafe { ATBLPlayerState::from_ptr(state) }.ok_or("Missing player state")?;
-    unsafe { state.cast::<ATBLPlayerState>().SetPlayFabOSSUniqueId(id.as_shared_ptr()) };
+    unsafe {
+        state
+            .cast::<ATBLPlayerState>()
+            .SetPlayFabOSSUniqueId(id.as_shared_ptr())
+    };
     Ok(())
 }
 

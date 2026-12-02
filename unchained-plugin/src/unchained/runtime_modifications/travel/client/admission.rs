@@ -1,6 +1,6 @@
 //! Route native travel and suppress provider-token submission.
 use super::continuation::{acquire_admission, cancel_pending_admission};
-use crate::unchained::{features::server_browser::join_request::JoinRequest, tools::hook_globals::cli_args};
+use crate::unchained::{features::auth::JoinRequest, tools::hook_globals::cli_args};
 use unchained_sdk::Chivalry2::{
     Engine::{FString, UEngine, UWorld},
     TBL::ATBLPlayerController,

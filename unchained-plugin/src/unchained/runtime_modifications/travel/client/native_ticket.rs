@@ -2,8 +2,8 @@
 use super::continuation;
 use crate::unchained::{
     features::{
+        auth::JoinRequest,
         auth::{self, AdmissionProof},
-        server_browser::join_request::JoinRequest,
     },
     tools::hook_globals::cli_args,
 };

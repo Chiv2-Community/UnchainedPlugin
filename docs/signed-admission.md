@@ -80,7 +80,7 @@ identity-RPC filtering, and native reconnect scoping.
 
 ## Native URL handling
 
-`server_browser/join_request.rs` owns `JoinRequest { furl: FURL }`: parsing,
+`features/auth.rs` owns `JoinRequest { furl: FURL }`: parsing,
 account/ticket lookup, admission checks, and signed travel construction.
 The complete input goes to the native `FURL` constructor. UE handles options,
 duplicate-key replacement, removal options and portals; the plugin does not
