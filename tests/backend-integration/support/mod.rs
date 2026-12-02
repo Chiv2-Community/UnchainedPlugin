@@ -6,8 +6,7 @@ use testcontainers::{
 };
 
 fn image() -> GenericImage {
-    // CI builds the backend's own Dockerfile at the pinned SDK revision.
-    GenericImage::new("c2serverbrowserbackend-test", "admission-sdk")
+    GenericImage::new("ghcr.io/chiv2-community/c2serverbrowserbackend", "1.3.0-alpha.4")
 }
 
 fn backend_image() -> ContainerRequest<GenericImage> {
@@ -18,7 +17,8 @@ fn backend_image() -> ContainerRequest<GenericImage> {
         .with_env_var("ADMIN_KEY", "container-test-admin")
         .with_env_var("TRUSTED_PROXY_CIDRS", "")
         .with_env_var("DEBUG_MODE", "false")
-        .with_cmd(["--no-access-log"])
+        // These tests exercise registration and JWKS without a live verifier account.
+        .with_cmd(["--no-access-log", "--no-playfab-validation"])
         .with_startup_timeout(Duration::from_secs(30))
 }
 
@@ -33,7 +33,7 @@ fn publish(request: ContainerRequest<GenericImage>) -> (Container<GenericImage>,
             }
         })
         .start()
-        .expect("start test container (build the pinned backend Dockerfile first)");
+        .expect("start backend test container");
     let url = format!(
         "http://127.0.0.1:{}",
         container.get_host_port_ipv4(8080).unwrap()

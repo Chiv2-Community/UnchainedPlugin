@@ -30,14 +30,6 @@ jobs:
           cache: false
           rustflags: -D warnings
           build-warnings: ''
-      - name: Check out pinned backend
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Chiv2-Community/C2ServerBrowserBackend
-          ref: 2b896183907b83756356d169d7d276867795b733
-          path: .ci-backend
-      - name: Build normal backend image
-        run: docker build --tag c2serverbrowserbackend-test:admission-sdk .ci-backend
       - name: Test backend transport and container integration
         run: cargo test --locked -p plugin-backend-integration-tests --features container-tests
 

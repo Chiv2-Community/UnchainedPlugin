@@ -253,13 +253,11 @@ The existing container integration suite runs C2ServerBrowserBackend's normal
 image and entrypoint, including its automatic process-local signing keys.
 It tests HTTP registration and verifies that restart changes the JWKS and
 registration UUID. SDK/unit tests cover signed tokens, claims and replay without
-provider credentials. CI builds the backend's own Dockerfile at the pinned SDK
-revision `2b89618`; there is no
-separate admission service, Dockerfile, or startup wrapper.
+provider credentials. Testcontainers pulls the published backend image
+`ghcr.io/chiv2-community/c2serverbrowserbackend:1.3.0-alpha.4`.
 
-With that backend revision checked out locally:
+With Docker running:
 
 ```sh
-docker build --tag c2serverbrowserbackend-test:admission-sdk /path/to/C2ServerBrowserBackend
 cargo test --locked -p plugin-backend-integration-tests --features container-tests
 ```
