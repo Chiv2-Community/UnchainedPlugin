@@ -32,13 +32,13 @@ fn native_ban_bridge_against_backend(banned: bool) {
 
 #[test]
 fn backend_restart_replaces_signing_keys_and_registrations() {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    use serde_json::{json, Value};
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use serde_json::{Value, json};
+    use server_browser_client_sdk::{Event, HttpTransport, Policy, Registration, RegistrationControl};
     use server_browser_client_sdk::{
         admission::{AdmissionError, AdmissionVerifier},
         admission_lease::AdmissionLease,
     };
-    use server_browser_client_sdk::{Event, HttpTransport, Policy, Registration, RegistrationControl};
     use std::{
         sync::Arc,
         time::{Duration, Instant},
@@ -53,6 +53,7 @@ fn backend_restart_replaces_signing_keys_and_registrations() {
         .unwrap();
     let request = json!({
         "ports": {"game": 27917, "a2s": 27919, "ping": 27918},
+        "local_ip_address": "127.0.0.1",
         "name": "restart integration", "description": "", "current_map": "FFA_Courtyard",
         "player_count": 0, "max_players": 32,
     });
@@ -80,6 +81,21 @@ fn backend_restart_replaces_signing_keys_and_registrations() {
         panic!("registration failed");
     };
     let old = AdmissionVerifier::new(&issuer, &first).unwrap();
+    for account in ["ABC123", "DEF456"] {
+        let grant = runtime
+            .block_on(server_browser_client_sdk::playfab::issue_with_session(
+                &issuer,
+                "127.0.0.1:27917".parse().unwrap(),
+                account,
+                || async { panic!("offline admission requested a player session") },
+            ))
+            .expect("offline challenge")
+            .ticket
+            .expect("signed ticket");
+        assert_eq!(state.verify(&grant).unwrap().sub, account);
+        assert_eq!(state.consume(&grant).unwrap().sub, account);
+        assert_eq!(state.consume(&grant), Err(AdmissionError::Replay));
+    }
     let first_keys = runtime.block_on(old.refresh_keys(&client)).unwrap();
     assert_eq!(first_keys.keys.len(), 1);
     assert_eq!(

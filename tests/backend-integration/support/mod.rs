@@ -1,12 +1,12 @@
 use std::time::Duration;
 use testcontainers::{
+    Container, ContainerRequest, GenericImage, ImageExt,
     core::{IntoContainerPort, Mount, WaitFor},
     runners::SyncRunner,
-    Container, ContainerRequest, GenericImage, ImageExt,
 };
 
 fn image() -> GenericImage {
-    GenericImage::new("ghcr.io/chiv2-community/c2serverbrowserbackend", "1.3.0-alpha.4")
+    GenericImage::new("ghcr.io/chiv2-community/c2serverbrowserbackend", "pr27-6073d0f")
 }
 
 fn backend_image() -> ContainerRequest<GenericImage> {
@@ -17,7 +17,6 @@ fn backend_image() -> ContainerRequest<GenericImage> {
         .with_env_var("ADMIN_KEY", "container-test-admin")
         .with_env_var("TRUSTED_PROXY_CIDRS", "")
         .with_env_var("DEBUG_MODE", "false")
-        // These tests exercise registration and JWKS without a live verifier account.
         .with_cmd(["--no-access-log", "--no-playfab-validation"])
         .with_startup_timeout(Duration::from_secs(30))
 }
@@ -34,10 +33,7 @@ fn publish(request: ContainerRequest<GenericImage>) -> (Container<GenericImage>,
         })
         .start()
         .expect("start backend test container");
-    let url = format!(
-        "http://127.0.0.1:{}",
-        container.get_host_port_ipv4(8080).unwrap()
-    );
+    let url = format!("http://127.0.0.1:{}", container.get_host_port_ipv4(8080).unwrap());
     (container, url)
 }
 
@@ -50,6 +46,8 @@ pub fn restartable_backend() -> (Container<GenericImage>, Container<GenericImage
     let (network, url) = publish(image().with_entrypoint("sleep").with_cmd(["infinity"]));
     let namespace = format!("container:{}", network.id());
     let backend = backend_image()
+        .with_env_var("GAME_JOIN_AUDIENCE", &url)
+        .with_cmd(["--no-access-log", "--no-playfab-verify"])
         .with_host_config_modifier(move |config| {
             config.network_mode = Some(namespace.clone());
             config.publish_all_ports = Some(false);

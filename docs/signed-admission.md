@@ -255,9 +255,11 @@ or admissions. Ban-test evidence is excluded.
 The existing container integration suite runs C2ServerBrowserBackend's normal
 image and entrypoint, including its automatic process-local signing keys.
 It tests HTTP registration and verifies that restart changes the JWKS and
-registration UUID. SDK/unit tests cover signed tokens, claims and replay without
-provider credentials. Testcontainers pulls the published backend image
-`ghcr.io/chiv2-community/c2serverbrowserbackend:1.3.0-alpha.4`.
+registration UUID. It also obtains tickets for two synthetic accounts with
+`--no-playfab-verify`, verifies and consumes each ticket, and checks replay
+rejection. No game install, verifier file or provider login is required.
+Testcontainers pulls the published backend image
+`ghcr.io/chiv2-community/c2serverbrowserbackend:pr27-6073d0f` (Linux/amd64).
 
 With Docker running:
 
