@@ -1507,7 +1507,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -3223,7 +3223,7 @@ dependencies = [
 [[package]]
 name = "server-browser-client"
 version = "1.0.0"
-source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=2b896183907b83756356d169d7d276867795b733#2b896183907b83756356d169d7d276867795b733"
+source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=0ff68dd981b6038ec70f7167b00a08a3e5e37b90#0ff68dd981b6038ec70f7167b00a08a3e5e37b90"
 dependencies = [
  "reqwest 0.12.28",
  "serde",
@@ -3235,7 +3235,7 @@ dependencies = [
 [[package]]
 name = "server-browser-client-sdk"
 version = "1.0.0"
-source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=2b896183907b83756356d169d7d276867795b733#2b896183907b83756356d169d7d276867795b733"
+source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=0ff68dd981b6038ec70f7167b00a08a3e5e37b90#0ff68dd981b6038ec70f7167b00a08a3e5e37b90"
 dependencies = [
  "base64 0.22.1",
  "jsonwebtoken",
@@ -3251,7 +3251,7 @@ dependencies = [
 [[package]]
 name = "server-browser-models"
 version = "1.0.0"
-source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=2b896183907b83756356d169d7d276867795b733#2b896183907b83756356d169d7d276867795b733"
+source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=0ff68dd981b6038ec70f7167b00a08a3e5e37b90#0ff68dd981b6038ec70f7167b00a08a3e5e37b90"
 dependencies = [
  "serde",
  "serde_json",
@@ -3560,7 +3560,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.2",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -4661,19 +4661,6 @@ dependencies = [
  "windows-link 0.1.3",
  "windows-result 0.3.4",
  "windows-strings 0.4.2",
-]
-
-[[package]]
-name = "windows-core"
-version = "0.62.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb"
-dependencies = [
- "windows-implement",
- "windows-interface",
- "windows-link 0.2.1",
- "windows-result 0.4.1",
- "windows-strings 0.5.1",
 ]
 
 [[package]]

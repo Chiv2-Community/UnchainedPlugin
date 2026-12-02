@@ -13,32 +13,36 @@ pub(crate) struct AdmissionProof {
     target: SocketAddr,
     account: String,
     backend: String,
-    credential: String,
 }
 
 impl AdmissionProof {
-    /// # Safety
-    /// Read the local PlayFab identity on the game thread with native bindings initialized.
-    pub(crate) unsafe fn new(target: SocketAddr, account: &str) -> Result<Self, &'static str> {
+    pub(crate) fn new(target: SocketAddr, account: &str) -> Result<Self, &'static str> {
         let backend =
             playfab::trusted_backend(&cli_args().server_browser_backend).ok_or("Invalid server-browser backend URL")?;
-        let identity = unsafe { OnlineIdentity::playfab() }.ok_or("PlayFab identity interface unavailable")?;
-        let credential = unsafe { identity.auth_token() }.ok_or("PlayFab credential unavailable")?;
         Ok(Self {
             target,
             account: account.to_owned(),
             backend,
-            credential,
         })
     }
 
     pub(crate) async fn issue(self) -> Option<String> {
-        let attempt = playfab::issue_admission(&self.backend, self.target, &self.account, &self.credential).await?;
+        let attempt = playfab::issue_with_session(&self.backend, self.target, &self.account, || async {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread(
+                move || {
+                    let _ =
+                        sender.send(unsafe { OnlineIdentity::playfab().and_then(|identity| identity.auth_token()) });
+                },
+            );
+            receiver.await.ok().flatten()
+        })
+        .await?;
         if !attempt.cleanup_verified {
             swarn!("PlayFab join-proof cleanup could not be confirmed; a public commitment may remain");
         }
         sinfo!(
-            "PlayFab account-control proof completed: grant={} cleanup_verified={}",
+            "SDK admission completed: grant={} cleanup_verified={}",
             attempt.ticket.is_some(),
             attempt.cleanup_verified
         );

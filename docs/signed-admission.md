@@ -35,7 +35,10 @@ The pending-net-game overload and redirects still need live validation.
 - PlayFab control does not establish storefront linkage or game ownership.
   EOS/network IDs remain networking data, not authenticated authorization keys.
 
-The plugin pins browser client and SDK revision `2b89618` together.
+The plugin pins browser client and SDK revision `0ff68dd` together. During an
+isolated test, a backend started with `--no-playfab-verify` signs self-claimed
+IDs. Only an explicit disabled policy on the challenge response skips the
+local session read and PlayFab proof exchange. Keep these issuers isolated.
 
 ## Host enforcement
 
