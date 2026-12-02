@@ -70,6 +70,12 @@ impl JoinRequest {
 
     /// # Safety
     /// Initialized native bindings; game-thread only.
+    pub unsafe fn destination_password(&self) -> Result<Option<String>, AdmissionError> {
+        unsafe { self.option("Password=", JOIN_OPTIONS_CONTENT_LIMIT) }
+    }
+
+    /// # Safety
+    /// Initialized native bindings; game-thread only.
     pub unsafe fn verify(&self, admissions: &AdmissionLease) -> Result<GameAdmissionClaims, AdmissionError> {
         let (account, token) = unsafe { self.admission_fields() }?;
         Self::require_account(admissions.verify(&token)?, &account)
@@ -86,7 +92,7 @@ impl JoinRequest {
     /// Build fresh travel without inheriting options, map, or portal.
     /// # Safety
     /// Initialized native bindings and URL configuration; game-thread only.
-    pub unsafe fn signed(target: SocketAddr, account: &str, ticket: &str) -> Option<Self> {
+    pub unsafe fn signed(target: SocketAddr, account: &str, ticket: &str, password: Option<&str>) -> Option<Self> {
         if !admission_ticket(ticket) || !Self::valid_account(account) {
             return None;
         }
@@ -97,11 +103,18 @@ impl JoinRequest {
         let mut request = Self { furl };
         request.furl.map = FString::new();
         request.furl.portal = FString::new();
-        unsafe {
-            request.add_option("PlayFabId", &account.to_ascii_uppercase());
-            request.add_option("UnofficialTicket", ticket);
-        }
+        Self::signed_options(account, ticket, password, |key, value| unsafe {
+            request.add_option(key, value);
+        });
         Some(request)
+    }
+
+    fn signed_options(account: &str, ticket: &str, password: Option<&str>, mut add: impl FnMut(&str, &str)) {
+        add("PlayFabId", &account.to_ascii_uppercase());
+        add("UnofficialTicket", ticket);
+        if let Some(password) = password {
+            add("Password", password);
+        }
     }
 
     /// # Safety
@@ -153,6 +166,23 @@ impl JoinRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_options_carry_only_the_current_destination_password() {
+        let options = |password| {
+            let mut options = Vec::new();
+            JoinRequest::signed_options("abc", "new-ticket", password, |key, value| {
+                options.push(format!("{key}={value}"));
+            });
+            options
+        };
+        assert_eq!(
+            options(Some("Mixed=Case")),
+            ["PlayFabId=ABC", "UnofficialTicket=new-ticket", "Password=Mixed=Case"]
+        );
+        assert_eq!(options(None), ["PlayFabId=ABC", "UnofficialTicket=new-ticket"]);
+        assert_eq!(options(Some("")).last().unwrap(), "Password=");
+    }
 
     #[test]
     fn admission_input_is_bounded_before_native_parsing() {

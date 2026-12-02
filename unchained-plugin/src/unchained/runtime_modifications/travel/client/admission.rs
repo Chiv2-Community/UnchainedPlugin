@@ -173,6 +173,7 @@ impl AdmissionProof {
 }
 
 struct PreparedTravel {
+    destination_password: Option<String>,
     controller: FWeakObjectPtr,
     engine: FWeakObjectPtr,
     world: FWeakObjectPtr,
@@ -188,9 +189,16 @@ impl PreparedTravel {
         if globals().world() != Some(world.cast()) {
             return Err("Travel world is no longer current");
         }
-        let url = unsafe { JoinRequest::signed(grant.target, &grant.account, &grant.ticket) }
-            .and_then(|request| unsafe { request.to_url() })
-            .ok_or("Unable to construct validated travel URL")?;
+        let url = unsafe {
+            JoinRequest::signed(
+                grant.target,
+                &grant.account,
+                &grant.ticket,
+                self.destination_password.as_deref(),
+            )
+        }
+        .and_then(|request| unsafe { request.to_url() })
+        .ok_or("Unable to construct validated travel URL")?;
         sinfo!("Resuming validated client travel");
         super::world::invalidate_world();
         // This fresh signed URL must not inherit options from LastURL.
@@ -220,6 +228,8 @@ unsafe fn prepare_travel(
     let world = FWeakObjectPtr::new(unsafe { world.cast::<UObjectBase>().as_ref() }.ok_or("Missing world")?);
     Ok((
         PreparedTravel {
+            destination_password: unsafe { request.destination_password() }
+                .map_err(|_| "Invalid destination password")?,
             controller,
             engine,
             world,
@@ -249,7 +259,15 @@ mod tests {
     #[test]
     fn rejected_native_join_cancels_travel_until_cleanup() {
         // Inert weak handles (integer fields only); the travel must never resume.
-        let travel = || Pending::Travel(unsafe { std::mem::zeroed() });
+        let travel = || {
+            let weak = unsafe { std::mem::zeroed() };
+            Pending::Travel(PreparedTravel {
+                destination_password: Some("fixture".into()),
+                controller: weak,
+                world: weak,
+                engine: weak,
+            })
+        };
         assert!(travel().reserve());
         let mut result = [usize::MAX; 2];
         unsafe {

@@ -84,8 +84,10 @@ duplicate-key replacement, removal options and portals; the plugin does not
 reparse them. `FURL::GetOption` supplies admission fields for verification.
 
 `AddOption` and `ToString` build outgoing travel. Fresh SDK-issued travel starts
-with only the account and admission token. After matching the native session's
-ticket and destination, the travel hook passes the original URL to the engine.
+with the account, admission token, and `Password` if explicitly supplied for
+this destination. Absolute travel does not inherit prior URL options.
+After matching the native session's ticket and destination, the travel hook
+passes the original URL to the engine.
 
 Bounded FString copies, weak-object liveness checks, and typed online identity
 handles live in the native SDK. Connection association and trust decisions remain
@@ -117,7 +119,9 @@ There is no separate gate-only mode. `PreLogin` verifies without consuming;
 
 ## Credential handling
 
-Travel is rebuilt from destination, canonical PlayFab ID and admission JWT.
+Travel is rebuilt from destination, canonical PlayFab ID, admission JWT and
+optional explicit destination password. The password stays in the local travel
+continuation until travel to the game server; it is never sent to the SDK or logged.
 This applies to fresh SDK acquisition; native-owned travel keeps native options.
 Native Unreal login may add its own fields. Do not log request bodies,
 credentials or JWTs.
