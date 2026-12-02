@@ -24,95 +24,56 @@ pub(crate) unsafe fn pre_login_detour(
     unique_id: *const FUniqueNetIdRepl,
     error_message: *mut FString,
 ) {
-    let this_ptr = this;
     let options_string = unsafe { options.as_ref() }
         .and_then(|o| o.copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT).ok())
-        .unwrap_or_else(|| "<empty-string>".to_string());
+        .unwrap_or_default();
 
-    if !cli_args().no_validate_players {
-        #[cfg(feature = "server_registration")]
-        let accepted = {
-            // Reject early; Login atomically consumes before publishing identity.
-            globals()
-                .registration
-                .lock()
-                .ok()
-                .and_then(|registration| {
-                    let admissions = registration.as_ref()?.admissions().ok()?;
-                    let request = unsafe {
-                        crate::unchained::features::server_browser::join_request::JoinRequest::parse(&options_string)
-                    }?;
-                    unsafe { request.verify(admissions) }.ok()
-                })
-                .is_some()
-        };
-        #[cfg(not(feature = "server_registration"))]
-        let accepted = false;
-        if !accepted {
-            // Native PreLogin supplies this output by reference.
-            if let Some(error) = unsafe { error_message.as_mut() } {
-                *error = FString::from("A valid signed browser admission is required.");
-            }
-            return;
+    if !cli_args().no_validate_players && unsafe { verify_admission(&options_string) }.is_none() {
+        if let Some(error) = unsafe { error_message.as_mut() } {
+            *error = FString::from("A valid signed browser admission is required.");
         }
-    }
-
-    if !cfg!(feature = "server_registration") || !cli_args().use_backend_banlist || address.is_null() {
-        let result = unsafe { this_ptr.PreLogin(options, address, unique_id, error_message) };
-        if !error_message.is_null() && !(*error_message).is_empty() {
-            return result;
-        }
-
-        let display_name = resolve_player_display_name(&options_string);
-        sinfo!("Player '{}' joined (backend banlist disabled)", display_name);
-        EVENT_SYSTEM
-            .game_event_publisher
-            .publish(GameEvent::JoinEvent(Join { name: display_name }));
-        return result;
+        return;
     }
 
     #[cfg(feature = "server_registration")]
-    let addr_string = unsafe { (*address).to_string() };
-    sinfo!("User joining");
-
-    let original_result = unsafe { this_ptr.PreLogin(options, address, unique_id, error_message) };
-
-    unsafe {
-        if !error_message.is_null() && !(*error_message).is_empty() {
-            return original_result;
-        }
+    let ban_address = unsafe { address.as_ref() }
+        .filter(|_| cli_args().use_backend_banlist)
+        .map(|addr| addr.to_string());
+    unsafe { this.PreLogin(options, address, unique_id, error_message) };
+    if unsafe { error_message.as_ref() }.is_some_and(|error| !error.is_empty()) {
+        return;
     }
 
     #[cfg(feature = "server_registration")]
-    if is_user_banned(&addr_string) {
-        let msg = "You are banned from this server.";
-        let wide_msg: Vec<u16> = msg.encode_utf16().collect();
-
-        unsafe {
-            if error_message.is_null() {
-                swarn!(
-                    "Ban check returned banned for {}, but error_message was null",
-                    addr_string
-                );
-                return original_result;
-            }
-
-            error_message.AppendChars(
-                wide_msg.as_ptr(),
-                i32::try_from(wide_msg.len()).expect("Login error message too long"),
-            );
+    if ban_address.as_deref().is_some_and(is_user_banned) {
+        if let Some(error) = unsafe { error_message.as_mut() } {
+            *error = FString::from("You are banned from this server.");
+        } else {
+            swarn!("Cannot report ban: PreLogin error output was null");
         }
-        #[cfg(feature = "verbose_hooks")]
-        swarn!("User banned!");
-        return original_result;
+        return;
     }
     let display_name = resolve_player_display_name(&options_string);
     sinfo!("Player '{}' joined", display_name);
     EVENT_SYSTEM
         .game_event_publisher
         .publish(GameEvent::JoinEvent(Join { name: display_name }));
+}
 
-    original_result
+// PreLogin verifies; Login consumes the admission before publishing identity.
+#[cfg(feature = "server_registration")]
+unsafe fn verify_admission(options: &str) -> Option<()> {
+    use crate::unchained::features::server_browser::join_request::JoinRequest;
+    let request = unsafe { JoinRequest::parse(options) }?;
+    let registration = globals().registration.lock().ok()?;
+    let admissions = registration.as_ref()?.admissions().ok()?;
+    unsafe { request.verify(admissions) }.ok()?;
+    Some(())
+}
+
+#[cfg(not(feature = "server_registration"))]
+unsafe fn verify_admission(_options: &str) -> Option<()> {
+    None
 }
 
 #[unchained_macros_core::bind_func_detour(ATBLGameMode::Logout)]
