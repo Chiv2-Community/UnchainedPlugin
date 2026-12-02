@@ -7,8 +7,8 @@ use crate::unchained::{
 use std::{cell::RefCell, net::SocketAddr};
 use unchained_sdk::Chivalry2::{
     Engine::{
-        AController, APlayerController, FString, FWeakObjectPtr, GUObjectArray, UEngine, UGameplayStatics, UObjectBase,
-        UWorld,
+        AController, APlayerController, ETravelType, FString, FWeakObjectPtr, GUObjectArray, UEngine, UGameplayStatics,
+        UObjectBase, UObjectType, UWorld,
     },
     Plugins::OnlineSubsystemPlayFab::IdentityInterop::OnlineIdentity,
     Plugins::OnlineSubsystemPlayFab::JoinTicketInterop::JoinTicketDelegate,
@@ -28,7 +28,7 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
         Some(_) if crate::NATIVE_READY.get() != Some(&true) || world.is_null() || travel_type > 2 => return,
         Some(request) if unsafe { super::native_ticket::owns_admission(&request) } => {}
         Some(request) => {
-            return unsafe { acquire_admission(engine, world, &request, travel_type) };
+            return unsafe { acquire_admission(engine, world, &request) };
         }
     }
     super::world::invalidate_world();
@@ -55,7 +55,7 @@ pub(super) fn cancel_pending_admission() {
 enum Pending {
     #[default]
     Idle,
-    Travel(PreparedTravel, u32),
+    Travel(PreparedTravel),
     Native(JoinTicketDelegate),
     // The SDK still needs to finish cleaning up this account's proof.
     Cancelled,
@@ -86,7 +86,7 @@ pub(super) unsafe fn local_account() -> Option<String> {
 
 unsafe fn controller_account(controller: *mut APlayerController) -> Option<String> {
     let controller = unsafe { controller.cast::<AController>().as_ref() }?;
-    let state = unsafe { controller.player_state.cast::<ATBLPlayerState>().as_ref() }?;
+    let state = unsafe { ATBLPlayerState::from_ptr(controller.player_state) }?;
     let account = unsafe { state.playfab_oss_unique_id.to_native_string() }?;
     JoinRequest::valid_account(&account).then(|| account.to_ascii_uppercase())
 }
@@ -121,8 +121,8 @@ impl AdmissionProof {
         drop(TOKIO_RUNTIME.spawn(async move {
             let grant = self.issue().await;
             run_on_game_thread(move || match PENDING.take() {
-                Pending::Travel(travel, kind) => {
-                    if let Err(error) = unsafe { travel.resume(grant, kind) } {
+                Pending::Travel(travel) => {
+                    if let Err(error) = unsafe { travel.resume(grant) } {
                         swarn!("Aborting: {error}");
                     }
                 }
@@ -179,7 +179,7 @@ struct PreparedTravel {
 }
 
 impl PreparedTravel {
-    unsafe fn resume(self, grant: Option<GrantedAdmission>, travel_type: u32) -> Result<(), &'static str> {
+    unsafe fn resume(self, grant: Option<GrantedAdmission>) -> Result<(), &'static str> {
         let grant = grant.ok_or("Game identity verification failed")?;
         let array = unsafe { &*GUObjectArray.read() };
         unsafe { self.controller.get_live(array) }.ok_or("Local controller is no longer live")?;
@@ -197,12 +197,12 @@ impl PreparedTravel {
             .ok_or("Unable to construct validated travel URL")?;
         sinfo!("Resuming validated client travel");
         super::world::invalidate_world();
-        // Resume the same endpoint through its original trampoline.
+        // This fresh signed URL must not inherit options from LastURL.
         unsafe {
             (engine as *const UObjectBase as *mut UEngine).SetClientTravel(
                 world as *const UObjectBase as *mut UWorld,
                 url.as_ptr(),
-                travel_type,
+                ETravelType::TRAVEL_Absolute as u32,
             );
         }
         Ok(())
@@ -235,7 +235,7 @@ unsafe fn prepare_travel(
 }
 
 /// Suspend browser travel, never the engine thread. Credentials remain client-local.
-unsafe fn acquire_admission(engine: *mut UEngine, world: *mut UWorld, request: &JoinRequest, travel_type: u32) {
+unsafe fn acquire_admission(engine: *mut UEngine, world: *mut UWorld, request: &JoinRequest) {
     let (travel, proof) = match unsafe { prepare_travel(engine, world, request) } {
         Ok(travel) => travel,
         Err(error) => {
@@ -243,7 +243,7 @@ unsafe fn acquire_admission(engine: *mut UEngine, world: *mut UWorld, request: &
             return;
         }
     };
-    if Pending::Travel(travel, travel_type).reserve() {
+    if Pending::Travel(travel).reserve() {
         proof.spawn();
     }
 }

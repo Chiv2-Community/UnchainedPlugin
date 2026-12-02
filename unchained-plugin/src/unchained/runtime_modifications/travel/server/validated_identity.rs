@@ -129,10 +129,10 @@ unsafe fn restore_same_account(mode: *mut AGameMode, controller: *mut APlayerCon
 }
 
 // Target the RPC's server implementation, not its wrapper or replication.
-#[unchained_macros_core::bind_func_detour(ATBLPlayerController::ServerSetPlatformOSSUniqueId_Implementation)]
+#[unchained_macros_core::bind_func_detour(ATBLPlayerController::ServerSetPlatformOSSUniqueId_Implementation, || !cli_args().no_validate_players)]
 unsafe fn protect_platform_identity_detour(controller: *mut ATBLPlayerController, id: *const FUniqueNetIdRepl) {
     // Local standalone initialization has no remote owner and stays native.
-    if !cli_args().no_validate_players && !unsafe { controller.cast::<AActor>().GetNetConnection() }.is_null() {
+    if !unsafe { controller.cast::<AActor>().GetNetConnection() }.is_null() {
         sdebug!("Rejected client-originated platform identity RPC");
         return;
     }
