@@ -4,10 +4,7 @@ use crate::unchained::{
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
     tools::hook_globals::{cli_args, globals},
 };
-use std::{
-    net::SocketAddr,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{cell::Cell, net::SocketAddr};
 use unchained_sdk::Chivalry2::{
     Engine::{
         AController, APlayerController, FString, FWeakObjectPtr, GUObjectArray, UEngine, UGameplayStatics, UObjectBase,
@@ -20,20 +17,17 @@ use unchained_sdk::Chivalry2::{
 // Browser travel and native console open meet here, after controller callbacks.
 #[unchained_macros_core::bind_func_detour(UEngine::SetClientTravel, || !cli_args().no_validate_players)]
 unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *const u16, travel_type: u32) {
-    super::native_ticket::cancel();
-    let epoch = TRAVEL_EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
+    cancel_pending_admission();
     if url.is_null() {
         return unsafe { engine.SetClientTravel(world, url, travel_type) };
     }
-    let Some(request) = (unsafe { JoinRequest::from_travel_url(url) }) else {
-        return;
-    };
-    if !request.is_local() {
-        if crate::NATIVE_READY.get() != Some(&true) || world.is_null() || travel_type > 2 {
-            return;
-        }
-        if !unsafe { super::native_ticket::owns_admission(&request) } {
-            return unsafe { acquire_admission(engine, world, &request, travel_type, epoch) };
+    match unsafe { JoinRequest::from_travel_url(url) } {
+        None => return,
+        Some(request) if request.is_local() => {}
+        Some(_) if crate::NATIVE_READY.get() != Some(&true) || world.is_null() || travel_type > 2 => return,
+        Some(request) if unsafe { super::native_ticket::owns_admission(&request) } => {}
+        Some(request) => {
+            return unsafe { acquire_admission(engine, world, &request, travel_type) };
         }
     }
     super::travel::invalidate_world();
@@ -47,11 +41,14 @@ unsafe fn suppress_provider_token_rpc(_controller: *mut ATBLPlayerController, _t
 }
 
 pub(super) fn cancel_pending_admission() {
-    TRAVEL_EPOCH.fetch_add(1, Ordering::Relaxed);
     super::native_ticket::cancel();
+    TRAVEL_PENDING.set(false);
 }
 
-static TRAVEL_EPOCH: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    // CLIENT_SLOT prevents reuse until the game-thread completion has run.
+    static TRAVEL_PENDING: Cell<bool> = const { Cell::new(false) };
+}
 pub(super) static CLIENT_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 pub(super) unsafe fn local_account() -> Option<String> {
@@ -126,9 +123,9 @@ struct PreparedTravel {
 }
 
 impl PreparedTravel {
-    unsafe fn resume(self, grant: Option<GrantedAdmission>, travel_type: u32, epoch: u64) -> Result<(), &'static str> {
+    unsafe fn resume(self, grant: Option<GrantedAdmission>, travel_type: u32) -> Result<(), &'static str> {
         let _permit = self.permit;
-        if TRAVEL_EPOCH.load(Ordering::Relaxed) != epoch {
+        if !TRAVEL_PENDING.replace(false) {
             return Err("Client travel superseded by a newer request");
         }
         let grant = grant.ok_or("Game identity verification failed")?;
@@ -190,13 +187,7 @@ unsafe fn prepare_travel(
 }
 
 /// Suspend browser travel, never the engine thread. Credentials remain client-local.
-unsafe fn acquire_admission(
-    engine: *mut UEngine,
-    world: *mut UWorld,
-    request: &JoinRequest,
-    travel_type: u32,
-    epoch: u64,
-) {
+unsafe fn acquire_admission(engine: *mut UEngine, world: *mut UWorld, request: &JoinRequest, travel_type: u32) {
     let (travel, proof) = match unsafe { prepare_travel(engine, world, request) } {
         Ok(travel) => travel,
         Err(error) => {
@@ -204,10 +195,11 @@ unsafe fn acquire_admission(
             return;
         }
     };
+    TRAVEL_PENDING.set(true);
     drop(TOKIO_RUNTIME.spawn(async move {
         let grant = proof.issue().await;
         run_on_game_thread(move || {
-            if let Err(error) = unsafe { travel.resume(grant, travel_type, epoch) } {
+            if let Err(error) = unsafe { travel.resume(grant, travel_type) } {
                 swarn!("Aborting: {error}");
             }
         });
