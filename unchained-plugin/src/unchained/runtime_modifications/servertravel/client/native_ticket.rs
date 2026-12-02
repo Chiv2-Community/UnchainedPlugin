@@ -1,14 +1,7 @@
 //! Replace native ticket acquisition; retain the native weak completion and travel lifecycle.
 use super::client_admission::{self, AdmissionProof};
-use crate::unchained::{
-    features::{server_browser::join_request::JoinRequest, tokio_runtime::TOKIO_RUNTIME},
-    runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
-    tools::hook_globals::cli_args,
-};
-use std::{
-    cell::RefCell,
-    net::{IpAddr, SocketAddr},
-};
+use crate::unchained::{features::server_browser::join_request::JoinRequest, tools::hook_globals::cli_args};
+use std::net::{IpAddr, SocketAddr};
 use unchained_sdk::Chivalry2::{
     Engine::TSharedPtrIHttpRequest,
     Plugins::OnlineSubsystemPlayFab::{
@@ -62,44 +55,14 @@ unsafe fn get_join_ticket_detour(
         }
     };
     client_admission::cancel_pending_admission();
-    let Ok(permit) = client_admission::CLIENT_SLOT.try_acquire() else {
-        swarn!("Admission acquisition already pending; native join cancelled");
-        return result;
-    };
-    // Preserve the native return/ownership contract without submitting its
-    // credential-bearing HTTP request. Only the SDK performs authentication.
-    unsafe { api.CreateHttpRequest(result, request) };
-    if unsafe { *result.cast::<usize>() } == 0 {
-        return result;
-    }
-    PENDING.with(|pending| *pending.borrow_mut() = Some(delegate));
-    sinfo!("Native join-ticket acquisition replaced with SDK account-control proof");
-    drop(TOKIO_RUNTIME.spawn(async move {
-        let ticket = proof.issue().await.map(|grant| grant.ticket);
-        run_on_game_thread(move || {
-            let delegate = PENDING.with(|pending| pending.borrow_mut().take());
-            // Release the slot only after taking its delegate. Completion can
-            // synchronously start the next native lifecycle step.
-            drop(permit);
-            if let Some(delegate) = delegate {
-                sinfo!(
-                    "Completing native join-ticket acquisition: granted={}",
-                    ticket.is_some()
-                );
-                unsafe { delegate.complete(ticket.as_deref()) };
-            }
+    unsafe {
+        proof.start_native(delegate, || {
+            // The caller requires a request handle; never submit this request.
+            api.CreateHttpRequest(result, request);
+            *result.cast::<usize>() != 0
         });
-    }));
-    result
-}
-
-pub(super) fn cancel() {
-    let pending = PENDING.with(|pending| pending.borrow_mut().take());
-    if let Some(delegate) = pending {
-        // Native failure completion removes the named session and notifies the
-        // original join owner; dropping the callback alone would strand it.
-        unsafe { delegate.complete(None) };
     }
+    result
 }
 
 /// Native ownership selects the transport path; host verification remains authoritative.
@@ -118,11 +81,6 @@ pub(super) unsafe fn owns_admission(request: &JoinRequest) -> bool {
     };
     ticket == current_ticket
         && unsafe { JoinRequest::parse(&address) }.and_then(|current| current.target()) == Some(target)
-}
-
-thread_local! {
-    // Never move native delegate ownership or reference-count work off the game thread.
-    static PENDING: RefCell<Option<JoinTicketDelegate>> = const { RefCell::new(None) };
 }
 
 #[cfg(test)]

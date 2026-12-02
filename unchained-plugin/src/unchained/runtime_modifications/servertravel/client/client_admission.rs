@@ -4,13 +4,14 @@ use crate::unchained::{
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
     tools::hook_globals::{cli_args, globals},
 };
-use std::{cell::Cell, net::SocketAddr};
+use std::{cell::RefCell, net::SocketAddr};
 use unchained_sdk::Chivalry2::{
     Engine::{
         AController, APlayerController, FString, FWeakObjectPtr, GUObjectArray, UEngine, UGameplayStatics, UObjectBase,
         UWorld,
     },
     Plugins::OnlineSubsystemPlayFab::IdentityInterop::OnlineIdentity,
+    Plugins::OnlineSubsystemPlayFab::JoinTicketInterop::JoinTicketDelegate,
     TBL::{ATBLPlayerController, ATBLPlayerState},
 };
 
@@ -41,15 +42,28 @@ unsafe fn suppress_provider_token_rpc(_controller: *mut ATBLPlayerController, _t
 }
 
 pub(super) fn cancel_pending_admission() {
-    super::native_ticket::cancel();
-    TRAVEL_PENDING.set(false);
+    let previous = PENDING.with_borrow_mut(|pending| match pending {
+        Pending::Idle => Pending::Idle,
+        _ => std::mem::replace(pending, Pending::Cancelled),
+    });
+    if let Pending::Native(delegate) = previous {
+        unsafe { delegate.complete(None) };
+    }
+}
+
+#[derive(Default)]
+enum Pending {
+    #[default]
+    Idle,
+    Travel(PreparedTravel, u32),
+    Native(JoinTicketDelegate),
+    // The SDK still needs to finish cleaning up this account's proof.
+    Cancelled,
 }
 
 thread_local! {
-    // CLIENT_SLOT prevents reuse until the game-thread completion has run.
-    static TRAVEL_PENDING: Cell<bool> = const { Cell::new(false) };
+    static PENDING: RefCell<Pending> = const { RefCell::new(Pending::Idle) };
 }
-pub(super) static CLIENT_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 pub(super) unsafe fn local_account() -> Option<String> {
     let world = globals().world()?;
@@ -78,6 +92,46 @@ pub(super) struct GrantedAdmission {
 }
 
 impl AdmissionProof {
+    pub(super) unsafe fn start_native(self, delegate: JoinTicketDelegate, create_request: impl FnOnce() -> bool) {
+        if self.reserve(Pending::Native(delegate)) {
+            if create_request() {
+                sinfo!("Native join-ticket acquisition replaced with SDK account-control proof");
+                self.spawn();
+            } else {
+                PENDING.take();
+            }
+        }
+    }
+
+    fn reserve(&self, completion: Pending) -> bool {
+        PENDING.with_borrow_mut(|slot| {
+            if !matches!(slot, Pending::Idle) {
+                swarn!("Admission acquisition already pending");
+                return false;
+            }
+            *slot = completion;
+            true
+        })
+    }
+
+    fn spawn(self) {
+        drop(TOKIO_RUNTIME.spawn(async move {
+            let grant = self.issue().await;
+            run_on_game_thread(move || match PENDING.take() {
+                Pending::Travel(travel, kind) => {
+                    if let Err(error) = unsafe { travel.resume(grant, kind) } {
+                        swarn!("Aborting: {error}");
+                    }
+                }
+                Pending::Native(delegate) => {
+                    sinfo!("Completing native join-ticket acquisition: granted={}", grant.is_some());
+                    unsafe { delegate.complete(grant.as_ref().map(|grant| grant.ticket.as_str())) };
+                }
+                Pending::Cancelled | Pending::Idle => {}
+            });
+        }));
+    }
+
     pub(super) unsafe fn new(target: SocketAddr, account: String) -> Result<Self, &'static str> {
         let backend = server_browser_client_sdk::playfab::trusted_backend(&cli_args().server_browser_backend)
             .ok_or("Invalid server-browser backend URL")?;
@@ -119,15 +173,10 @@ struct PreparedTravel {
     controller: FWeakObjectPtr,
     engine: FWeakObjectPtr,
     world: FWeakObjectPtr,
-    permit: tokio::sync::SemaphorePermit<'static>,
 }
 
 impl PreparedTravel {
     unsafe fn resume(self, grant: Option<GrantedAdmission>, travel_type: u32) -> Result<(), &'static str> {
-        let _permit = self.permit;
-        if !TRAVEL_PENDING.replace(false) {
-            return Err("Client travel superseded by a newer request");
-        }
         let grant = grant.ok_or("Game identity verification failed")?;
         let array = unsafe { &*GUObjectArray.read() };
         unsafe { self.controller.get_live(array) }.ok_or("Local controller is no longer live")?;
@@ -168,9 +217,6 @@ unsafe fn prepare_travel(
         Some(account) => account.to_ascii_uppercase(),
         None => unsafe { controller_account(controller) }.ok_or("Local PlayFab account unavailable")?,
     };
-    let permit = CLIENT_SLOT
-        .try_acquire()
-        .map_err(|_| "Admission acquisition already pending")?;
     let controller =
         FWeakObjectPtr::new(unsafe { controller.cast::<UObjectBase>().as_ref() }.ok_or("Missing local controller")?);
     let engine = FWeakObjectPtr::new(unsafe { engine.cast::<UObjectBase>().as_ref() }.ok_or("Missing engine")?);
@@ -180,7 +226,6 @@ unsafe fn prepare_travel(
             controller,
             engine,
             world,
-            permit,
         },
         unsafe { AdmissionProof::new(target, claimed) }?,
     ))
@@ -195,15 +240,9 @@ unsafe fn acquire_admission(engine: *mut UEngine, world: *mut UWorld, request: &
             return;
         }
     };
-    TRAVEL_PENDING.set(true);
-    drop(TOKIO_RUNTIME.spawn(async move {
-        let grant = proof.issue().await;
-        run_on_game_thread(move || {
-            if let Err(error) = unsafe { travel.resume(grant, travel_type) } {
-                swarn!("Aborting: {error}");
-            }
-        });
-    }));
+    if proof.reserve(Pending::Travel(travel, travel_type)) {
+        proof.spawn();
+    }
 }
 
 #[cfg(test)]
