@@ -3223,7 +3223,7 @@ dependencies = [
 [[package]]
 name = "server-browser-client"
 version = "1.0.0"
-source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=0ff68dd981b6038ec70f7167b00a08a3e5e37b90#0ff68dd981b6038ec70f7167b00a08a3e5e37b90"
+source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=6073d0f3f0532d3220d893855bcc1a0a4b3259f3#6073d0f3f0532d3220d893855bcc1a0a4b3259f3"
 dependencies = [
  "reqwest 0.12.28",
  "serde",
@@ -3235,7 +3235,7 @@ dependencies = [
 [[package]]
 name = "server-browser-client-sdk"
 version = "1.0.0"
-source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=0ff68dd981b6038ec70f7167b00a08a3e5e37b90#0ff68dd981b6038ec70f7167b00a08a3e5e37b90"
+source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=6073d0f3f0532d3220d893855bcc1a0a4b3259f3#6073d0f3f0532d3220d893855bcc1a0a4b3259f3"
 dependencies = [
  "base64 0.22.1",
  "jsonwebtoken",
@@ -3251,7 +3251,7 @@ dependencies = [
 [[package]]
 name = "server-browser-models"
 version = "1.0.0"
-source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=0ff68dd981b6038ec70f7167b00a08a3e5e37b90#0ff68dd981b6038ec70f7167b00a08a3e5e37b90"
+source = "git+https://github.com/Chiv2-Community/C2ServerBrowserBackend.git?rev=6073d0f3f0532d3220d893855bcc1a0a4b3259f3#6073d0f3f0532d3220d893855bcc1a0a4b3259f3"
 dependencies = [
  "serde",
  "serde_json",
@@ -3560,7 +3560,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.2",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
