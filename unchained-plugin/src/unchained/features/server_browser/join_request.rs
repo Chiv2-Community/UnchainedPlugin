@@ -4,47 +4,22 @@ use server_browser_client_sdk::{
     admission::AdmissionError, admission_lease::AdmissionLease, models::GameAdmissionClaims, playfab::admission_ticket,
 };
 use std::net::{IpAddr, SocketAddr};
-use unchained_sdk::Chivalry2::Engine::{FString, UGameplayStatics, FURL};
+use unchained_sdk::Chivalry2::Engine::{FString, FURL};
 
 pub(crate) struct JoinRequest {
     furl: FURL,
 }
 
 impl JoinRequest {
-    /// Parse the destination and retain only UE's first matching admission fields.
-    /// Raw options never reach FURL's config-mutating `?-Key` handling.
-    ///
+    /// Parse the complete URL using native option and duplicate-key semantics.
     /// # Safety
     /// Native bindings and URL configuration must be ready; game-thread only.
     pub unsafe fn parse(raw: &str) -> Option<Self> {
         if !Self::within_budget(raw) {
             return None;
         }
-        let (destination, options) = raw.split_once('?').unwrap_or((raw, ""));
-        if destination.contains('#') {
-            return None;
-        }
-        let furl = unsafe { FURL::from_text(&FString::from(destination)) };
-        if furl.valid == 0 {
-            return None;
-        }
-        let mut request = Self { furl };
-        if !options.is_empty() {
-            let options = &raw[destination.len()..];
-            for key in ["PlayFabId", "UnofficialTicket"] {
-                let native_key = FString::from(key);
-                if unsafe { UGameplayStatics::has_option(FString::from(options), &native_key) } {
-                    let value = unsafe { UGameplayStatics::parse_option(FString::from(options), &native_key) };
-                    let mut option = FString::from(format!("{key}=").as_str());
-                    // ParseOption returns owned native storage, including its terminator.
-                    unsafe {
-                        (&mut option as *mut FString).AppendChars(value.as_ptr(), value.len().saturating_sub(1) as i32);
-                        (&mut request.furl as *mut FURL).AddOption(option.as_ptr());
-                    }
-                }
-            }
-        }
-        Some(request)
+        let furl = unsafe { FURL::from_text(&FString::from(raw)) };
+        (furl.valid != 0).then_some(Self { furl })
     }
 
     pub fn is_local(&self) -> bool {

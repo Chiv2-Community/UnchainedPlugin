@@ -79,18 +79,13 @@ identity-RPC filtering, and native reconnect scoping.
 
 `server_browser/join_request.rs` owns `JoinRequest { furl: FURL }`: parsing,
 account/ticket lookup, admission checks, and signed travel construction.
-Raw options are reduced to UE's first matching admission fields before being
-stored in the URL; other options are not retained by the request.
+The complete input goes to the native `FURL` constructor. UE handles options,
+duplicate-key replacement, removal options and portals; the plugin does not
+reparse them. `FURL::GetOption` supplies admission fields for verification.
 
-`UGameplayStatics::ParseOption` and `HasOption` perform named option lookups.
-The plugin uses UE's first-match behavior, then validates the token and compares
-the returned account with its verified subject. There is no custom option
-collector, pair limit, or separate duplicate-key policy.
-
-`FURL` parses the destination and builds outgoing travel through `AddOption`
-and `ToString`. Incoming options are never passed to its constructor: native
-`?-Key` handling can modify config.
-Outgoing URLs start fresh and contain only the account and admission token.
+`AddOption` and `ToString` build outgoing travel. Fresh SDK-issued travel starts
+with only the account and admission token. Native-owned travel retains its
+parsed native URL.
 
 Bounded FString copies, weak-object liveness checks, and typed online identity
 handles live in the native SDK. Connection association and trust decisions remain
@@ -124,8 +119,9 @@ There is no separate gate-only mode. `PreLogin` verifies without consuming;
 ## Credential handling
 
 Travel is rebuilt from destination, canonical PlayFab ID and admission JWT.
-Arbitrary original options are not forwarded. Native Unreal login may add
-its own fields. Do not log request bodies, credentials or JWTs.
+This applies to fresh SDK acquisition; native-owned travel keeps native options.
+Native Unreal login may add its own fields. Do not log request bodies,
+credentials or JWTs.
 
 The admission is a short-lived bearer credential. Replay detection does not
 prevent the first use of a stolen admission.
@@ -165,6 +161,10 @@ after synchronous login. It cannot replace early authorization safely. `PreLogin
 verification and `Login` consumption/verified-ID assignment therefore remain.
 
 ## Validation
+
+The runtime results below predate simplifying `JoinRequest::parse` to pass the
+complete URL to `FURL`. First-match/option-allowlisting assertions describe the
+earlier implementation, not current parsing policy.
 
 - The native adapter passed real Steam and Epic browser joins: one native
   acquisition, one SDK grant, one native completion, and no fallback acquisition.
