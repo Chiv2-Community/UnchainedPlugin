@@ -99,31 +99,44 @@ unsafe fn restore_same_account(mode: *mut AGameMode, controller: *mut APlayerCon
     // Keep UE's restore/override/reactivation behavior, but never let its
     // network-ID or address/name match cross a verified account boundary.
     let saved = unsafe { std::mem::replace(&mut (*mode).inactive_player_array, TArray::new()) };
-    let mut excluded = Vec::new();
+    let mut original = Vec::new();
     for candidate in saved.as_slice() {
         let Some(object) = (unsafe { UObject::from_ptr(candidate.cast()) }) else {
             continue;
         };
         let identity = unsafe { object.uobj_cast::<ATBLPlayerState>() }
             .and_then(|state| unsafe { state.playfab_oss_unique_id.to_native_string() });
-        if identity.as_deref() == Some(account.as_str()) {
+        let visible = identity.as_deref() == Some(account.as_str());
+        original.push((FWeakObjectPtr::new(&object.uobject_base_utility.uobject_base), visible));
+        if visible {
             unsafe { (*mode).inactive_player_array.push(*candidate) };
-        } else {
-            excluded.push(FWeakObjectPtr::new(&object.uobject_base_utility.uobject_base));
         }
     }
     let restored = unsafe { mode.FindInactivePlayer(controller) };
     // Native reactivation can invoke game code. Do not restore expired objects
     // or assume their addresses still identify the original PlayerStates.
     let array = unsafe { &*GUObjectArray.read() };
-    for candidate in excluded {
-        if let Some(state) = unsafe { candidate.get_live(array) } {
-            unsafe {
-                (*mode)
-                    .inactive_player_array
-                    .push((state as *const UObjectBase).cast_mut().cast())
+    let live_original = original.into_iter().filter_map(|(weak, visible)| {
+        let state = unsafe { weak.get_live(array) }?;
+        Some(((state as *const UObjectBase).cast_mut().cast(), visible))
+    });
+    let inactive = unsafe { &mut (*mode).inactive_player_array };
+    let native = inactive
+        .as_slice()
+        .iter()
+        .copied()
+        .filter(|state| {
+            let Some(object) = (unsafe { UObject::from_ptr(state.cast()) }) else {
+                return false;
             };
-        }
+            let weak = FWeakObjectPtr::new(&object.uobject_base_utility.uobject_base);
+            unsafe { weak.get_live(array) }.is_some()
+        })
+        .collect();
+    let merged = super::merge_inactive_players(live_original, native);
+    inactive.clear();
+    for state in merged {
+        inactive.push(state);
     }
     restored
 }
