@@ -1,5 +1,5 @@
 //! Replace native ticket acquisition; retain the native weak completion and travel lifecycle.
-use super::client_admission;
+use super::client_admission::{self, AdmissionProof};
 use crate::unchained::{
     features::{server_browser::join_request::JoinRequest, tokio_runtime::TOKIO_RUNTIME},
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
@@ -12,7 +12,6 @@ use std::{
 use unchained_sdk::Chivalry2::{
     Engine::TSharedPtrIHttpRequest,
     Plugins::OnlineSubsystemPlayFab::{
-        IdentityInterop::OnlineIdentity,
         JoinTicketInterop::{game_session_ticket, JoinTicketDelegate},
         OpenAPIMerged::OpenAPIClientApi::{GenericRequest, OpenAPIClientAPI},
     },
@@ -20,10 +19,7 @@ use unchained_sdk::Chivalry2::{
 
 struct PreparedJoin {
     delegate: JoinTicketDelegate,
-    target: SocketAddr,
-    account: String,
-    credential: String,
-    backend: String,
+    proof: AdmissionProof,
 }
 
 unsafe fn prepare_join(
@@ -42,17 +38,8 @@ unsafe fn prepare_join(
         .parse::<IpAddr>()
         .map_err(|_| "Native join destination is not an IP address")?;
     let account = unsafe { client_admission::local_account() }.ok_or("Local PlayFab account unavailable")?;
-    let identity = unsafe { OnlineIdentity::get("PlayFab") }.ok_or("PlayFab identity interface unavailable")?;
-    let credential = unsafe { identity.auth_token() }.ok_or("PlayFab credential unavailable")?;
-    let backend = server_browser_client_sdk::playfab::trusted_backend(&cli_args().server_browser_backend)
-        .ok_or("Invalid server-browser backend URL")?;
-    Ok(PreparedJoin {
-        delegate,
-        target: SocketAddr::new(ip, port),
-        account,
-        credential,
-        backend,
-    })
+    let proof = unsafe { AdmissionProof::new(SocketAddr::new(ip, port), account) }?;
+    Ok(PreparedJoin { delegate, proof })
 }
 
 #[unchained_macros_core::bind_func_detour(OpenAPIClientAPI::GetPost_GetJoinTicket, || !cli_args().no_validate_players)]
@@ -67,13 +54,7 @@ unsafe fn get_join_ticket_detour(
     }
     // Native caller checks for an empty request and reports join failure itself.
     unsafe { result.cast::<[usize; 2]>().write([0; 2]) };
-    let PreparedJoin {
-        delegate,
-        target,
-        account,
-        credential,
-        backend,
-    } = match unsafe { prepare_join(api, request, delegate) } {
+    let PreparedJoin { delegate, proof } = match unsafe { prepare_join(api, request, delegate) } {
         Ok(join) => join,
         Err(error) => {
             swarn!("Aborting: {error}");
@@ -94,7 +75,7 @@ unsafe fn get_join_ticket_detour(
     PENDING.with(|pending| *pending.borrow_mut() = Some(delegate));
     sinfo!("Native join-ticket acquisition replaced with SDK account-control proof");
     drop(TOKIO_RUNTIME.spawn(async move {
-        let ticket = client_admission::issue_admission(&backend, target, &account, &credential).await;
+        let ticket = proof.issue().await.map(|grant| grant.ticket);
         run_on_game_thread(move || {
             let delegate = PENDING.with(|pending| pending.borrow_mut().take());
             // Release the slot only after taking its delegate. Completion can

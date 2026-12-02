@@ -45,11 +45,8 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
     // Only reuse the ticket owned by the current native join, never an arbitrary
     // URL field or a stale auth attribute from another session.
     if unsafe { super::native_ticket::owns_admission(&request) } {
-        let Some(url) = (unsafe { request.to_url() }) else {
-            return;
-        };
         super::travel::invalidate_world();
-        return unsafe { engine.SetClientTravel(world, url.as_ptr(), travel_type) };
+        return unsafe { engine.SetClientTravel(world, url, travel_type) };
     }
     let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
     if controller.is_null() {
@@ -86,29 +83,58 @@ unsafe fn controller_account(controller: *mut APlayerController) -> Option<Strin
     JoinRequest::valid_account(&account).then(|| account.to_ascii_uppercase())
 }
 
-pub(super) async fn issue_admission(
-    backend: &str,
-    target: std::net::SocketAddr,
-    claimed: &str,
-    credential: &str,
-) -> Option<String> {
-    let result = server_browser_client_sdk::playfab::issue_admission(backend, target, claimed, credential).await?;
-    if !result.cleanup_verified {
-        swarn!("PlayFab join-proof cleanup could not be confirmed; a public commitment may remain");
+pub(super) struct AdmissionProof {
+    target: SocketAddr,
+    account: String,
+    backend: String,
+    credential: String,
+}
+
+pub(super) struct GrantedAdmission {
+    target: SocketAddr,
+    account: String,
+    pub(super) ticket: String,
+}
+
+impl AdmissionProof {
+    pub(super) unsafe fn new(target: SocketAddr, account: String) -> Result<Self, &'static str> {
+        let backend = server_browser_client_sdk::playfab::trusted_backend(&cli_args().server_browser_backend)
+            .ok_or("Invalid server-browser backend URL")?;
+        let identity = unsafe { OnlineIdentity::get("PlayFab") }.ok_or("PlayFab identity interface unavailable")?;
+        let credential = unsafe { identity.auth_token() }.ok_or("PlayFab credential unavailable")?;
+        Ok(Self {
+            target,
+            account,
+            backend,
+            credential,
+        })
     }
-    sinfo!(
-        "PlayFab account-control proof completed: grant={} cleanup_verified={}",
-        result.ticket.is_some(),
-        result.cleanup_verified
-    );
-    result.ticket
+
+    pub(super) async fn issue(self) -> Option<GrantedAdmission> {
+        let result = server_browser_client_sdk::playfab::issue_admission(
+            &self.backend,
+            self.target,
+            &self.account,
+            &self.credential,
+        )
+        .await?;
+        if !result.cleanup_verified {
+            swarn!("PlayFab join-proof cleanup could not be confirmed; a public commitment may remain");
+        }
+        sinfo!(
+            "PlayFab account-control proof completed: grant={} cleanup_verified={}",
+            result.ticket.is_some(),
+            result.cleanup_verified
+        );
+        Some(GrantedAdmission {
+            target: self.target,
+            account: self.account,
+            ticket: result.ticket?,
+        })
+    }
 }
 
 struct PreparedTravel {
-    target: SocketAddr,
-    claimed: String,
-    backend: String,
-    credential: String,
     controller: FWeakObjectPtr,
     engine: FWeakObjectPtr,
     world: FWeakObjectPtr,
@@ -116,12 +142,12 @@ struct PreparedTravel {
 }
 
 impl PreparedTravel {
-    unsafe fn resume(self, ticket: Option<String>, travel_type: u32, epoch: u64) -> Result<(), &'static str> {
+    unsafe fn resume(self, grant: Option<GrantedAdmission>, travel_type: u32, epoch: u64) -> Result<(), &'static str> {
         let _permit = self.permit;
         if TRAVEL_EPOCH.load(Ordering::Relaxed) != epoch {
             return Err("Client travel superseded by a newer request");
         }
-        let ticket = ticket.ok_or("Game identity verification failed")?;
+        let grant = grant.ok_or("Game identity verification failed")?;
         let array = unsafe { &*GUObjectArray.read() };
         unsafe { self.controller.get_live(array) }.ok_or("Local controller is no longer live")?;
         let world = unsafe { self.world.get_live(array) }.ok_or("Travel world is no longer live")?;
@@ -133,7 +159,7 @@ impl PreparedTravel {
         {
             return Err("Travel world is no longer current");
         }
-        let url = unsafe { JoinRequest::signed(self.target, &self.claimed, &ticket) }
+        let url = unsafe { JoinRequest::signed(grant.target, &grant.account, &grant.ticket) }
             .and_then(|request| unsafe { request.to_url() })
             .ok_or("Unable to construct validated travel URL")?;
         sinfo!("Resuming validated client travel");
@@ -155,14 +181,12 @@ unsafe fn prepare_travel(
     world: *mut UWorld,
     controller: *mut APlayerController,
     request: &JoinRequest,
-) -> Result<PreparedTravel, &'static str> {
+) -> Result<(PreparedTravel, AdmissionProof), &'static str> {
     let target = request.target().ok_or("Invalid join destination")?;
     let claimed = match unsafe { request.playfab_id() }.map_err(|_| "Invalid PlayFab account")? {
         Some(account) => account.to_ascii_uppercase(),
         None => unsafe { controller_account(controller) }.ok_or("Local PlayFab account unavailable")?,
     };
-    let backend = server_browser_client_sdk::playfab::trusted_backend(&cli_args().server_browser_backend)
-        .ok_or("Invalid server-browser backend URL")?;
     let permit = CLIENT_SLOT
         .try_acquire()
         .map_err(|_| "Admission acquisition already pending")?;
@@ -170,18 +194,15 @@ unsafe fn prepare_travel(
         FWeakObjectPtr::new(unsafe { controller.cast::<UObjectBase>().as_ref() }.ok_or("Missing local controller")?);
     let engine = FWeakObjectPtr::new(unsafe { engine.cast::<UObjectBase>().as_ref() }.ok_or("Missing engine")?);
     let world = FWeakObjectPtr::new(unsafe { world.cast::<UObjectBase>().as_ref() }.ok_or("Missing world")?);
-    let identity = unsafe { OnlineIdentity::get("PlayFab") }.ok_or("PlayFab identity interface unavailable")?;
-    let credential = unsafe { identity.auth_token() }.ok_or("PlayFab credential unavailable")?;
-    Ok(PreparedTravel {
-        target,
-        claimed,
-        backend,
-        credential,
-        controller,
-        engine,
-        world,
-        permit,
-    })
+    Ok((
+        PreparedTravel {
+            controller,
+            engine,
+            world,
+            permit,
+        },
+        unsafe { AdmissionProof::new(target, claimed) }?,
+    ))
 }
 
 /// Suspend browser travel, never the engine thread. Credentials remain client-local.
@@ -193,7 +214,7 @@ unsafe fn acquire_admission(
     travel_type: u32,
     epoch: u64,
 ) {
-    let travel = match unsafe { prepare_travel(engine, world, controller, request) } {
+    let (travel, proof) = match unsafe { prepare_travel(engine, world, controller, request) } {
         Ok(travel) => travel,
         Err(error) => {
             swarn!("Aborting: {error}");
@@ -201,9 +222,9 @@ unsafe fn acquire_admission(
         }
     };
     drop(TOKIO_RUNTIME.spawn(async move {
-        let ticket = issue_admission(&travel.backend, travel.target, &travel.claimed, &travel.credential).await;
+        let grant = proof.issue().await;
         run_on_game_thread(move || {
-            if let Err(error) = unsafe { travel.resume(ticket, travel_type, epoch) } {
+            if let Err(error) = unsafe { travel.resume(grant, travel_type, epoch) } {
                 swarn!("Aborting: {error}");
             }
         });

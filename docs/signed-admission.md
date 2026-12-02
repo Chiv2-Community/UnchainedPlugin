@@ -84,8 +84,8 @@ duplicate-key replacement, removal options and portals; the plugin does not
 reparse them. `FURL::GetOption` supplies admission fields for verification.
 
 `AddOption` and `ToString` build outgoing travel. Fresh SDK-issued travel starts
-with only the account and admission token. Native-owned travel retains its
-parsed native URL.
+with only the account and admission token. After matching the native session's
+ticket and destination, the travel hook passes the original URL to the engine.
 
 Bounded FString copies, weak-object liveness checks, and typed online identity
 handles live in the native SDK. Connection association and trust decisions remain
