@@ -49,6 +49,7 @@ impl UGameplayStatics {
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/Engine.GameplayStatics")]
 impl UGameplayStatics {
     /// Borrowed controller in the supplied live world; game-thread only.
+    #[cfg(feature = "server_registration")]
     pub unsafe fn GetPlayerController(
         context: *const UObject,
         index: i32,

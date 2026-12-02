@@ -2,6 +2,7 @@
 //! Current Steam/EGS: request 0x14139f8a0, completion 0x1414b9120.
 //! Native source unavailable; these are sparse binary-recovered views.
 use super::IdentityInterop::{OnlineSharedPtr, PlayFabJoinInterop};
+use super::OnlineSessionInterfacePlayFab::FOnlineSessionPlayFab;
 use crate::Chivalry2::Engine::{FName, FString, GMalloc};
 
 // UTF-16 storage units, including the terminator.
@@ -128,11 +129,9 @@ impl JoinTicketDelegate {
         if self.instance.is_null() {
             return None;
         }
-        let expected = unchained_macros_core::binding_inventory_for::<
-            unchained_macros_patternsleuth::PatternsleuthResolver<crate::BindingSelector>,
-        >()
-        .find(|binding| binding.resolver_name() == "FOnlineSessionPlayFab__OnGetJoinTicket")?
-        .entry_address()?;
+        let expected = FOnlineSessionPlayFab::__UNCHAINED_TARGET_OnGetJoinTicket
+            .binding()
+            .entry_address()?;
         if unsafe { self.instance.GetBoundProgramCounterForTimerManager() } != expected.get() as u64 {
             return None;
         }

@@ -47,12 +47,12 @@ pub struct FURL {
     pub portal: FString,
 }
 
+#[cfg(feature = "server_registration")]
 #[unchained_macros_core::runtime_bindings]
 impl FURL {
     /// # Safety
     /// Live URL and readable terminated key. Returns borrowed option storage,
     /// or `default` when absent. No ownership is transferred; game-thread only.
-    #[cfg(feature = "server_registration")]
     #[unchained_macros_core::bind_resolved_func(FURL__GetOption)]
     pub unsafe fn GetOption(self: *const Self, key: *const u16, default: *const u16) -> *const u16 {}
 
@@ -74,6 +74,7 @@ impl FURL {
     pub unsafe fn ToString(self: *const Self, result: *mut FString, fully_qualified: bool) -> *mut FString {}
 }
 
+#[cfg(feature = "server_registration")]
 impl FURL {
     /// Parse absolute text using engine defaults, with no inherited base options.
     /// # Safety

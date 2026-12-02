@@ -43,7 +43,7 @@ fn backend_restart_replaces_signing_keys_and_registrations() {
         sync::Arc,
         time::{Duration, Instant},
     };
-    let (container, issuer) = support::backend();
+    let (_network, container, issuer) = support::restartable_backend();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let client = reqwest::Client::builder()
         .no_proxy()

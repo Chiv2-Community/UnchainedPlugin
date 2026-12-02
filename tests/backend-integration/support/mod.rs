@@ -2,26 +2,29 @@ use std::time::Duration;
 use testcontainers::{
     core::{IntoContainerPort, Mount, WaitFor},
     runners::SyncRunner,
-    Container, GenericImage, ImageExt,
+    Container, ContainerRequest, GenericImage, ImageExt,
 };
 
-pub fn backend() -> (Container<GenericImage>, String) {
+fn image() -> GenericImage {
     // CI builds the backend's own Dockerfile at the pinned SDK revision.
-    let image = GenericImage::new("c2serverbrowserbackend-test", "admission-sdk");
-    // An explicit mapping stays fixed when Docker stops and starts this container.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let container = image
-        .with_exposed_port(8080.tcp())
+    GenericImage::new("c2serverbrowserbackend-test", "admission-sdk")
+}
+
+fn backend_image() -> ContainerRequest<GenericImage> {
+    image()
         .with_wait_for(WaitFor::message_on_stderr("Uvicorn running on"))
-        .with_mapped_port(port, 8080.tcp())
         .with_env_var("CONFIG_DIR", "/tmp/browser-test")
         .with_mount(Mount::tmpfs_mount("/tmp/browser-test"))
         .with_env_var("ADMIN_KEY", "container-test-admin")
         .with_env_var("TRUSTED_PROXY_CIDRS", "")
         .with_env_var("DEBUG_MODE", "false")
         .with_cmd(["--no-access-log"])
+        .with_startup_timeout(Duration::from_secs(30))
+}
+
+fn publish(request: ContainerRequest<GenericImage>) -> (Container<GenericImage>, String) {
+    let container = request
+        .with_mapped_port(0, 8080.tcp())
         .with_host_config_modifier(|config| {
             if let Some(ports) = &mut config.port_bindings {
                 for binding in ports.values_mut().flatten().flatten() {
@@ -29,12 +32,29 @@ pub fn backend() -> (Container<GenericImage>, String) {
                 }
             }
         })
-        .with_startup_timeout(Duration::from_secs(30))
         .start()
-        .expect("start normal backend container (build its pinned Dockerfile first)");
+        .expect("start test container (build the pinned backend Dockerfile first)");
     let url = format!(
         "http://127.0.0.1:{}",
         container.get_host_port_ipv4(8080).unwrap()
     );
     (container, url)
+}
+
+pub fn backend() -> (Container<GenericImage>, String) {
+    publish(backend_image())
+}
+
+pub fn restartable_backend() -> (Container<GenericImage>, Container<GenericImage>, String) {
+    // Keep the Docker-assigned issuer port bound while the backend stops and starts.
+    let (network, url) = publish(image().with_entrypoint("sleep").with_cmd(["infinity"]));
+    let namespace = format!("container:{}", network.id());
+    let backend = backend_image()
+        .with_host_config_modifier(move |config| {
+            config.network_mode = Some(namespace.clone());
+            config.publish_all_ports = Some(false);
+        })
+        .start()
+        .expect("start backend sharing the published port");
+    (network, backend, url)
 }
