@@ -8,7 +8,6 @@ use crate::unchained::{
 use std::{
     cell::RefCell,
     net::{IpAddr, SocketAddr},
-    sync::atomic::{AtomicU64, Ordering},
 };
 use unchained_sdk::Chivalry2::{
     Engine::TSharedPtrIHttpRequest,
@@ -92,20 +91,15 @@ unsafe fn get_join_ticket_detour(
     if unsafe { *result.cast::<usize>() } == 0 {
         return result;
     }
-    let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
-    PENDING.with(|pending| *pending.borrow_mut() = Some((generation, delegate)));
+    PENDING.with(|pending| *pending.borrow_mut() = Some(delegate));
     sinfo!("Native join-ticket acquisition replaced with SDK account-control proof");
     drop(TOKIO_RUNTIME.spawn(async move {
         let ticket = client_admission::issue_admission(&backend, target, &account, &credential).await;
         run_on_game_thread(move || {
-            // Completion can synchronously start the next native lifecycle step.
+            let delegate = PENDING.with(|pending| pending.borrow_mut().take());
+            // Release the slot only after taking its delegate. Completion can
+            // synchronously start the next native lifecycle step.
             drop(permit);
-            let delegate = PENDING.with(|pending| {
-                pending
-                    .borrow_mut()
-                    .take_if(|(current, _)| *current == generation)
-                    .map(|(_, delegate)| delegate)
-            });
             if let Some(delegate) = delegate {
                 sinfo!(
                     "Completing native join-ticket acquisition: granted={}",
@@ -120,7 +114,7 @@ unsafe fn get_join_ticket_detour(
 
 pub(super) fn cancel() {
     let pending = PENDING.with(|pending| pending.borrow_mut().take());
-    if let Some((_, delegate)) = pending {
+    if let Some(delegate) = pending {
         // Native failure completion removes the named session and notifies the
         // original join owner; dropping the callback alone would strand it.
         unsafe { delegate.complete(None) };
@@ -145,10 +139,9 @@ pub(super) unsafe fn owns_admission(request: &JoinRequest) -> bool {
         && unsafe { JoinRequest::parse(&address) }.and_then(|current| current.target()) == Some(target)
 }
 
-static GENERATION: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     // Never move native delegate ownership or reference-count work off the game thread.
-    static PENDING: RefCell<Option<(u64, JoinTicketDelegate)>> = const { RefCell::new(None) };
+    static PENDING: RefCell<Option<JoinTicketDelegate>> = const { RefCell::new(None) };
 }
 
 #[cfg(test)]
