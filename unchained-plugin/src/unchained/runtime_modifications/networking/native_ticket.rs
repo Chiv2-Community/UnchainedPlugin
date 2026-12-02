@@ -57,7 +57,7 @@ unsafe fn prepare_join(
 }
 
 #[unchained_macros_core::bind_func_detour(OpenAPIClientAPI::GetPost_GetJoinTicket, || !cli_args().no_validate_players)]
-unsafe fn acquire_native_join_ticket(
+unsafe fn get_join_ticket_detour(
     api: *mut OpenAPIClientAPI,
     result: *mut TSharedPtrIHttpRequest,
     request: *mut GenericRequest,
@@ -77,7 +77,7 @@ unsafe fn acquire_native_join_ticket(
     } = match unsafe { prepare_join(api, request, delegate) } {
         Ok(join) => join,
         Err(error) => {
-            swarn!("Native join cancelled: {error}");
+            swarn!("Aborting: {error}");
             return result;
         }
     };
@@ -101,12 +101,10 @@ unsafe fn acquire_native_join_ticket(
             // Completion can synchronously start the next native lifecycle step.
             drop(permit);
             let delegate = PENDING.with(|pending| {
-                let mut pending = pending.borrow_mut();
-                if pending.as_ref().is_some_and(|(current, _)| *current == generation) {
-                    pending.take().map(|(_, delegate)| delegate)
-                } else {
-                    None
-                }
+                pending
+                    .borrow_mut()
+                    .take_if(|(current, _)| *current == generation)
+                    .map(|(_, delegate)| delegate)
             });
             if let Some(delegate) = delegate {
                 sinfo!(

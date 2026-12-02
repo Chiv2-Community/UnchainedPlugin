@@ -7,7 +7,10 @@ use crate::unchained::{
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
     tools::hook_globals::{cli_args, globals},
 };
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    net::SocketAddr,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use unchained_sdk::Chivalry2::{
     Engine::{
         AController, APlayerController, FString, FWeakObjectPtr, GUObjectArray, UEngine, UGameplayStatics, UObjectBase,
@@ -73,6 +76,10 @@ pub(super) static CLIENT_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::
 pub(super) unsafe fn local_account() -> Option<String> {
     let world = globals().world()?;
     let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
+    unsafe { controller_account(controller) }
+}
+
+unsafe fn controller_account(controller: *mut APlayerController) -> Option<String> {
     let controller = unsafe { controller.cast::<AController>().as_ref() }?;
     let state = unsafe { controller.player_state.cast::<ATBLPlayerState>().as_ref() }?;
     let account = unsafe { state.playfab_oss_unique_id.to_native_string() }?;
@@ -97,6 +104,51 @@ pub(super) async fn issue_admission(
     result.ticket
 }
 
+struct PreparedTravel {
+    target: SocketAddr,
+    claimed: String,
+    backend: String,
+    credential: String,
+    controller: FWeakObjectPtr,
+    engine: FWeakObjectPtr,
+    world: FWeakObjectPtr,
+    permit: tokio::sync::SemaphorePermit<'static>,
+}
+
+unsafe fn prepare_travel(
+    engine: *mut UEngine,
+    world: *mut UWorld,
+    controller: *mut APlayerController,
+    request: &JoinRequest,
+) -> Result<PreparedTravel, &'static str> {
+    let target = request.target().ok_or("Invalid join destination")?;
+    let claimed = match unsafe { request.playfab_id() }.map_err(|_| "Invalid PlayFab account")? {
+        Some(account) => account.to_ascii_uppercase(),
+        None => unsafe { controller_account(controller) }.ok_or("Local PlayFab account unavailable")?,
+    };
+    let backend = server_browser_client_sdk::playfab::trusted_backend(&cli_args().server_browser_backend)
+        .ok_or("Invalid server-browser backend URL")?;
+    let permit = CLIENT_SLOT
+        .try_acquire()
+        .map_err(|_| "Admission acquisition already pending")?;
+    let controller =
+        FWeakObjectPtr::new(unsafe { controller.cast::<UObjectBase>().as_ref() }.ok_or("Missing local controller")?);
+    let engine = FWeakObjectPtr::new(unsafe { engine.cast::<UObjectBase>().as_ref() }.ok_or("Missing engine")?);
+    let world = FWeakObjectPtr::new(unsafe { world.cast::<UObjectBase>().as_ref() }.ok_or("Missing world")?);
+    let identity = unsafe { OnlineIdentity::get("PlayFab") }.ok_or("PlayFab identity interface unavailable")?;
+    let credential = unsafe { identity.auth_token() }.ok_or("PlayFab credential unavailable")?;
+    Ok(PreparedTravel {
+        target,
+        claimed,
+        backend,
+        credential,
+        controller,
+        engine,
+        world,
+        permit,
+    })
+}
+
 /// Suspend browser travel, never the engine thread. Credentials remain client-local.
 unsafe fn acquire_admission(
     engine: *mut UEngine,
@@ -106,46 +158,21 @@ unsafe fn acquire_admission(
     travel_type: u32,
     epoch: u64,
 ) {
-    let Some(target) = request.target() else {
-        return;
-    };
-    let claimed = match unsafe { request.playfab_id() } {
-        Err(_) => return,
-        Ok(Some(account)) => account.to_ascii_uppercase(),
-        Ok(None) => {
-            let state = unsafe {
-                (*controller.cast::<AController>())
-                    .player_state
-                    .cast::<ATBLPlayerState>()
-                    .as_ref()
-            };
-            let account = state.and_then(|state| unsafe { state.playfab_oss_unique_id.to_native_string() });
-            let Some(account) = account.filter(|id| JoinRequest::valid_account(id)) else {
-                swarn!("Direct join requires a local PlayFab identity; travel cancelled");
-                return;
-            };
-            account.to_ascii_uppercase()
+    let PreparedTravel {
+        target,
+        claimed,
+        backend,
+        credential,
+        controller: weak,
+        engine,
+        world,
+        permit,
+    } = match unsafe { prepare_travel(engine, world, controller, request) } {
+        Ok(travel) => travel,
+        Err(error) => {
+            swarn!("Aborting: {error}");
+            return;
         }
-    };
-    let Some(backend) = server_browser_client_sdk::playfab::trusted_backend(&cli_args().server_browser_backend) else {
-        swarn!("Game identity trust configuration rejected; browser travel cancelled");
-        return;
-    };
-    let Ok(permit) = CLIENT_SLOT.try_acquire() else {
-        swarn!("Game identity request already pending; browser travel cancelled");
-        return;
-    };
-    let Some(object) = (unsafe { controller.cast::<UObjectBase>().as_ref() }) else {
-        return;
-    };
-    let weak = FWeakObjectPtr::new(object);
-    let engine = FWeakObjectPtr::new(unsafe { &*engine.cast::<UObjectBase>() });
-    let world = FWeakObjectPtr::new(unsafe { &*world.cast::<UObjectBase>() });
-    let Some(credential) =
-        (unsafe { OnlineIdentity::get("PlayFab") }).and_then(|identity| unsafe { identity.auth_token() })
-    else {
-        swarn!("Native game credential unavailable; browser travel cancelled");
-        return;
     };
     drop(TOKIO_RUNTIME.spawn(async move {
         let ticket = issue_admission(&backend, target, &claimed, &credential).await;
@@ -193,4 +220,14 @@ unsafe fn acquire_admission(
             }
         });
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_controller_has_no_local_account() {
+        assert_eq!(unsafe { controller_account(std::ptr::null_mut()) }, None);
+    }
 }

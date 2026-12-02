@@ -122,7 +122,7 @@ pub fn host_hooks_available() -> bool {
         "protect_platform_identity_detour",
         "suppress_provider_token_rpc",
         "signed_client_travel",
-        "acquire_native_join_ticket",
+        "get_join_ticket_detour",
     ]
     .into_iter()
     .all(unchained_macros_core::detour_is_attached)
