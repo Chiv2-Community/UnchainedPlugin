@@ -115,6 +115,41 @@ struct PreparedTravel {
     permit: tokio::sync::SemaphorePermit<'static>,
 }
 
+impl PreparedTravel {
+    unsafe fn resume(self, ticket: Option<String>, travel_type: u32, epoch: u64) -> Result<(), &'static str> {
+        let _permit = self.permit;
+        if TRAVEL_EPOCH.load(Ordering::Relaxed) != epoch {
+            return Err("Client travel superseded by a newer request");
+        }
+        let ticket = ticket.ok_or("Game identity verification failed")?;
+        let array = unsafe { &*GUObjectArray.read() };
+        unsafe { self.controller.get_live(array) }.ok_or("Local controller is no longer live")?;
+        let world = unsafe { self.world.get_live(array) }.ok_or("Travel world is no longer live")?;
+        let engine = unsafe { self.engine.get_live(array) }.ok_or("Engine is no longer live")?;
+        if globals()
+            .world()
+            .map(|world| world.cast::<UObjectBase>() as *const UObjectBase)
+            != Some(world as *const UObjectBase)
+        {
+            return Err("Travel world is no longer current");
+        }
+        let url = unsafe { JoinRequest::signed(self.target, &self.claimed, &ticket) }
+            .and_then(|request| unsafe { request.to_url() })
+            .ok_or("Unable to construct validated travel URL")?;
+        sinfo!("Resuming validated client travel");
+        super::travel::invalidate_world();
+        // Resume the same endpoint through its original trampoline.
+        unsafe {
+            (engine as *const UObjectBase as *mut UEngine).SetClientTravel(
+                world as *const UObjectBase as *mut UWorld,
+                url.as_ptr(),
+                travel_type,
+            );
+        }
+        Ok(())
+    }
+}
+
 unsafe fn prepare_travel(
     engine: *mut UEngine,
     world: *mut UWorld,
@@ -158,16 +193,7 @@ unsafe fn acquire_admission(
     travel_type: u32,
     epoch: u64,
 ) {
-    let PreparedTravel {
-        target,
-        claimed,
-        backend,
-        credential,
-        controller: weak,
-        engine,
-        world,
-        permit,
-    } = match unsafe { prepare_travel(engine, world, controller, request) } {
+    let travel = match unsafe { prepare_travel(engine, world, controller, request) } {
         Ok(travel) => travel,
         Err(error) => {
             swarn!("Aborting: {error}");
@@ -175,48 +201,10 @@ unsafe fn acquire_admission(
         }
     };
     drop(TOKIO_RUNTIME.spawn(async move {
-        let ticket = issue_admission(&backend, target, &claimed, &credential).await;
+        let ticket = issue_admission(&travel.backend, travel.target, &travel.claimed, &travel.credential).await;
         run_on_game_thread(move || {
-            let _permit = permit;
-            if TRAVEL_EPOCH.load(Ordering::Relaxed) != epoch {
-                sinfo!("Validated browser travel superseded by a newer travel request");
-                return;
-            }
-            let Some(ticket) = ticket else {
-                swarn!("Game identity verification failed; browser travel cancelled");
-                return;
-            };
-            unsafe {
-                let array = &*GUObjectArray.read();
-                if weak.get_live(array).is_none() {
-                    return;
-                }
-                let Some(world) = world.get_live(array) else {
-                    return;
-                };
-                let Some(engine) = engine.get_live(array) else {
-                    return;
-                };
-                if globals()
-                    .world()
-                    .map(|world| world.cast::<UObjectBase>() as *const UObjectBase)
-                    != Some(world as *const UObjectBase)
-                {
-                    return;
-                }
-                let Some(url) = JoinRequest::signed(target, &claimed, &ticket).and_then(|request| request.to_url())
-                else {
-                    swarn!("Validated browser travel exceeds the URL budget; cancelled");
-                    return;
-                };
-                sinfo!("Resuming validated client travel");
-                super::travel::invalidate_world();
-                // Resume the same endpoint through its original trampoline.
-                (engine as *const UObjectBase as *mut UEngine).SetClientTravel(
-                    world as *const UObjectBase as *mut UWorld,
-                    url.as_ptr(),
-                    travel_type,
-                );
+            if let Err(error) = unsafe { travel.resume(ticket, travel_type, epoch) } {
+                swarn!("Aborting: {error}");
             }
         });
     }));
