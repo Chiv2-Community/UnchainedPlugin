@@ -95,7 +95,6 @@ There is no host callback bridge, initialization TLS, verified-connection regist
 or blanket setter freeze. The platform-ID server RPC is blocked at its native
 server implementation. Native networking IDs and server-to-client property
 replication remain intact. Platform IDs are not authorization evidence.
-Required hooks fail startup if unavailable.
 
 The native `ServerSubmitIdToken` wrapper is suppressed before RPC dispatch,
 so it does not disclose an EOS provider proof to the joining host. There is no

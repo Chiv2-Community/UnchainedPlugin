@@ -114,16 +114,3 @@ unsafe fn protect_platform_identity_detour(controller: *mut ATBLPlayerController
     }
     unsafe { controller.ServerSetPlatformOSSUniqueId_Implementation(id) };
 }
-
-pub fn host_hooks_available() -> bool {
-    [
-        "authorize_login",
-        "restore_same_account",
-        "protect_platform_identity_detour",
-        "suppress_provider_token_rpc",
-        "signed_client_travel",
-        "get_join_ticket_detour",
-    ]
-    .into_iter()
-    .all(unchained_macros_core::detour_is_attached)
-}
