@@ -1,6 +1,12 @@
 //! Replace native ticket acquisition; retain the native weak completion and travel lifecycle.
-use super::admission::{self, AdmissionProof};
-use crate::unchained::{features::server_browser::join_request::JoinRequest, tools::hook_globals::cli_args};
+use super::continuation;
+use crate::unchained::{
+    features::{
+        auth::{self, AdmissionProof},
+        server_browser::join_request::JoinRequest,
+    },
+    tools::hook_globals::cli_args,
+};
 use std::net::{IpAddr, SocketAddr};
 use unchained_sdk::Chivalry2::{
     Engine::TSharedPtrIHttpRequest,
@@ -18,13 +24,13 @@ pub(super) unsafe fn get_join_ticket_detour(
     delegate: *mut JoinTicketDelegate,
 ) -> *mut TSharedPtrIHttpRequest {
     // Even a rejected join supersedes the previous completion.
-    admission::cancel_pending_admission();
+    continuation::cancel_pending_admission();
     if result.is_null() {
         return result;
     }
     // Native caller checks for an empty request and reports join failure itself.
     unsafe { result.cast::<[usize; 2]>().write([0; 2]) };
-    let PreparedJoin { delegate, proof } = match unsafe { prepare_join(api, request, delegate) } {
+    let (delegate, proof) = match unsafe { prepare_join(api, request, delegate) } {
         Ok(join) => join,
         Err(error) => {
             swarn!("Aborting: {error}");
@@ -32,7 +38,7 @@ pub(super) unsafe fn get_join_ticket_detour(
         }
     };
     unsafe {
-        proof.start_native(delegate, || {
+        continuation::start_native(proof, delegate, || {
             // The caller requires a request handle; never submit this request.
             api.CreateHttpRequest(result, request);
             *result.cast::<usize>() != 0
@@ -41,16 +47,11 @@ pub(super) unsafe fn get_join_ticket_detour(
     result
 }
 
-struct PreparedJoin {
-    delegate: JoinTicketDelegate,
-    proof: AdmissionProof,
-}
-
 unsafe fn prepare_join(
     api: *mut OpenAPIClientAPI,
     request: *mut GenericRequest,
     delegate: *mut JoinTicketDelegate,
-) -> Result<PreparedJoin, &'static str> {
+) -> Result<(JoinTicketDelegate, AdmissionProof), &'static str> {
     if api.is_null() || request.is_null() {
         return Err("Null native API or request");
     }
@@ -61,9 +62,9 @@ unsafe fn prepare_join(
         .trim_matches(['[', ']'])
         .parse::<IpAddr>()
         .map_err(|_| "Native join destination is not an IP address")?;
-    let account = unsafe { admission::local_account() }.ok_or("Local PlayFab account unavailable")?;
-    let proof = unsafe { AdmissionProof::new(SocketAddr::new(ip, port), account) }?;
-    Ok(PreparedJoin { delegate, proof })
+    let account = unsafe { auth::local_account() }.ok_or("Local PlayFab account unavailable")?;
+    let proof = unsafe { AdmissionProof::new(SocketAddr::new(ip, port), &account) }?;
+    Ok((delegate, proof))
 }
 
 /// Native ownership selects the transport path; host verification remains authoritative.
