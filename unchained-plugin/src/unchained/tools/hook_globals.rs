@@ -74,6 +74,15 @@ impl Globals {
     pub fn set_world(&self, ptr: *mut UWorld) {
         *self.world.write() = SyncPtr(ptr);
     }
+
+    pub(crate) fn invalidate_world(&self) {
+        let previous = self.world();
+        self.set_world(std::ptr::null_mut());
+        match previous {
+            Some(world) => swarn!("map travel started; invalidated globals.world ({:p}) and skipping world-dependent operations until post-load world is set", world),
+            None => sdebug!("map travel started with globals.world already None; world-dependent operations remain skipped until post-load world is set"),
+        }
+    }
 }
 
 pub fn init_globals() {

@@ -1,12 +1,8 @@
 //! Complete SDK admission on the game thread for direct travel or a native join.
+use super::{controller_account, AdmissionProof, JoinRequest};
 use crate::unchained::{
-    features::{
-        auth::JoinRequest,
-        auth::{controller_account, AdmissionProof},
-        tokio_runtime::TOKIO_RUNTIME,
-    },
-    runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
-    tools::hook_globals::globals,
+    features::tokio_runtime::TOKIO_RUNTIME,
+    runtime_modifications::unchained_integration::game_thread::run_on_game_thread, tools::hook_globals::globals,
 };
 use std::{cell::RefCell, net::SocketAddr};
 use unchained_sdk::Chivalry2::{
@@ -18,7 +14,7 @@ thread_local! {
     static PENDING: RefCell<Pending> = const { RefCell::new(Pending::Idle) };
 }
 
-pub(super) fn cancel_pending_admission() {
+pub(crate) fn cancel_pending_admission() {
     let previous = PENDING.with_borrow_mut(|pending| match pending {
         Pending::Idle => Pending::Idle,
         _ => std::mem::replace(pending, Pending::Cancelled),
@@ -51,7 +47,7 @@ impl Pending {
     }
 }
 
-pub(super) unsafe fn start_native(
+pub(crate) unsafe fn start_native(
     proof: AdmissionProof,
     delegate: JoinTicketDelegate,
     create_request: impl FnOnce() -> bool,
@@ -112,7 +108,7 @@ impl PreparedTravel {
                 .and_then(|request| unsafe { request.to_url() })
                 .ok_or("Unable to construct validated travel URL")?;
         sinfo!("Resuming validated client travel");
-        super::world::invalidate_world();
+        globals().invalidate_world();
         // This fresh signed URL must not inherit options from LastURL.
         unsafe {
             engine
@@ -154,7 +150,7 @@ unsafe fn prepare_travel(
 }
 
 /// Suspend browser travel, never the engine thread. Credentials remain client-local.
-pub(super) unsafe fn acquire_admission(engine: *mut UEngine, world: *mut UWorld, request: &JoinRequest) {
+pub(crate) unsafe fn acquire_admission(engine: *mut UEngine, world: *mut UWorld, request: &JoinRequest) {
     let (travel, proof) = match unsafe { prepare_travel(engine, world, request) } {
         Ok(travel) => travel,
         Err(error) => {
@@ -168,11 +164,10 @@ pub(super) unsafe fn acquire_admission(engine: *mut UEngine, world: *mut UWorld,
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    #[test]
-    fn rejected_native_join_cancels_travel_until_cleanup() {
+    pub(crate) fn assert_travel_cancelled_until_cleanup(reject_join: impl FnOnce()) {
         // Inert weak handles (integer fields only); the travel must never resume.
         let travel = || {
             let weak = unsafe { std::mem::zeroed() };
@@ -186,16 +181,7 @@ mod tests {
             })
         };
         assert!(travel().reserve());
-        let mut result = [usize::MAX; 2];
-        unsafe {
-            super::super::native_ticket::get_join_ticket_detour(
-                std::ptr::null_mut(),
-                result.as_mut_ptr().cast(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
-        }
-        assert_eq!(result, [0; 2]);
+        reject_join();
         assert!(!travel().reserve());
         // The old SDK task takes the slot after cleanup, discarding its grant.
         assert!(matches!(PENDING.take(), Pending::Cancelled));

@@ -1,6 +1,11 @@
 //! Route native travel and suppress provider-token submission.
-use super::continuation::{acquire_admission, cancel_pending_admission};
-use crate::unchained::{features::auth::JoinRequest, tools::hook_globals::cli_args};
+use crate::unchained::{
+    features::auth::{
+        continuation::{acquire_admission, cancel_pending_admission},
+        JoinRequest,
+    },
+    tools::hook_globals::{cli_args, globals},
+};
 use unchained_sdk::Chivalry2::{
     Engine::{FString, UEngine, UWorld},
     TBL::ATBLPlayerController,
@@ -22,7 +27,7 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
             return unsafe { acquire_admission(engine, world, &request) };
         }
     }
-    super::world::invalidate_world();
+    globals().invalidate_world();
     unsafe { engine.SetClientTravel(world, url, travel_type) };
 }
 

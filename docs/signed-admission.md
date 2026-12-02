@@ -74,7 +74,7 @@ consumption. A stopped or cancelled registration exposes no lease.
 `features/auth.rs` reads the local PlayFab credential and obtains the admission
 ticket through the browser SDK.
 `travel/client/admission.rs` routes travel and suppresses the provider-token RPC.
-`travel/client/continuation.rs` owns pending admission and game-thread completion.
+`features/auth/continuation.rs` owns pending admission and game-thread completion.
 `travel/server/validated_identity.rs` owns synchronous host login,
 identity-RPC filtering, and native reconnect scoping.
 

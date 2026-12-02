@@ -1,4 +1,6 @@
 //! PlayFab account-control proofs and native join admission.
+pub(crate) mod continuation;
+
 use crate::unchained::{
     features::server_browser::limits::*,
     tools::hook_globals::{cli_args, globals},

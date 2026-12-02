@@ -1,10 +1,6 @@
 //! Replace native ticket acquisition; retain the native weak completion and travel lifecycle.
-use super::continuation;
 use crate::unchained::{
-    features::{
-        auth::JoinRequest,
-        auth::{self, AdmissionProof},
-    },
+    features::auth::{self, continuation, AdmissionProof, JoinRequest},
     tools::hook_globals::cli_args,
 };
 use std::net::{IpAddr, SocketAddr};
@@ -17,7 +13,7 @@ use unchained_sdk::Chivalry2::{
 };
 
 #[unchained_macros_core::bind_func_detour(OpenAPIClientAPI::GetPost_GetJoinTicket, || !cli_args().no_validate_players)]
-pub(super) unsafe fn get_join_ticket_detour(
+unsafe fn get_join_ticket_detour(
     api: *mut OpenAPIClientAPI,
     result: *mut TSharedPtrIHttpRequest,
     request: *mut GenericRequest,
@@ -88,6 +84,22 @@ pub(super) unsafe fn owns_admission(request: &JoinRequest) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_native_join_cancels_travel_until_cleanup() {
+        continuation::tests::assert_travel_cancelled_until_cleanup(|| {
+            let mut result = [usize::MAX; 2];
+            unsafe {
+                get_join_ticket_detour(
+                    std::ptr::null_mut(),
+                    result.as_mut_ptr().cast(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                );
+            }
+            assert_eq!(result, [0; 2]);
+        });
+    }
 
     #[test]
     fn preparation_rejects_null_inputs_before_native_access() {
