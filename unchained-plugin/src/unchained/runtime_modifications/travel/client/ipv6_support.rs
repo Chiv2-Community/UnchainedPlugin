@@ -58,22 +58,31 @@ pub(crate) unsafe fn parse_into_array_detour(
         && unsafe { is_colon(delimiter) && (*this).as_slice().starts_with(&[b'[' as u16]) }
     {
         let endpoint = unsafe { (*this).to_string() };
-        if let Some(close) = endpoint.find("]:") {
-            let host = &endpoint[1..close];
-            let port = &endpoint[close + 2..];
-            if !host.is_empty() && !port.is_empty() && port.parse::<u16>().is_ok() {
-                let mut parts = TArray::<FString>::new();
-                parts.push(FString::from(host));
-                parts.push(FString::from(port));
-                unsafe {
-                    *output = parts;
-                }
-                strace!("ParseIntoArray: IPv6 endpoint split into host and port");
-                return 2;
+        if let Some((host, port)) = split_ipv6_udp_endpoint(&endpoint) {
+            let mut parts = TArray::<FString>::new();
+            parts.push(FString::from(host));
+            parts.push(FString::from(port));
+            unsafe {
+                *output = parts;
             }
+            strace!("ParseIntoArray: IPv6 endpoint split into host and port");
+            return 2;
         }
     }
     unsafe { this.ParseIntoArray(output, delimiter, cull_empty) }
+}
+
+fn split_ipv6_udp_endpoint(endpoint: &str) -> Option<(&str, &str)> {
+    let (host, port) = endpoint.strip_prefix('[')?.split_once("]:")?;
+    // Validate the address but pass the native interface name or index through.
+    let address = match host.split_once('%') {
+        Some((_, "")) => return None,
+        Some((address, _scope)) => address,
+        None => host,
+    };
+    address.parse::<std::net::Ipv6Addr>().ok()?;
+    port.parse::<u16>().ok()?;
+    Some((host, port))
 }
 
 // Native arguments are NUL-terminated. Inspect the second unit only after ':'.
@@ -134,6 +143,16 @@ fn bracket_ipv6_udp_endpoint(endpoint: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_case::test_case("[::1]:80", Some(("::1", "80")); "loopback")]
+    #[test_case::test_case("[fe80::1%3]:7777", Some(("fe80::1%3", "7777")); "scope index")]
+    #[test_case::test_case("[fe80::1%🦀]:7777", Some(("fe80::1%🦀", "7777")); "scope name")]
+    #[test_case::test_case("[label]:80", None; "bracketed text")]
+    #[test_case::test_case("[127.0.0.1]:80", None; "bracketed ipv4")]
+    #[test_case::test_case("[::1]:65536", None; "invalid port")]
+    fn worker_split_requires_ipv6(endpoint: &str, expected: Option<(&str, &str)>) {
+        assert_eq!(split_ipv6_udp_endpoint(endpoint), expected);
+    }
 
     #[test]
     fn separator_is_a_native_utf16_index_and_requires_multiple_colons() {

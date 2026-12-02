@@ -253,6 +253,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejected_native_join_cancels_travel_until_cleanup() {
+        // Inert weak handles (integer fields only); the travel must never resume.
+        let travel = || Pending::Travel(unsafe { std::mem::zeroed() });
+        assert!(travel().reserve());
+        let mut result = [usize::MAX; 2];
+        unsafe {
+            super::super::native_ticket::get_join_ticket_detour(
+                std::ptr::null_mut(),
+                result.as_mut_ptr().cast(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+        }
+        assert_eq!(result, [0; 2]);
+        assert!(!travel().reserve());
+        // The old SDK task takes the slot after cleanup, discarding its grant.
+        assert!(matches!(PENDING.take(), Pending::Cancelled));
+        assert!(travel().reserve());
+        PENDING.take();
+    }
+
+    #[test]
     fn missing_controller_has_no_local_account() {
         assert_eq!(unsafe { controller_account(std::ptr::null_mut()) }, None);
     }

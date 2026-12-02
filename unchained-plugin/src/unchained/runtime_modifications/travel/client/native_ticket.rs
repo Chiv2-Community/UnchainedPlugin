@@ -36,12 +36,14 @@ unsafe fn prepare_join(
 }
 
 #[unchained_macros_core::bind_func_detour(OpenAPIClientAPI::GetPost_GetJoinTicket, || !cli_args().no_validate_players)]
-unsafe fn get_join_ticket_detour(
+pub(super) unsafe fn get_join_ticket_detour(
     api: *mut OpenAPIClientAPI,
     result: *mut TSharedPtrIHttpRequest,
     request: *mut GenericRequest,
     delegate: *mut JoinTicketDelegate,
 ) -> *mut TSharedPtrIHttpRequest {
+    // Even a rejected join supersedes the previous completion.
+    admission::cancel_pending_admission();
     if result.is_null() {
         return result;
     }
@@ -54,7 +56,6 @@ unsafe fn get_join_ticket_detour(
             return result;
         }
     };
-    admission::cancel_pending_admission();
     unsafe {
         proof.start_native(delegate, || {
             // The caller requires a request handle; never submit this request.
