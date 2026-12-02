@@ -10,31 +10,6 @@ use unchained_sdk::Chivalry2::{
     },
 };
 
-struct PreparedJoin {
-    delegate: JoinTicketDelegate,
-    proof: AdmissionProof,
-}
-
-unsafe fn prepare_join(
-    api: *mut OpenAPIClientAPI,
-    request: *mut GenericRequest,
-    delegate: *mut JoinTicketDelegate,
-) -> Result<PreparedJoin, &'static str> {
-    if api.is_null() || request.is_null() {
-        return Err("Null native API or request");
-    }
-    let delegate = unsafe { delegate.as_ref() }.ok_or("Missing native completion delegate")?;
-    let delegate = unsafe { delegate.copy_session_join() }.ok_or("Unsupported native completion delegate")?;
-    let (host, port) = unsafe { delegate.destination() }.ok_or("Invalid native join destination")?;
-    let ip = host
-        .trim_matches(['[', ']'])
-        .parse::<IpAddr>()
-        .map_err(|_| "Native join destination is not an IP address")?;
-    let account = unsafe { admission::local_account() }.ok_or("Local PlayFab account unavailable")?;
-    let proof = unsafe { AdmissionProof::new(SocketAddr::new(ip, port), account) }?;
-    Ok(PreparedJoin { delegate, proof })
-}
-
 #[unchained_macros_core::bind_func_detour(OpenAPIClientAPI::GetPost_GetJoinTicket, || !cli_args().no_validate_players)]
 pub(super) unsafe fn get_join_ticket_detour(
     api: *mut OpenAPIClientAPI,
@@ -64,6 +39,31 @@ pub(super) unsafe fn get_join_ticket_detour(
         });
     }
     result
+}
+
+struct PreparedJoin {
+    delegate: JoinTicketDelegate,
+    proof: AdmissionProof,
+}
+
+unsafe fn prepare_join(
+    api: *mut OpenAPIClientAPI,
+    request: *mut GenericRequest,
+    delegate: *mut JoinTicketDelegate,
+) -> Result<PreparedJoin, &'static str> {
+    if api.is_null() || request.is_null() {
+        return Err("Null native API or request");
+    }
+    let delegate = unsafe { delegate.as_ref() }.ok_or("Missing native completion delegate")?;
+    let delegate = unsafe { delegate.copy_session_join() }.ok_or("Unsupported native completion delegate")?;
+    let (host, port) = unsafe { delegate.destination() }.ok_or("Invalid native join destination")?;
+    let ip = host
+        .trim_matches(['[', ']'])
+        .parse::<IpAddr>()
+        .map_err(|_| "Native join destination is not an IP address")?;
+    let account = unsafe { admission::local_account() }.ok_or("Local PlayFab account unavailable")?;
+    let proof = unsafe { AdmissionProof::new(SocketAddr::new(ip, port), account) }?;
+    Ok(PreparedJoin { delegate, proof })
 }
 
 /// Native ownership selects the transport path; host verification remains authoritative.

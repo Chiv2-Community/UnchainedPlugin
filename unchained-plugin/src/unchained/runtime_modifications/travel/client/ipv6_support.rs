@@ -72,29 +72,6 @@ pub(crate) unsafe fn parse_into_array_detour(
     unsafe { this.ParseIntoArray(output, delimiter, cull_empty) }
 }
 
-fn split_ipv6_udp_endpoint(endpoint: &str) -> Option<(&str, &str)> {
-    let (host, port) = endpoint.strip_prefix('[')?.split_once("]:")?;
-    // Validate the address but pass the native interface name or index through.
-    let address = match host.split_once('%') {
-        Some((_, "")) => return None,
-        Some((address, _scope)) => address,
-        None => host,
-    };
-    address.parse::<std::net::Ipv6Addr>().ok()?;
-    port.parse::<u16>().ok()?;
-    Some((host, port))
-}
-
-// Native arguments are NUL-terminated. Inspect the second unit only after ':'.
-unsafe fn is_colon(text: *const TCHAR) -> bool {
-    !text.is_null() && unsafe { *text == b':' as u16 && *text.add(1) == 0 }
-}
-
-fn ipv6_separator(endpoint: &[TCHAR]) -> Option<usize> {
-    let index = endpoint.iter().rposition(|&unit| unit == b':' as u16)?;
-    endpoint[..index].contains(&(b':' as u16)).then_some(index)
-}
-
 #[unchained_macros_core::bind_func_detour(FOnlineSessionPlayFab::OnGetCurrentGames, || !cli_args().is_server())]
 pub(crate) unsafe fn on_get_current_games_detour(
     this: *mut FOnlineSessionPlayFab,
@@ -120,6 +97,29 @@ pub(crate) unsafe fn ping_some_servers_detour(this: *mut FOnlineSessionPlayFab, 
     if !already {
         IN_PING_SOME_SERVERS.with(|state| state.set(false));
     }
+}
+
+fn split_ipv6_udp_endpoint(endpoint: &str) -> Option<(&str, &str)> {
+    let (host, port) = endpoint.strip_prefix('[')?.split_once("]:")?;
+    // Validate the address but pass the native interface name or index through.
+    let address = match host.split_once('%') {
+        Some((_, "")) => return None,
+        Some((address, _scope)) => address,
+        None => host,
+    };
+    address.parse::<std::net::Ipv6Addr>().ok()?;
+    port.parse::<u16>().ok()?;
+    Some((host, port))
+}
+
+// Native arguments are NUL-terminated. Inspect the second unit only after ':'.
+unsafe fn is_colon(text: *const TCHAR) -> bool {
+    !text.is_null() && unsafe { *text == b':' as u16 && *text.add(1) == 0 }
+}
+
+fn ipv6_separator(endpoint: &[TCHAR]) -> Option<usize> {
+    let index = endpoint.iter().rposition(|&unit| unit == b':' as u16)?;
+    endpoint[..index].contains(&(b':' as u16)).then_some(index)
 }
 
 thread_local! {

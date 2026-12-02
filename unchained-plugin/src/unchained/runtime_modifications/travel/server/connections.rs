@@ -60,22 +60,6 @@ pub(crate) unsafe fn pre_login_detour(
         .publish(GameEvent::JoinEvent(Join { name: display_name }));
 }
 
-// PreLogin verifies; Login consumes the admission before publishing identity.
-#[cfg(feature = "server_registration")]
-unsafe fn verify_admission(options: &str) -> Option<()> {
-    use crate::unchained::features::server_browser::join_request::JoinRequest;
-    let request = unsafe { JoinRequest::parse(options) }?;
-    let registration = globals().registration.lock().ok()?;
-    let admissions = registration.as_ref()?.admissions().ok()?;
-    unsafe { request.verify(admissions) }.ok()?;
-    Some(())
-}
-
-#[cfg(not(feature = "server_registration"))]
-unsafe fn verify_admission(_options: &str) -> Option<()> {
-    None
-}
-
 #[unchained_macros_core::bind_func_detour(ATBLGameMode::Logout)]
 pub(crate) unsafe fn logout_detour(this: *mut ATBLGameMode, exiting_player: *mut AController) {
     let this_ptr = this;
@@ -117,6 +101,22 @@ pub(crate) unsafe fn logout_detour(this: *mut ATBLGameMode, exiting_player: *mut
 
 #[register_patch(AllowAlternateBackend)]
 static ALLOW_ALTERNATE_BACKEND: Patch = Patch::bytes(0x4D, &[0x90, 0xE9]);
+
+// PreLogin verifies; Login consumes the admission before publishing identity.
+#[cfg(feature = "server_registration")]
+unsafe fn verify_admission(options: &str) -> Option<()> {
+    use crate::unchained::features::server_browser::join_request::JoinRequest;
+    let request = unsafe { JoinRequest::parse(options) }?;
+    let registration = globals().registration.lock().ok()?;
+    let admissions = registration.as_ref()?.admissions().ok()?;
+    unsafe { request.verify(admissions) }.ok()?;
+    Some(())
+}
+
+#[cfg(not(feature = "server_registration"))]
+unsafe fn verify_admission(_options: &str) -> Option<()> {
+    None
+}
 
 fn resolve_player_display_name(options: &str) -> String {
     use unchained_sdk::Chivalry2::Engine::UGameplayStatics;

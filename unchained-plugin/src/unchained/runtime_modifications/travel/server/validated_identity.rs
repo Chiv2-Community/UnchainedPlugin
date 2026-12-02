@@ -12,40 +12,6 @@ use unchained_sdk::Chivalry2::{
     TBL::{ATBLPlayerController, ATBLPlayerState},
 };
 
-unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result<OnlinePlayerId, &'static str> {
-    unsafe { UNetConnection::from_ptr(player) }.ok_or("Missing network connection")?;
-    let options = unsafe { options.as_ref() }
-        .ok_or("Missing login options")?
-        .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
-        .map_err(|_| "Unable to read login options")?;
-    let claims = {
-        let registration = globals()
-            .registration
-            .lock()
-            .map_err(|_| "Registration lock unavailable")?;
-        let admissions = registration
-            .as_ref()
-            .ok_or("Server registration unavailable")?
-            .admissions()
-            .map_err(|_| "Admission verifier unavailable")?;
-        let request = unsafe { JoinRequest::parse(&options) }.ok_or("Invalid login options")?;
-        unsafe { request.consume(admissions) }.map_err(|_| "Invalid signed admission")?
-    };
-    let identity = unsafe { OnlineIdentity::get("PlayFab") }.ok_or("PlayFab identity interface unavailable")?;
-    unsafe { identity.create_player_id(&claims.sub) }.ok_or("Unable to create verified PlayFab identity")
-}
-
-unsafe fn assign_verified_identity(
-    controller: *mut APlayerController,
-    id: &OnlinePlayerId,
-) -> Result<(), &'static str> {
-    let controller = unsafe { controller.cast::<AController>().as_ref() }.ok_or("Missing player controller")?;
-    let state = controller.player_state;
-    unsafe { ATBLPlayerState::from_ptr(state) }.ok_or("Missing player state")?;
-    unsafe { state.cast::<ATBLPlayerState>().SetPlayFabOSSUniqueId(id.as_shared_ptr()) };
-    Ok(())
-}
-
 #[unchained_macros_core::bind_func_detour(AGameModeBase::Login, || !cli_args().no_validate_players)]
 unsafe fn authorize_login(
     mode: *mut AGameModeBase,
@@ -151,6 +117,40 @@ unsafe fn protect_platform_identity_detour(controller: *mut ATBLPlayerController
         return;
     }
     unsafe { controller.ServerSetPlatformOSSUniqueId_Implementation(id) };
+}
+
+unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result<OnlinePlayerId, &'static str> {
+    unsafe { UNetConnection::from_ptr(player) }.ok_or("Missing network connection")?;
+    let options = unsafe { options.as_ref() }
+        .ok_or("Missing login options")?
+        .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
+        .map_err(|_| "Unable to read login options")?;
+    let claims = {
+        let registration = globals()
+            .registration
+            .lock()
+            .map_err(|_| "Registration lock unavailable")?;
+        let admissions = registration
+            .as_ref()
+            .ok_or("Server registration unavailable")?
+            .admissions()
+            .map_err(|_| "Admission verifier unavailable")?;
+        let request = unsafe { JoinRequest::parse(&options) }.ok_or("Invalid login options")?;
+        unsafe { request.consume(admissions) }.map_err(|_| "Invalid signed admission")?
+    };
+    let identity = unsafe { OnlineIdentity::get("PlayFab") }.ok_or("PlayFab identity interface unavailable")?;
+    unsafe { identity.create_player_id(&claims.sub) }.ok_or("Unable to create verified PlayFab identity")
+}
+
+unsafe fn assign_verified_identity(
+    controller: *mut APlayerController,
+    id: &OnlinePlayerId,
+) -> Result<(), &'static str> {
+    let controller = unsafe { controller.cast::<AController>().as_ref() }.ok_or("Missing player controller")?;
+    let state = controller.player_state;
+    unsafe { ATBLPlayerState::from_ptr(state) }.ok_or("Missing player state")?;
+    unsafe { state.cast::<ATBLPlayerState>().SetPlayFabOSSUniqueId(id.as_shared_ptr()) };
+    Ok(())
 }
 
 #[cfg(test)]
