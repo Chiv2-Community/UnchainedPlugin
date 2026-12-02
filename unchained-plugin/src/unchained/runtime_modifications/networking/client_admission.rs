@@ -1,9 +1,6 @@
 //! Acquire fresh admission at the shared browser/direct-IP travel boundary.
 use crate::unchained::{
-    features::{
-        server_browser::{join_request::JoinRequest, limits::*},
-        tokio_runtime::TOKIO_RUNTIME,
-    },
+    features::{server_browser::join_request::JoinRequest, tokio_runtime::TOKIO_RUNTIME},
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
     tools::hook_globals::{cli_args, globals},
 };
@@ -28,32 +25,19 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
     if url.is_null() {
         return unsafe { engine.SetClientTravel(world, url, travel_type) };
     }
-    let Ok(raw) = (unsafe { FString::copy_utf16_z_bounded(url, JOIN_OPTIONS_CONTENT_LIMIT) }) else {
+    let Some(request) = (unsafe { JoinRequest::from_travel_url(url) }) else {
         return;
     };
-    let Some(request) = (unsafe { JoinRequest::parse(&raw) }) else {
-        return;
-    };
-    if request.is_local() {
-        super::travel::invalidate_world();
-        return unsafe { engine.SetClientTravel(world, url, travel_type) };
+    if !request.is_local() {
+        if crate::NATIVE_READY.get() != Some(&true) || world.is_null() || travel_type > 2 {
+            return;
+        }
+        if !unsafe { super::native_ticket::owns_admission(&request) } {
+            return unsafe { acquire_admission(engine, world, &request, travel_type, epoch) };
+        }
     }
-    // Preserve local travel during engine startup; remote work needs reflected hooks.
-    if crate::NATIVE_READY.get() != Some(&true) || world.is_null() || travel_type > 2 {
-        return;
-    }
-    // Only reuse the ticket owned by the current native join, never an arbitrary
-    // URL field or a stale auth attribute from another session.
-    if unsafe { super::native_ticket::owns_admission(&request) } {
-        super::travel::invalidate_world();
-        return unsafe { engine.SetClientTravel(world, url, travel_type) };
-    }
-    let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
-    if controller.is_null() {
-        swarn!("Direct join requires a logged-in local player; travel cancelled");
-        return;
-    }
-    unsafe { acquire_admission(engine, world, controller, &request, travel_type, epoch) };
+    super::travel::invalidate_world();
+    unsafe { engine.SetClientTravel(world, url, travel_type) };
 }
 
 // Block before native RPC routing; a host filter would already receive the proof.
@@ -179,9 +163,9 @@ impl PreparedTravel {
 unsafe fn prepare_travel(
     engine: *mut UEngine,
     world: *mut UWorld,
-    controller: *mut APlayerController,
     request: &JoinRequest,
 ) -> Result<(PreparedTravel, AdmissionProof), &'static str> {
+    let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
     let target = request.target().ok_or("Invalid join destination")?;
     let claimed = match unsafe { request.playfab_id() }.map_err(|_| "Invalid PlayFab account")? {
         Some(account) => account.to_ascii_uppercase(),
@@ -209,12 +193,11 @@ unsafe fn prepare_travel(
 unsafe fn acquire_admission(
     engine: *mut UEngine,
     world: *mut UWorld,
-    controller: *mut APlayerController,
     request: &JoinRequest,
     travel_type: u32,
     epoch: u64,
 ) {
-    let (travel, proof) = match unsafe { prepare_travel(engine, world, controller, request) } {
+    let (travel, proof) = match unsafe { prepare_travel(engine, world, request) } {
         Ok(travel) => travel,
         Err(error) => {
             swarn!("Aborting: {error}");

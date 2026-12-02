@@ -11,6 +11,13 @@ pub(crate) struct JoinRequest {
 }
 
 impl JoinRequest {
+    /// # Safety
+    /// `url` must be the live native travel string; the `parse` contract applies.
+    pub unsafe fn from_travel_url(url: *const u16) -> Option<Self> {
+        let raw = unsafe { FString::copy_utf16_z_bounded(url, JOIN_OPTIONS_CONTENT_LIMIT) }.ok()?;
+        unsafe { Self::parse(&raw) }
+    }
+
     /// Parse the complete URL using native option and duplicate-key semantics.
     /// Host login callers supply options only; travel callers supply a destination.
     /// # Safety
