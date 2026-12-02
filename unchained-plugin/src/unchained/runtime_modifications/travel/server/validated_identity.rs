@@ -6,7 +6,7 @@ use crate::unchained::{
 use unchained_sdk::Chivalry2::{
     Engine::{
         AActor, AController, AGameMode, AGameModeBase, APlayerController, FString, FUniqueNetIdRepl, FWeakObjectPtr,
-        GUObjectArray, TArray, ULocalPlayer, UNetConnection, UObject, UObjectBase, UObjectType, UPlayer,
+        GUObjectArray, TArray, ULocalPlayer, UNetConnection, UObject, UObjectType, UPlayer,
     },
     Plugins::OnlineSubsystemPlayFab::IdentityInterop::{OnlineIdentity, OnlinePlayerId},
     TBL::{ATBLPlayerController, ATBLPlayerState},
@@ -118,8 +118,8 @@ unsafe fn restore_same_account(mode: *mut AGameMode, controller: *mut APlayerCon
     // or assume their addresses still identify the original PlayerStates.
     let array = unsafe { &*GUObjectArray.read() };
     let live_original = original.into_iter().filter_map(|(weak, visible)| {
-        let state = unsafe { weak.get_live(array) }?;
-        Some(((state as *const UObjectBase).cast_mut().cast(), visible))
+        let state = unsafe { weak.get_live_ptr(array) }?;
+        Some((state.cast(), visible))
     });
     let inactive = unsafe { &mut (*mode).inactive_player_array };
     let native = inactive

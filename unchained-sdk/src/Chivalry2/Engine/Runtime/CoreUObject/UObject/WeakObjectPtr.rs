@@ -23,12 +23,21 @@ impl FWeakObjectPtr {
     /// Call on the game thread with GC/destruction excluded for the borrow.
     /// This validates identity and flags; it neither owns nor pins the object.
     pub unsafe fn get_live<'a>(&self, object_array: &'a FUObjectArray) -> Option<&'a UObjectBase> {
-        let object = unsafe { self.get(object_array) }?;
-        (object_array.is_live(object)
-            && !object
-                .object_flags
-                .intersects(EObjectFlags::RF_BeginDestroyed | EObjectFlags::RF_FinishDestroyed))
-        .then_some(object)
+        unsafe { self.get_live_ptr(object_array)?.as_ref() }
+    }
+
+    /// Resolve the original registry pointer for a native call.
+    ///
+    /// # Safety
+    /// Call on the game thread with GC/destruction excluded through use.
+    /// The caller must uphold the native call's type and aliasing requirements.
+    pub unsafe fn get_live_ptr(&self, object_array: &FUObjectArray) -> Option<*mut UObjectBase> {
+        let object = self.get_ptr(object_array)?;
+        if !object_array.is_live(object) {
+            return None;
+        }
+        let destroying = EObjectFlags::RF_BeginDestroyed | EObjectFlags::RF_FinishDestroyed;
+        (!unsafe { (*object).object_flags.intersects(destroying) }).then_some(object.cast_mut())
     }
 
     pub fn new(object: &UObjectBase) -> Self {
@@ -42,6 +51,10 @@ impl FWeakObjectPtr {
         }
     }
     pub unsafe fn get<'a>(&self, object_array: &'a FUObjectArray) -> Option<&'a UObjectBase> {
+        unsafe { self.get_ptr(object_array)?.as_ref() }
+    }
+
+    fn get_ptr(&self, object_array: &FUObjectArray) -> Option<*const UObjectBase> {
         let guard = object_array.objects();
         let objects = guard.deref();
         if self.object_index < 0 || self.object_index >= objects.num_elements {
@@ -51,6 +64,6 @@ impl FWeakObjectPtr {
         if item.serial_number.load(Ordering::Relaxed) != self.object_serial_number {
             return None;
         }
-        item.object.as_ref()
+        (!item.object.is_null()).then_some(item.object)
     }
 }

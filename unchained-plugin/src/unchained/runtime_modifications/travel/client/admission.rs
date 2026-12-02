@@ -183,13 +183,9 @@ impl PreparedTravel {
         let grant = grant.ok_or("Game identity verification failed")?;
         let array = unsafe { &*GUObjectArray.read() };
         unsafe { self.controller.get_live(array) }.ok_or("Local controller is no longer live")?;
-        let world = unsafe { self.world.get_live(array) }.ok_or("Travel world is no longer live")?;
-        let engine = unsafe { self.engine.get_live(array) }.ok_or("Engine is no longer live")?;
-        if globals()
-            .world()
-            .map(|world| world.cast::<UObjectBase>() as *const UObjectBase)
-            != Some(world as *const UObjectBase)
-        {
+        let world = unsafe { self.world.get_live_ptr(array) }.ok_or("Travel world is no longer live")?;
+        let engine = unsafe { self.engine.get_live_ptr(array) }.ok_or("Engine is no longer live")?;
+        if globals().world() != Some(world.cast()) {
             return Err("Travel world is no longer current");
         }
         let url = unsafe { JoinRequest::signed(grant.target, &grant.account, &grant.ticket) }
@@ -199,11 +195,9 @@ impl PreparedTravel {
         super::world::invalidate_world();
         // This fresh signed URL must not inherit options from LastURL.
         unsafe {
-            (engine as *const UObjectBase as *mut UEngine).SetClientTravel(
-                world as *const UObjectBase as *mut UWorld,
-                url.as_ptr(),
-                ETravelType::TRAVEL_Absolute as u32,
-            );
+            engine
+                .cast::<UEngine>()
+                .SetClientTravel(world.cast(), url.as_ptr(), ETravelType::TRAVEL_Absolute as u32);
         }
         Ok(())
     }
