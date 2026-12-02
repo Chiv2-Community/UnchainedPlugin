@@ -7,6 +7,8 @@ use server_browser_client::{apis::api_v1_api as api, models::IpListRequest};
 #[test_case::test_case(false; "allowed")]
 #[test_case::test_case(true; "banned")]
 fn native_ban_bridge_against_backend(banned: bool) {
+    // Query a synthetic player address, distinct from the loopback API caller.
+    let player_ip = "192.0.2.1";
     let (_container, url) = support::backend();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let client = server_browser_client_sdk::HttpTransport::new(&url, None).unwrap();
@@ -16,7 +18,7 @@ fn native_ban_bridge_against_backend(banned: bool) {
                 client.configuration(),
                 "container-test-admin",
                 IpListRequest {
-                    banned_ips: Some(vec!["127.0.0.1".into()]),
+                    banned_ips: Some(vec![player_ip.into()]),
                     verified_ips: None,
                 },
             )
@@ -25,7 +27,7 @@ fn native_ban_bridge_against_backend(banned: bool) {
         });
     }
     assert_eq!(
-        http::check_banned_sync(&client, "127.0.0.1", runtime.handle()),
+        http::check_banned_sync(&client, player_ip, runtime.handle()),
         Some(banned)
     );
 }
@@ -43,7 +45,7 @@ fn backend_restart_replaces_signing_keys_and_registrations() {
         sync::Arc,
         time::{Duration, Instant},
     };
-    let (_network, container, issuer) = support::restartable_backend();
+    let (container, issuer) = support::backend();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let client = reqwest::Client::builder()
         .no_proxy()
