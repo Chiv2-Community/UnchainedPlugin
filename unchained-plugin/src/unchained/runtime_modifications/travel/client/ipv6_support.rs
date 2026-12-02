@@ -7,6 +7,11 @@ use unchained_sdk::Chivalry2::Engine::{FString, TArray, TCHAR};
 use unchained_sdk::Chivalry2::Plugins::OnlineSubsystemPlayFab::OnlineSessionInterfacePlayFab::*;
 use unchained_sdk::Chivalry2::Plugins::OnlineSubsystemPlayFab::OpenAPIMerged::OpenAPIClientApi::GetCurrentGamesPostResponse;
 
+thread_local! {
+    pub(crate) static IN_PING_SOME_SERVERS: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static IN_ON_GET_CURRENT_GAMES: Cell<bool> = const { Cell::new(false) };
+}
+
 #[unchained_macros_core::bind_func_detour(FUDPPing::UDPEcho, || !cli_args().is_server())]
 unsafe fn ipv6_udp_echo(
     #[mutability_override] endpoint: *mut FString,
@@ -120,11 +125,6 @@ unsafe fn is_colon(text: *const TCHAR) -> bool {
 fn ipv6_separator(endpoint: &[TCHAR]) -> Option<usize> {
     let index = endpoint.iter().rposition(|&unit| unit == b':' as u16)?;
     endpoint[..index].contains(&(b':' as u16)).then_some(index)
-}
-
-thread_local! {
-    pub(crate) static IN_PING_SOME_SERVERS: Cell<bool> = const { Cell::new(false) };
-    pub(crate) static IN_ON_GET_CURRENT_GAMES: Cell<bool> = const { Cell::new(false) };
 }
 
 fn bracket_ipv6_udp_endpoint(endpoint: &str) -> Option<String> {

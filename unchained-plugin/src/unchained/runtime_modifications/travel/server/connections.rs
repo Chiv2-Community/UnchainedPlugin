@@ -16,6 +16,9 @@ use unchained_sdk::Chivalry2::Engine::PlayerFlags;
 use unchained_sdk::Chivalry2::Engine::Runtime::Engine::Engine::GameEngine::AllowAlternateBackend;
 use unchained_sdk::Chivalry2::TBL::ATBLGameMode;
 
+#[register_patch(AllowAlternateBackend)]
+static ALLOW_ALTERNATE_BACKEND: Patch = Patch::bytes(0x4D, &[0x90, 0xE9]);
+
 #[unchained_macros_core::bind_func_detour(ATBLGameMode::PreLogin)]
 pub(crate) unsafe fn pre_login_detour(
     this: *mut ATBLGameMode,
@@ -98,9 +101,6 @@ pub(crate) unsafe fn logout_detour(this: *mut ATBLGameMode, exiting_player: *mut
         .game_event_publisher
         .publish(GameEvent::LeaveEvent(Leave { name: leave_name }));
 }
-
-#[register_patch(AllowAlternateBackend)]
-static ALLOW_ALTERNATE_BACKEND: Patch = Patch::bytes(0x4D, &[0x90, 0xE9]);
 
 // PreLogin verifies; Login consumes the admission before publishing identity.
 #[cfg(feature = "server_registration")]

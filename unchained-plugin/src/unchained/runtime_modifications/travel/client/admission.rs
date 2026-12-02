@@ -15,6 +15,10 @@ use unchained_sdk::Chivalry2::{
     TBL::{ATBLPlayerController, ATBLPlayerState},
 };
 
+thread_local! {
+    static PENDING: RefCell<Pending> = const { RefCell::new(Pending::Idle) };
+}
+
 // Browser travel and native console open meet here, after controller callbacks.
 #[unchained_macros_core::bind_func_detour(UEngine::SetClientTravel, || !cli_args().no_validate_players)]
 unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *const u16, travel_type: u32) {
@@ -59,10 +63,6 @@ enum Pending {
     Native(JoinTicketDelegate),
     // The SDK still needs to finish cleaning up this account's proof.
     Cancelled,
-}
-
-thread_local! {
-    static PENDING: RefCell<Pending> = const { RefCell::new(Pending::Idle) };
 }
 
 impl Pending {
