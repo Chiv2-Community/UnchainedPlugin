@@ -113,10 +113,34 @@ unsafe fn restore_same_account(mode: *mut AGameMode, controller: *mut APlayerCon
 unsafe fn protect_platform_identity_detour(controller: *mut ATBLPlayerController, id: *const FUniqueNetIdRepl) {
     // Local standalone initialization has no remote owner and stays native.
     if !unsafe { controller.cast::<AActor>().GetNetConnection() }.is_null() {
-        sdebug!("Rejected client-originated platform identity RPC");
+        let player_id =
+            unsafe { (*controller.cast::<AController>()).player_state.as_ref() }.map(|state| state.player_id);
+        audit_blocked_identity_rpc(player_id);
         return;
     }
     unsafe { controller.ServerSetPlatformOSSUniqueId_Implementation(id) };
+}
+
+fn audit_blocked_identity_rpc(player_id: Option<i32>) {
+    use std::{
+        cell::RefCell,
+        time::{Duration, Instant},
+    };
+    // Fixed buckets bound memory and log volume even as players reconnect.
+    thread_local! {
+        static BUCKETS: RefCell<[(Option<Instant>, u32); 64]> = const { RefCell::new([(None, 0); 64]) };
+    }
+    BUCKETS.with_borrow_mut(|buckets| {
+        let index = player_id.unwrap_or_default() as usize % buckets.len();
+        let (last, suppressed) = &mut buckets[index];
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+            *suppressed = suppressed.saturating_add(1);
+            return;
+        }
+        sinfo!("Blocked client platform identity RPC: player_id={player_id:?} suppressed_in_bucket={suppressed}");
+        *last = Some(Instant::now());
+        *suppressed = 0;
+    });
 }
 
 unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result<OnlinePlayerId, &'static str> {
