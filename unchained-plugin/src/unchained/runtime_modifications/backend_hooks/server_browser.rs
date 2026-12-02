@@ -47,26 +47,26 @@ pub(crate) unsafe fn send_request_detour(
     key: *mut FString,
     value: *mut FString,
 ) -> *mut TSharedRefIHttpRequest {
-    let url_text = unsafe { (*url).to_string() };
-    let (target_url, sanitized_body) = match url_text.as_str() {
-        "https://EBF8D.playfabapi.com/Client/Matchmake?sdk=Chiv2_Version" => {
-            let target = playfab_matchmake_url(&cli_args().server_browser_backend);
-            let json = unsafe { body.as_ref() }
-                .and_then(|s| s.copy_to_string_bounded(MATCHMAKE_BODY_STORAGE_LIMIT).ok())
-                .and_then(|s| matchmake_body(&s))
-                .unwrap_or_else(|| "{}".into());
-            (FString::from(target.as_str()), FString::from(json.as_str()))
-        }
+    let (mut url, mut body) = match unsafe { (*url).to_string() }.as_str() {
+        "https://EBF8D.playfabapi.com/Client/Matchmake?sdk=Chiv2_Version" => (
+            FString::from(playfab_matchmake_url(&cli_args().server_browser_backend).as_str()),
+            sanitized_matchmake_body(unsafe { body.as_ref() }),
+        ),
         "https://EBF8D.playfabapi.com/Match/GetMatchmakingTicket?sdk=Chiv2_Version" => {
             (FString::from("http://localhost"), FString::from("{}"))
         }
         _ => return unsafe { PlayFabRequestHandler::SendRequest(storage, url, body, key, value) },
     };
-    let mut url = target_url;
-    let mut body = sanitized_body;
     let mut key = FString::from("Content-Type");
     let mut value = FString::from("application/json");
     unsafe { PlayFabRequestHandler::SendRequest(storage, &mut url, &mut body, &mut key, &mut value) }
+}
+
+fn sanitized_matchmake_body(body: Option<&FString>) -> FString {
+    let json = body
+        .and_then(|s| s.copy_to_string_bounded(MATCHMAKE_BODY_STORAGE_LIMIT).ok())
+        .and_then(|s| matchmake_body(&s));
+    FString::from(json.as_deref().unwrap_or("{}"))
 }
 
 fn matchmake_body(raw: &str) -> Option<String> {
