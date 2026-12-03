@@ -1,8 +1,6 @@
 //! Plugin-specific HTTP configuration; lifecycle policy belongs to the SDK.
 use server_browser_client_sdk::HttpTransport;
 use std::net::IpAddr;
-use std::time::Duration;
-use tokio::runtime::Handle;
 
 // Runtime initialization depends on the Windows plugin globals.
 #[cfg(windows)]
@@ -54,27 +52,6 @@ fn transport(base_url: &str, source_ip: Option<IpAddr>) -> Result<HttpTransport,
     let mut configuration = HttpTransport::new(base_url, source_ip)?.configuration().clone();
     configuration.user_agent = Some("UnchainedPlugin/server-browser-api".into());
     Ok(HttpTransport::from_configuration(configuration))
-}
-
-/// Legacy native admission cannot await. Never block inside a Tokio context.
-/// A missing result rejects validated joins.
-pub(crate) fn check_banned_sync(client: &HttpTransport, address: &str, runtime: &Handle) -> Option<bool> {
-    if Handle::try_current().is_ok() {
-        return None;
-    }
-    let client = client.clone();
-    let address = address.to_owned();
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    let task = runtime.spawn(async move {
-        let result = server_browser_client::apis::api_v1_api::check_banned(client.configuration(), &address)
-            .await
-            .ok()
-            .map(|response| response.banned);
-        let _ = sender.send(result);
-    });
-    let result = receiver.recv_timeout(Duration::from_secs(3)).ok().flatten();
-    task.abort();
-    result
 }
 
 #[cfg(test)]

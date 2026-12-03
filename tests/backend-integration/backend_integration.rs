@@ -2,35 +2,6 @@
 #[path = "../../unchained-plugin/src/unchained/features/server_browser/http.rs"]
 mod http;
 mod support;
-use server_browser_client::{apis::api_v1_api as api, models::IpListRequest};
-
-#[test_case::test_case(false; "allowed")]
-#[test_case::test_case(true; "banned")]
-fn native_ban_bridge_against_backend(banned: bool) {
-    // Query a synthetic player address, distinct from the loopback API caller.
-    let player_ip = "192.0.2.1";
-    let (_container, url) = support::backend();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let client = server_browser_client_sdk::HttpTransport::new(&url, None).unwrap();
-    if banned {
-        runtime.block_on(async {
-            api::add_to_ban_list(
-                client.configuration(),
-                "container-test-admin",
-                IpListRequest {
-                    banned_ips: Some(vec![player_ip.into()]),
-                    verified_ips: None,
-                },
-            )
-            .await
-            .unwrap_or_else(|_| panic!("ban setup failed"));
-        });
-    }
-    assert_eq!(
-        http::check_banned_sync(&client, player_ip, runtime.handle()),
-        Some(banned)
-    );
-}
 
 #[test]
 fn backend_restart_replaces_signing_keys_and_registrations() {
