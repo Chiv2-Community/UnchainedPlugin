@@ -25,12 +25,14 @@ pub(crate) unsafe fn pre_login_detour(
     unique_id: *const FUniqueNetIdRepl,
     error_message: *mut FString,
 ) {
+    strace!("Entering PreLogin");
     let options_string = unsafe { options.as_ref() }
         .and_then(|o| o.copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT).ok())
         .unwrap_or_default();
 
     if !cli_args().no_validate_players {
         if let Err(reason) = unsafe { verify_admission(&options_string) } {
+            swarn!("PreLogin admission rejected: {reason}");
             if let Some(error) = unsafe { error_message.as_mut() } {
                 *error = FString::from(reason);
             }

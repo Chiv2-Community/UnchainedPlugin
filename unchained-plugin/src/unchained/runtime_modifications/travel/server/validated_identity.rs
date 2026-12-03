@@ -22,6 +22,7 @@ unsafe fn authorize_login(
     unique_id: *const FUniqueNetIdRepl,
     error: *mut FString,
 ) -> *mut APlayerController {
+    strace!("Entering Login");
     // Local players/bots do not cross the network admission boundary.
     if player.is_null() || unsafe { ULocalPlayer::from_ptr(player) }.is_some() {
         return unsafe { mode.Login(player, remote_role, portal, options, unique_id, error) };
@@ -29,7 +30,7 @@ unsafe fn authorize_login(
     let id = match unsafe { prepare_login(player, options) } {
         Ok(id) => id,
         Err(reason) => {
-            swarn!("Aborting: {reason}");
+            swarn!("Login admission rejected: {reason}");
             if let Some(error) = unsafe { error.as_mut() } {
                 *error = FString::from(reason);
             }
@@ -41,14 +42,14 @@ unsafe fn authorize_login(
         return controller;
     }
     if let Err(reason) = unsafe { assign_verified_identity(controller, &id) } {
-        swarn!("Aborting: {reason}");
+        swarn!("Login identity assignment failed: {reason}");
         if let Some(error) = unsafe { error.as_mut() } {
             *error = FString::from("Player identity initialization failed.");
         }
         unsafe { controller.cast::<AActor>().Destroy(false, true) };
         return std::ptr::null_mut();
     }
-    sinfo!("Signed PlayFab admission accepted at Login");
+    sinfo!("Player connected with a validated admission token");
     controller
 }
 
