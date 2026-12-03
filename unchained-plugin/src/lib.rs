@@ -151,13 +151,15 @@ fn preinit_rustlib() -> BuildInfo {
 fn init_rustlib() {
     unchained::banner::print_banner();
     if cli_args().is_server() && cli_args().no_validate_players {
-        swarn!(concat!(
-            "\n************************************************************\n",
-            "  WARNING: PLAYER VALIDATION IS DISABLED\n",
-            "  Kick and ban systems will not function as intended.\n",
-            "  Remove --no-validate-players to enable validation.\n",
-            "************************************************************"
-        ));
+        const BORDER: &str = "************************************************************";
+        swarn!(
+            palette("warn_body"), "\r\n{BORDER}\r\n",
+            palette("error"),
+            "  WARNING: PLAYER VALIDATION IS DISABLED\r\n",
+            "  Kick and ban systems will not function as intended.\r\n",
+            "  Remove --no-validate-players to enable validation.\r\n",
+            palette("warn_body"), "{BORDER}"
+        );
     }
     init_globals();
 }
