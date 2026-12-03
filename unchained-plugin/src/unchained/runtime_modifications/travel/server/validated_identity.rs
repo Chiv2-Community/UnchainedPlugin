@@ -22,7 +22,10 @@ unsafe fn authorize_login(
     unique_id: *const FUniqueNetIdRepl,
     error: *mut FString,
 ) -> *mut APlayerController {
-    strace!("Entering Login");
+    strace!("Entering Login: claimed_playfab_id={}", unsafe { options.as_ref() }
+        .and_then(|o| o.copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT).ok())
+        .map(|s| super::connections::trace_account(&s))
+        .unwrap_or_else(|| "<unavailable>".into()));
     // Local players/bots do not cross the network admission boundary.
     if player.is_null() || unsafe { ULocalPlayer::from_ptr(player) }.is_some() {
         return unsafe { mode.Login(player, remote_role, portal, options, unique_id, error) };
