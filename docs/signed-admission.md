@@ -36,7 +36,7 @@ The pending-net-game overload and redirects still need live validation.
   EOS/network IDs remain networking data, not authenticated authorization keys.
 
 The plugin pins browser client and SDK revision `6073d0f` together. During an
-isolated test, a backend started with `--no-playfab-verify` signs self-claimed
+isolated test, a backend started with `--admission-mode self-signed --game-join-audience <issuer-url>` signs self-claimed
 IDs. Only an explicit disabled policy on the challenge response skips the
 local session read and PlayFab proof exchange. Keep these issuers isolated.
 
@@ -256,7 +256,7 @@ The existing container integration suite runs C2ServerBrowserBackend's normal
 image and entrypoint, including its automatic process-local signing keys.
 It tests HTTP registration and verifies that restart changes the JWKS and
 registration UUID. It also obtains tickets for two synthetic accounts with
-`--no-playfab-verify`, verifies and consumes each ticket, and checks replay
+`--admission-mode self-signed`, verifies and consumes each ticket, and checks replay
 rejection. No game install, verifier file or provider login is required.
 Testcontainers pulls the published backend image
 `ghcr.io/chiv2-community/c2serverbrowserbackend:1.3.0-alpha.6` (Linux/amd64).

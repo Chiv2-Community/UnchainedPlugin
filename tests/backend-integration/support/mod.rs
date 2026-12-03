@@ -24,8 +24,7 @@ pub fn backend() -> (Container<GenericImage>, String) {
         .with_env_var("TRUSTED_PROXY_CIDRS", "")
         .with_env_var("UVICORN_HOST", "127.0.0.1")
         .with_env_var("UVICORN_PORT", port.to_string())
-        .with_env_var("GAME_JOIN_AUDIENCE", &url)
-        .with_cmd(["--no-access-log", "--no-playfab-verify"])
+        .with_cmd(["--no-access-log", "--admission-mode", "self-signed", "--game-join-audience", &url])
         .with_startup_timeout(Duration::from_secs(30))
         .with_host_config_modifier(move |config| {
             config.network_mode = Some(format!("container:{namespace}"));
