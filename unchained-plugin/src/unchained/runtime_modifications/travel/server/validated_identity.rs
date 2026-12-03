@@ -31,7 +31,7 @@ unsafe fn authorize_login(
         Err(reason) => {
             swarn!("Aborting: {reason}");
             if let Some(error) = unsafe { error.as_mut() } {
-                *error = FString::from("A valid signed browser admission is required.");
+                *error = FString::from("Server requires the latest security patches from the Unchained plugin. Update the plugin via the launcher.");
             }
             return std::ptr::null_mut();
         }

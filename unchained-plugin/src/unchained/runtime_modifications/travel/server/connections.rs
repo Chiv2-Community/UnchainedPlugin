@@ -31,7 +31,7 @@ pub(crate) unsafe fn pre_login_detour(
 
     if !cli_args().no_validate_players && unsafe { verify_admission(&options_string) }.is_none() {
         if let Some(error) = unsafe { error_message.as_mut() } {
-            *error = FString::from("A valid signed browser admission is required.");
+            *error = FString::from("Server requires the latest security patches from the Unchained plugin. Update the plugin via the launcher.");
         }
         return;
     }
