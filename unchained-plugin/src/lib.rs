@@ -150,6 +150,15 @@ fn preinit_rustlib() -> BuildInfo {
 // Initialize plugin globals on the worker thread.
 fn init_rustlib() {
     unchained::banner::print_banner();
+    if cli_args().is_server() && cli_args().no_validate_players {
+        swarn!(concat!(
+            "\n************************************************************\n",
+            "  WARNING: PLAYER VALIDATION IS DISABLED\n",
+            "  Kick and ban systems will not function as intended.\n",
+            "  Remove --no-validate-players to enable validation.\n",
+            "************************************************************"
+        ));
+    }
     init_globals();
 }
 
