@@ -29,6 +29,22 @@ pub struct ConsoleAppenderConfig {
 pub struct ConsoleAppenderDeserializer;
 
 #[derive(Debug)]
+struct AnsiStdout(Box<dyn Encode>);
+
+impl Append for AnsiStdout {
+    fn append(&self, record: &log::Record) -> anyhow::Result<()> {
+        use log4rs::encode::writer::ansi::AnsiWriter;
+        use std::io::Write;
+        let mut stdout = std::io::stdout().lock();
+        self.0.encode(&mut AnsiWriter(&mut stdout), record)?;
+        stdout.flush()?;
+        Ok(())
+    }
+
+    fn flush(&self) {}
+}
+
+#[derive(Debug)]
 struct EmojiFilter(Box<dyn Encode>);
 
 impl Encode for EmojiFilter {
@@ -73,6 +89,9 @@ impl Deserialize for ConsoleAppenderDeserializer {
         #[cfg(windows)]
         {
             crate::console::preserve_console_handles();
+            if !is_json && !config.tty_only.unwrap_or(false) && crate::console::use_ansi_stdout(target) {
+                return Ok(Box::new(AnsiStdout(encoder)));
+            }
             if crate::console::owns_console() && crate::console::is_console(target) {
                 use log4rs::encode::writer::console::ConsoleWriter;
                 let writer = match target {
