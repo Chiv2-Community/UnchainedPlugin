@@ -29,11 +29,13 @@ pub(crate) unsafe fn pre_login_detour(
         .and_then(|o| o.copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT).ok())
         .unwrap_or_default();
 
-    if !cli_args().no_validate_players && unsafe { verify_admission(&options_string) }.is_none() {
-        if let Some(error) = unsafe { error_message.as_mut() } {
-            *error = FString::from("Server requires the latest security patches from the Unchained plugin. Update the plugin via the launcher.");
+    if !cli_args().no_validate_players {
+        if let Err(reason) = unsafe { verify_admission(&options_string) } {
+            if let Some(error) = unsafe { error_message.as_mut() } {
+                *error = FString::from(reason);
+            }
+            return;
         }
-        return;
     }
 
     unsafe { this.PreLogin(options, address, unique_id, error_message) };
@@ -89,16 +91,15 @@ pub(crate) unsafe fn logout_detour(this: *mut ATBLGameMode, exiting_player: *mut
 
 // PreLogin verifies; Login consumes the admission before publishing identity.
 #[cfg(feature = "server_registration")]
-unsafe fn verify_admission(options: &str) -> Option<()> {
-    use crate::unchained::features::auth::JoinRequest;
-    let request = unsafe { JoinRequest::parse(options) }?;
-    unsafe { request.verify() }.ok()?;
-    Some(())
+unsafe fn verify_admission(options: &str) -> Result<(), &'static str> {
+    use crate::unchained::features::auth::{JoinRequest, UPDATE_PLUGIN};
+    let request = unsafe { JoinRequest::parse(options) }.ok_or(UPDATE_PLUGIN)?;
+    unsafe { request.verify() }.map(|_| ())
 }
 
 #[cfg(not(feature = "server_registration"))]
-unsafe fn verify_admission(_options: &str) -> Option<()> {
-    None
+unsafe fn verify_admission(_options: &str) -> Result<(), &'static str> {
+    Err(crate::unchained::features::server_browser::AUTH_UNAVAILABLE)
 }
 
 fn resolve_player_display_name(options: &str) -> String {

@@ -6,6 +6,23 @@ use server_browser_client_sdk::{
 use std::net::{IpAddr, SocketAddr};
 use unchained_sdk::Chivalry2::Engine::{FString, FURL};
 
+pub(crate) const UPDATE_PLUGIN: &str =
+    "Server requires the latest security patches from the Unchained plugin. Update the plugin via the launcher.";
+const ACCOUNT_MISMATCH: &str = "PlayfabID Spoofing attempt detected.";
+
+fn rejection(error: AdmissionError) -> &'static str {
+    match error {
+        AdmissionError::Expired => "Join request failed due to expired token. Try again.",
+        AdmissionError::InvalidSignature => "Join request failed due to invalid token signature mismatch.",
+        AdmissionError::AudienceMismatch => "Join request aud mismatch.",
+        AdmissionError::Configuration | AdmissionError::Capacity | AdmissionError::KeysUnavailable => {
+            crate::unchained::features::server_browser::AUTH_UNAVAILABLE
+        }
+        AdmissionError::Replay => "Join token already used. Try again.",
+        AdmissionError::Rejected => UPDATE_PLUGIN,
+    }
+}
+
 pub(crate) struct JoinRequest {
     furl: FURL,
 }
@@ -93,32 +110,40 @@ impl JoinRequest {
 
     /// # Safety
     /// Initialized native bindings; game-thread only.
-    pub unsafe fn verify(&self) -> Result<GameAdmissionClaims, AdmissionError> {
+    pub unsafe fn verify(&self) -> Result<GameAdmissionClaims, &'static str> {
         unsafe { self.check(AdmissionLease::verify) }
     }
 
     /// A login attempt consumes admission even if a later identity/native check fails.
     /// # Safety
     /// Initialized native bindings; game-thread only.
-    pub unsafe fn consume(&self) -> Result<GameAdmissionClaims, AdmissionError> {
+    pub unsafe fn consume(&self) -> Result<GameAdmissionClaims, &'static str> {
         unsafe { self.check(AdmissionLease::consume) }
     }
 
     unsafe fn check(
         &self,
         validate: impl FnOnce(&AdmissionLease, &str) -> Result<GameAdmissionClaims, AdmissionError>,
-    ) -> Result<GameAdmissionClaims, AdmissionError> {
-        let account = unsafe { self.playfab_id() }?.ok_or(AdmissionError::Rejected)?;
-        let token = unsafe { self.ticket() }?.ok_or(AdmissionError::Rejected)?;
+    ) -> Result<GameAdmissionClaims, &'static str> {
+        let account = unsafe { self.playfab_id() }.map_err(rejection)?;
+        let token = unsafe { self.ticket() }.map_err(rejection)?;
+        let (account, token) = match (account.as_deref(), token.as_deref()) {
+            (None, None) => return Err(UPDATE_PLUGIN),
+            (None, _) => return Err("Join request contained no playfab ID."),
+            (_, None) => return Err("Join request contained no token."),
+            (Some(account), Some(token)) if admission_ticket(token) => (account, token),
+            _ => return Err(UPDATE_PLUGIN),
+        };
         let registration = globals()
             .registration
             .lock()
-            .map_err(|_| AdmissionError::KeysUnavailable)?;
+            .map_err(|_| rejection(AdmissionError::KeysUnavailable))?;
         let admissions = registration
             .as_ref()
-            .ok_or(AdmissionError::KeysUnavailable)?
-            .admissions()?;
-        Self::require_account(validate(admissions, &token)?, &account)
+            .ok_or(AdmissionError::KeysUnavailable)
+            .and_then(|reg| reg.admissions())
+            .map_err(rejection)?;
+        Self::require_account(validate(admissions, token).map_err(rejection)?, account)
     }
 
     /// Build fresh travel without inheriting options, map, or portal.
@@ -180,9 +205,9 @@ impl JoinRequest {
             .map_err(|_| AdmissionError::Rejected)
     }
 
-    fn require_account(claims: GameAdmissionClaims, account: &str) -> Result<GameAdmissionClaims, AdmissionError> {
+    fn require_account(claims: GameAdmissionClaims, account: &str) -> Result<GameAdmissionClaims, &'static str> {
         if claims.sub != account {
-            return Err(AdmissionError::Rejected);
+            return Err(ACCOUNT_MISMATCH);
         }
         Ok(claims)
     }
@@ -234,13 +259,10 @@ mod tests {
             }))
             .unwrap()
         };
-        assert_eq!(
-            JoinRequest::require_account(claims(), "DEF"),
-            Err(AdmissionError::Rejected)
-        );
+        assert_eq!(JoinRequest::require_account(claims(), "DEF"), Err(ACCOUNT_MISMATCH));
         assert_eq!(
             JoinRequest::require_account(claims(), "").unwrap_err(),
-            AdmissionError::Rejected
+            ACCOUNT_MISMATCH
         );
         assert_eq!(JoinRequest::require_account(claims(), "ABC").unwrap().sub, "ABC");
     }

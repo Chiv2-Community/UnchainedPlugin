@@ -31,7 +31,7 @@ unsafe fn authorize_login(
         Err(reason) => {
             swarn!("Aborting: {reason}");
             if let Some(error) = unsafe { error.as_mut() } {
-                *error = FString::from("Server requires the latest security patches from the Unchained plugin. Update the plugin via the launcher.");
+                *error = FString::from(reason);
             }
             return std::ptr::null_mut();
         }
@@ -149,8 +149,8 @@ unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result
         .ok_or("Missing login options")?
         .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
         .map_err(|_| "Unable to read login options")?;
-    let request = unsafe { JoinRequest::parse(&options) }.ok_or("Invalid login options")?;
-    let claims = unsafe { request.consume() }.map_err(|_| "Signed admission unavailable or invalid")?;
+    let request = unsafe { JoinRequest::parse(&options) }.ok_or(crate::unchained::features::auth::UPDATE_PLUGIN)?;
+    let claims = unsafe { request.consume() }?;
     let identity = unsafe { OnlineIdentity::playfab() }.ok_or("PlayFab identity interface unavailable")?;
     unsafe { identity.create_player_id(&claims.sub) }.ok_or("Unable to create verified PlayFab identity")
 }
