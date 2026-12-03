@@ -38,23 +38,27 @@ pub(crate) unsafe fn pre_login_detour(
         return;
     }
 
-    #[cfg(feature = "server_registration")]
-    let ban_address = unsafe { address.as_ref() }
-        .filter(|_| cli_args().use_backend_banlist)
-        .map(|addr| addr.to_string());
     unsafe { this.PreLogin(options, address, unique_id, error_message) };
     if unsafe { error_message.as_ref() }.is_some_and(|error| !error.is_empty()) {
         return;
     }
 
     #[cfg(feature = "server_registration")]
-    if ban_address.as_deref().is_some_and(is_user_banned) {
-        if let Some(error) = unsafe { error_message.as_mut() } {
-            *error = FString::from("You are banned from this server.");
-        } else {
-            swarn!("Cannot report ban: PreLogin error output was null");
+    if !cli_args().no_validate_players {
+        let peer = unsafe { address.as_ref() }.and_then(|s| s.copy_to_string_bounded(128).ok());
+        let result = peer.as_deref().and_then(check_peer_ban);
+        let reason = match result {
+            Some(false) => None,
+            Some(true) => Some("You are banned from this server."),
+            None => Some("Unable to check the server banlist. Please retry."),
+        };
+        if let Some(reason) = reason {
+            swarn!("Rejecting join: {reason}");
+            if let Some(error) = unsafe { error_message.as_mut() } {
+                *error = FString::from(reason);
+            }
+            return;
         }
-        return;
     }
     let display_name = resolve_player_display_name(&options_string);
     sinfo!("Player '{}' joined", display_name);
@@ -130,24 +134,12 @@ fn resolve_player_display_name(options: &str) -> String {
 }
 
 #[cfg(feature = "server_registration")]
-fn is_user_banned(addr: &str) -> bool {
-    sinfo!("Checking Unchained ban status for player");
-    let response = std::panic::catch_unwind(|| {
-        http::check_banned_sync(
-            http::client(),
-            addr,
-            crate::unchained::features::tokio_runtime::TOKIO_RUNTIME.handle(),
-        )
-    })
-    .ok()
-    .flatten();
-    match response {
-        Some(banned) => banned,
-        None => {
-            swarn!("Ban check failed");
-            false
-        }
-    }
+fn check_peer_ban(addr: &str) -> Option<bool> {
+    use std::net::{IpAddr, SocketAddr};
+    let ip = addr.parse::<IpAddr>().ok().or_else(|| addr.parse::<SocketAddr>().ok().map(|peer| peer.ip()))?;
+    std::panic::catch_unwind(|| {
+        http::check_banned_sync(http::client(), &ip.to_string(), crate::unchained::features::tokio_runtime::TOKIO_RUNTIME.handle())
+    }).ok().flatten()
 }
 
 #[derive(Debug, Clone, Copy)]

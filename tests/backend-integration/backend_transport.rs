@@ -7,7 +7,7 @@ mod http;
 mod urls;
 
 #[tokio::test(flavor = "current_thread")]
-async fn native_ban_bridge_fails_open_inside_runtime_without_deadlock() {
+async fn native_ban_bridge_returns_unknown_inside_runtime_without_deadlock() {
     assert_eq!(
         http::check_banned_sync(
             &server_browser_client_sdk::HttpTransport::new("http://127.0.0.1:1", None).unwrap(),
@@ -19,7 +19,7 @@ async fn native_ban_bridge_fails_open_inside_runtime_without_deadlock() {
 }
 
 #[test]
-fn native_ban_bridge_fails_open_on_connection_error() {
+fn native_ban_bridge_returns_unknown_on_connection_error() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
@@ -35,7 +35,7 @@ fn native_ban_bridge_fails_open_on_connection_error() {
 }
 
 #[test]
-fn native_ban_bridge_fails_open_after_runtime_shutdown() {
+fn native_ban_bridge_returns_unknown_after_runtime_shutdown() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let handle = runtime.handle().clone();
     drop(runtime);

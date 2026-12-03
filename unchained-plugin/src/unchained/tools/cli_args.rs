@@ -54,8 +54,6 @@ pub struct CLIArgs {
     #[arg(long = "tick-actor-patch")]
     pub tick_actor_patch: bool,
 
-    #[arg(long = "use-backend-banlist")]
-    pub use_backend_banlist: bool,
     //
     #[arg(long = "nullrhi")]
     pub is_headless: bool,
@@ -204,7 +202,7 @@ impl std::fmt::Debug for CLIArgs {
             server_mods, ini_overrides, is_unchained, rcon_port, apply_desync_patch,
             #[cfg(feature = "move-autonomous-desync")]
             tick_actor_patch,
-            use_backend_banlist, is_headless, next_map, launched_profile,
+            is_headless, next_map, launched_profile,
             unchained_profile_location, playable_listen, register, no_validate_players, server_browser_backend: _,
             local_ip, server_password, platform, saved_dir_suffix, log4rs_yaml, attach_stdio, no_spawn_console,
             game_server_ping_port, game_server_query_port, game_port, mod_map_batch, mod_asset_registry_only,
@@ -222,7 +220,6 @@ impl std::fmt::Debug for CLIArgs {
         #[cfg(feature = "move-autonomous-desync")]
         debug.field("tick_actor_patch", tick_actor_patch);
         debug
-            .field("use_backend_banlist", use_backend_banlist)
             .field("is_headless", is_headless)
             .field("next_map", next_map)
             .field("launched_profile", launched_profile)

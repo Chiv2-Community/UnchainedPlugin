@@ -57,7 +57,7 @@ fn transport(base_url: &str, source_ip: Option<IpAddr>) -> Result<HttpTransport,
 }
 
 /// Legacy native admission cannot await. Never block inside a Tokio context.
-/// Timeout/task failure/shutdown keeps the banlist fail-open, not an authentication gate.
+/// A missing result rejects validated joins.
 pub(crate) fn check_banned_sync(client: &HttpTransport, address: &str, runtime: &Handle) -> Option<bool> {
     if Handle::try_current().is_ok() {
         return None;

@@ -117,6 +117,10 @@ must use fresh registration UUIDs.
 
 ## Scope
 
+With player validation enabled, PreLogin also checks the peer IP against the backend
+banlist. A banned peer or unavailable lookup rejects the join; the game thread
+may wait up to three seconds. `--no-validate-players` skips both checks.
+
 Ban commands, PlayFab-keyed session bans, and persistent shared ban lists belong
 to a separate dependent change. This change leaves native ban behavior intact;
 it does not enforce bans using the verified PlayFab subject.
