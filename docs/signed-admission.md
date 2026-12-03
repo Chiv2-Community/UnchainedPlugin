@@ -35,7 +35,7 @@ The pending-net-game overload and redirects still need live validation.
 - PlayFab control does not establish storefront linkage or game ownership.
   EOS/network IDs remain networking data, not authenticated authorization keys.
 
-The plugin pins browser client and SDK revision `e883436` together. During an
+The plugin pins browser client and SDK revision `8c06d95` together. During an
 isolated test, a backend started with `--admission-mode self-signed --game-join-audience <issuer-url>` signs self-claimed
 IDs. Only an explicit disabled policy on the challenge response skips the
 local session read and PlayFab proof exchange. Keep these issuers isolated.
@@ -255,8 +255,13 @@ with a separately logged-in verifier account. Temporary probes drive isolated
 game copies and retain only account/identity assertions, never session tickets
 or admissions. Ban-test evidence is excluded.
 
+Live alpha.7 validation passed with both Steam and Heroic/EGS hosts. Each
+registered host admitted simultaneous Steam and EGS direct-IP joins with
+PlayFab verification enabled. The host and both clients agreed on each
+connected player's native network ID and PlayFab ID.
+
 With Docker running, test plugin registration and signed admission against
-`ghcr.io/chiv2-community/c2serverbrowserbackend:1.3.0-alpha.6`:
+`ghcr.io/chiv2-community/c2serverbrowserbackend:1.3.0-alpha.7`:
 
 ```sh
 cargo test --locked -p plugin-backend-integration-tests --features container-tests

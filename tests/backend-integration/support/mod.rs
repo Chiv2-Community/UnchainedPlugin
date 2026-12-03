@@ -6,7 +6,7 @@ use testcontainers::{
 
 pub fn backend() -> (Container<GenericImage>, String) {
     // Docker chooses the port; start admission once its public issuer URL is known.
-    let backend = GenericImage::new("ghcr.io/chiv2-community/c2serverbrowserbackend", "1.3.0-alpha.6")
+    let backend = GenericImage::new("ghcr.io/chiv2-community/c2serverbrowserbackend", "1.3.0-alpha.7")
         .with_entrypoint("sleep")
         .with_cmd(["infinity"])
         .with_mapped_port(0, 8080.tcp())
