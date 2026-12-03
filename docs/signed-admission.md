@@ -259,7 +259,7 @@ registration UUID. It also obtains tickets for two synthetic accounts with
 `--no-playfab-verify`, verifies and consumes each ticket, and checks replay
 rejection. No game install, verifier file or provider login is required.
 Testcontainers pulls the published backend image
-`ghcr.io/chiv2-community/c2serverbrowserbackend:1.3.0-alpha.5` (Linux/amd64).
+`ghcr.io/chiv2-community/c2serverbrowserbackend:1.3.0-alpha.6` (Linux/amd64).
 
 On Linux with local Docker and jq, run the isolated suite. Dependencies and the image are fetched before test execution. Test binaries and backend fixtures share only loopback; no ports are published.
 

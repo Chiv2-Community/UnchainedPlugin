@@ -1,1 +1,1 @@
-ghcr.io/chiv2-community/c2serverbrowserbackend:1.3.0-alpha.5
+ghcr.io/chiv2-community/c2serverbrowserbackend:1.3.0-alpha.6
