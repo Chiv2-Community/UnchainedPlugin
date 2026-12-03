@@ -1,36 +1,41 @@
-use std::{
-    sync::atomic::{AtomicU16, Ordering},
-    time::Duration,
-};
 use testcontainers::{
-    core::{Mount, WaitFor},
+    core::{CmdWaitFor, ExecCommand, IntoContainerPort},
     runners::SyncRunner,
     Container, GenericImage, ImageExt,
 };
 
 pub fn backend() -> (Container<GenericImage>, String) {
-    // Each test executable has a fresh loopback-only namespace. Concurrent fixtures
-    // in that executable need distinct ports; restarting a fixture retains its port.
-    static NEXT_PORT: AtomicU16 = AtomicU16::new(18080);
-    let port = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
-    let url = format!("http://127.0.0.1:{port}");
-    let namespace = std::env::var("BACKEND_TEST_NAMESPACE").expect("run scripts/test-backend.sh");
-    let (repository, tag) = include_str!("image.txt").trim().rsplit_once(':').unwrap();
-    let backend = GenericImage::new(repository, tag)
-        .with_wait_for(WaitFor::message_on_stderr("Uvicorn running on"))
-        .with_env_var("CONFIG_DIR", "/tmp/browser-test")
-        .with_mount(Mount::tmpfs_mount("/tmp/browser-test"))
-        .with_env_var("ADMIN_KEY", "container-test-admin")
-        .with_env_var("TRUSTED_PROXY_CIDRS", "")
-        .with_env_var("UVICORN_HOST", "127.0.0.1")
-        .with_env_var("UVICORN_PORT", port.to_string())
-        .with_cmd(["--no-access-log", "--admission-mode", "self-signed", "--game-join-audience", &url])
-        .with_startup_timeout(Duration::from_secs(30))
-        .with_host_config_modifier(move |config| {
-            config.network_mode = Some(format!("container:{namespace}"));
-            config.publish_all_ports = Some(false);
+    // Docker chooses the port; start admission once its public issuer URL is known.
+    let backend = GenericImage::new("ghcr.io/chiv2-community/c2serverbrowserbackend", "1.3.0-alpha.6")
+        .with_entrypoint("sleep")
+        .with_cmd(["infinity"])
+        .with_mapped_port(0, 8080.tcp())
+        .with_host_config_modifier(|config| {
+            for binding in config
+                .port_bindings
+                .iter_mut()
+                .flat_map(|ports| ports.values_mut())
+                .flatten()
+                .flatten()
+            {
+                binding.host_ip = Some("127.0.0.1".into());
+            }
         })
         .start()
-        .expect("start isolated backend test container");
-    (backend, url)
+        .expect("start backend fixture");
+    let issuer = format!("http://127.0.0.1:{}", backend.get_host_port_ipv4(8080).unwrap());
+    backend
+        .exec(
+            ExecCommand::new([
+                "server-browser-entrypoint",
+                "--no-access-log",
+                "--admission-mode",
+                "self-signed",
+                "--game-join-audience",
+                &issuer,
+            ])
+            .with_cmd_ready_condition(CmdWaitFor::message_on_stderr("Uvicorn running on")),
+        )
+        .expect("start self-signed backend");
+    (backend, issuer)
 }

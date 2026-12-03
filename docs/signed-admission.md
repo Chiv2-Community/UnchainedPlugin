@@ -255,17 +255,12 @@ with a separately logged-in verifier account. Temporary probes drive isolated
 game copies and retain only account/identity assertions, never session tickets
 or admissions. Ban-test evidence is excluded.
 
-The existing container integration suite runs C2ServerBrowserBackend's normal
-image and entrypoint, including its automatic process-local signing keys.
-It tests HTTP registration and verifies that restart changes the JWKS and
-registration UUID. It also obtains tickets for two synthetic accounts with
-`--admission-mode self-signed`, verifies and consumes each ticket, and checks replay
-rejection. No game install, verifier file or provider login is required.
-Testcontainers pulls the published backend image
-`ghcr.io/chiv2-community/c2serverbrowserbackend:1.3.0-alpha.6` (Linux/amd64).
-
-On Linux with local Docker and jq, run the isolated suite. Dependencies and the image are fetched before test execution. Test binaries and backend fixtures share only loopback; no ports are published.
+With Docker running, test plugin registration and signed admission against
+`ghcr.io/chiv2-community/c2serverbrowserbackend:1.3.0-alpha.6`:
 
 ```sh
-bash scripts/test-backend.sh
+cargo test --locked -p plugin-backend-integration-tests --features container-tests
 ```
+
+Testcontainers publishes the fixture on loopback. It uses self-signed test
+identities, so no PlayFab credentials or game installation are required.

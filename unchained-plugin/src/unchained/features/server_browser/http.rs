@@ -48,7 +48,7 @@ fn source_ip(use_ipv6: bool, explicit_address: Option<&str>) -> Option<IpAddr> {
     address.map(IpAddr::V6)
 }
 
-fn transport(base_url: &str, source_ip: Option<IpAddr>) -> Result<HttpTransport, reqwest::Error> {
+pub(super) fn transport(base_url: &str, source_ip: Option<IpAddr>) -> Result<HttpTransport, reqwest::Error> {
     let mut configuration = HttpTransport::new(base_url, source_ip)?.configuration().clone();
     configuration.user_agent = Some("UnchainedPlugin/server-browser-api".into());
     Ok(HttpTransport::from_configuration(configuration))
