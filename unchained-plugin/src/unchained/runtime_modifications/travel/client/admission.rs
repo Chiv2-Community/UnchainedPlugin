@@ -1,6 +1,6 @@
 //! Route native travel and suppress provider-token submission.
 use super::{
-    super::url::TravelUrl,
+    super::url::{Destination, TravelUrl},
     continuation::{acquire_admission, can_start, cancel_pending_admission},
     native_ticket::matches_native_session,
 };
@@ -48,39 +48,40 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
     let Some(effective) = (unsafe { TravelUrl::resolve(&raw, base, travel_type) }) else { return };
     let recovering = unsafe { effective.has_option("failed") || effective.has_option("closed") };
     let restart = !recovering && unsafe { effective.has_option("restart") };
-    let (local, target) = if recovering {
-        (true, None)
+    let destination = if recovering {
+        Destination::Local
     } else if restart {
         // Browse replaces a restart URL with LastURL itself.
         let Some(last) = (unsafe { engine.LastURLFromWorld(world).as_ref() }) else { return };
-        (TravelUrl::url_is_local(last), TravelUrl::url_target(last))
+        Destination::from_url(last)
     } else {
-        (effective.is_local(), effective.target())
+        effective.destination()
     };
-    if !local {
-        let Some(target) = target else {
+    match destination {
+        Destination::Local => cancel_pending_admission(),
+        Destination::Invalid => {
             swarn!("Aborting: invalid join destination");
             return;
-        };
-        if !can_start() {
-            return;
         }
-        let explicit = if restart {
-            // Only the selected endpoint survives restart, never either URL's options.
-            let Some(fresh) = (unsafe { TravelUrl::parse(&target.to_string()) }) else { return };
-            fresh
-        } else if matches!(travel_type, ETravelType::TRAVEL_Absolute) {
-            effective
-        } else {
-            let Some(explicit) = (unsafe { TravelUrl::parse(&raw) }) else { return };
-            explicit
-        };
-        // Only an explicitly carried ticket can be reused, never one inherited from LastURL.
-        if !unsafe { matches_native_session(&explicit, target) } {
-            return unsafe { acquire_admission(engine, world, target, explicit) };
+        Destination::Remote(target) => {
+            if !can_start() {
+                return;
+            }
+            let explicit = if restart {
+                // Only the selected endpoint survives restart, never either URL's options.
+                let Some(fresh) = (unsafe { TravelUrl::parse(&target.to_string()) }) else { return };
+                fresh
+            } else if matches!(travel_type, ETravelType::TRAVEL_Absolute) {
+                effective
+            } else {
+                let Some(explicit) = (unsafe { TravelUrl::parse(&raw) }) else { return };
+                explicit
+            };
+            // Only an explicitly carried ticket can be reused, never one inherited from LastURL.
+            if !unsafe { matches_native_session(&explicit, target) } {
+                return unsafe { acquire_admission(engine, world, target, explicit) };
+            }
         }
-    } else {
-        cancel_pending_admission();
     }
     globals().invalidate_world();
     unsafe { engine.SetClientTravel(world, url, travel_type) };

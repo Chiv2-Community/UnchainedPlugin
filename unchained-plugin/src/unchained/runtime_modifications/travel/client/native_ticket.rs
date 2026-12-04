@@ -1,5 +1,5 @@
 //! Replace native ticket acquisition; retain the native weak completion and travel lifecycle.
-use super::{super::url::TravelUrl, continuation};
+use super::{super::url::{Destination, TravelUrl}, continuation};
 use crate::unchained::{
     features::auth,
     tools::hook_globals::cli_args,
@@ -38,16 +38,15 @@ unsafe fn get_join_ticket_detour(
 /// # Safety
 /// Native URL and PlayFab bindings must be initialized; game-thread only.
 pub(super) unsafe fn matches_native_session(request: &TravelUrl, target: SocketAddr) -> bool {
-    if request.target() != Some(target) {
-        return false;
-    }
     let Ok(Some(ticket)) = (unsafe { request.ticket() }) else {
         return false;
     };
     admission_ticket(&ticket)
+        && request.destination() == Destination::Remote(target)
         && auth::Playfab::with(|playfab| unsafe { playfab.get_session("GameSession") }).is_some_and(|session| {
             ticket == session.join_ticket
-                && unsafe { TravelUrl::parse(&session.server_address) }.and_then(|url| url.target()) == Some(target)
+                && unsafe { TravelUrl::parse(&session.server_address) }
+                    .is_some_and(|url| url.destination() == Destination::Remote(target))
         })
 }
 

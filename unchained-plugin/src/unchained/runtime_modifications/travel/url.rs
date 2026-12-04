@@ -9,6 +9,31 @@ pub(super) struct TravelUrl {
     furl: FURL,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum Destination {
+    Local,
+    Remote(SocketAddr),
+    Invalid,
+}
+
+impl Destination {
+    pub(super) fn from_url(url: &FURL) -> Self {
+        if url.host.is_empty() {
+            return Self::Local;
+        }
+        let Ok(host) = url.host.copy_to_string_bounded(HOST_STORAGE_LIMIT) else { return Self::Invalid };
+        if host.is_empty() {
+            return Self::Local;
+        }
+        let Ok(ip) = host.parse::<IpAddr>() else { return Self::Invalid };
+        let Ok(port) = u16::try_from(url.port) else { return Self::Invalid };
+        if port == 0 || !url.protocol.copy_to_string_bounded(SCHEME_STORAGE_LIMIT).is_ok_and(|p| p == "unreal") {
+            return Self::Invalid;
+        }
+        Self::Remote(SocketAddr::new(ip, port))
+    }
+}
+
 impl TravelUrl {
     /// # Safety
     /// `url` must be the live native travel string; the `parse` contract applies.
@@ -38,27 +63,8 @@ impl TravelUrl {
     }
 
     /// Classify travel URLs; options-only host requests have no destination.
-    pub fn is_local(&self) -> bool {
-        Self::url_is_local(&self.furl)
-    }
-
-    pub fn url_is_local(url: &FURL) -> bool {
-        url.host.is_empty() || url.host.copy_to_string_bounded(HOST_STORAGE_LIMIT).is_ok_and(|host| host.is_empty())
-    }
-
-    pub fn target(&self) -> Option<SocketAddr> {
-        Self::url_target(&self.furl)
-    }
-
-    pub fn url_target(url: &FURL) -> Option<SocketAddr> {
-        let protocol = url.protocol.copy_to_string_bounded(SCHEME_STORAGE_LIMIT).ok()?;
-        if protocol != "unreal" {
-            return None;
-        }
-        let host = url.host.copy_to_string_bounded(HOST_STORAGE_LIMIT).ok()?;
-        let ip: IpAddr = host.parse().ok()?;
-        let port = u16::try_from(url.port).ok().filter(|port| *port != 0)?;
-        Some(SocketAddr::new(ip, port))
+    pub fn destination(&self) -> Destination {
+        Destination::from_url(&self.furl)
     }
 
     /// # Safety
