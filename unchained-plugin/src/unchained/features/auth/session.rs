@@ -1,10 +1,8 @@
 use crate::unchained::features::server_browser::limits::HOST_STORAGE_LIMIT;
 use unchained_sdk::Chivalry2::{
     Engine::{FName, FString},
-    Plugins::{
-        OnlineSubsystem::OnlineSubsystemTypes::EOnlineSessionState,
-        OnlineSubsystemPlayFab::JoinTicketInterop::with_named_session,
-    },
+    Engine::Plugins::Online::OnlineSubsystem::OnlineSubsystemTypes::EOnlineSessionState,
+    Plugins::OnlineSubsystemPlayFab::JoinTicketInterop::{with_named_session, SessionInfoView},
 };
 
 pub(super) struct GameSessionTicket {
@@ -23,7 +21,7 @@ pub(super) unsafe fn game_session_ticket() -> Option<GameSessionTicket> {
             if session.state != EOnlineSessionState::InProgress {
                 return None;
             }
-            let info = session.info.as_ref()?;
+            let info = session.info.cast::<SessionInfoView>().as_ref()?;
             Some(GameSessionTicket {
                 server_address: info.address.copy_to_string_bounded(HOST_STORAGE_LIMIT).ok()?,
                 join_ticket: info.ticket.copy_to_string_bounded(TICKET_STORAGE_LIMIT).ok()?,

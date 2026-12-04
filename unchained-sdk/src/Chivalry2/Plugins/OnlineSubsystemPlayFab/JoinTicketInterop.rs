@@ -1,31 +1,15 @@
 //! Integration aliases for the native GetJoinTicket completion specialization.
 //! Current Steam/EGS: request 0x14139f8a0, completion 0x1414b9120.
 //! Native source unavailable; these are sparse binary-recovered views.
-use super::IdentityInterop::{playfab_subsystem, OnlineSharedPtr};
+use super::IdentityInterop::playfab_subsystem;
 use super::OnlineSessionInterfacePlayFab::FOnlineSessionPlayFab;
-use crate::Chivalry2::Engine::{FName, FString};
-use crate::Chivalry2::Plugins::OnlineSubsystem::OnlineSubsystemTypes::EOnlineSessionState;
+use crate::Chivalry2::Engine::Plugins::Online::OnlineSubsystem::{
+    Interfaces::OnlineSessionInterface::IOnlineSession, OnlineSessionSettings::FNamedOnlineSession,
+};
+use crate::Chivalry2::Engine::{FName, FString, ThreadSafeSharedPtr};
 
 // UTF-16 storage units, including the terminator.
 const JOIN_HOST_STORAGE_LIMIT: usize = 256;
-
-#[unchained_macros_core::runtime_bindings]
-#[rust_ctables::cpp_struct]
-struct SessionInterfaceView {
-    #[vtable(offset(0x30);
-        GetNamedSession(self: *const Self, name: FName) -> *const NamedSessionView;
-    )]
-    vtable: *const (),
-}
-
-#[unchained_macros_core::runtime_bindings]
-#[repr(C)]
-pub struct NamedSessionView {
-    _prefix: [u8; 0xe8],
-    pub info: *const SessionInfoView,
-    _details: [u8; 0x58],
-    pub state: EOnlineSessionState,
-}
 
 #[unchained_macros_core::runtime_bindings]
 #[repr(C)]
@@ -39,20 +23,14 @@ pub struct SessionInfoView {
 /// # Safety
 /// Native bindings must be ready; game-thread only. The PlayFab session
 /// interface must own its native FOnlineSessionInfoPlayFab specialization.
-pub unsafe fn with_named_session<T>(name: FName, read: impl FnOnce(&NamedSessionView) -> Option<T>) -> Option<T> {
+pub unsafe fn with_named_session<T>(name: FName, read: impl FnOnce(&FNamedOnlineSession) -> Option<T>) -> Option<T> {
     let subsystem = unsafe { playfab_subsystem() }?;
-    let mut session = OnlineSharedPtr::default();
+    let mut session = ThreadSafeSharedPtr::default();
     unsafe { subsystem.as_ptr().GetSessionInterface(&mut session) };
     if session.object.is_null() {
         return None;
     }
-    let named = unsafe {
-        session
-            .object
-            .cast::<SessionInterfaceView>()
-            .GetNamedSession(name)
-            .as_ref()
-    }?;
+    let named = unsafe { session.object.cast::<IOnlineSession>().GetNamedSession(name).as_ref() }?;
     read(named)
 }
 
@@ -143,8 +121,8 @@ mod tests {
         assert_eq!(offset_of!(SessionJoinCapture, port), 0x58);
         assert_eq!(offset_of!(JoinTicketResultFields, success), 0x38);
         assert_eq!(offset_of!(JoinTicketResultFields, ticket), 0x78);
-        assert_eq!(offset_of!(NamedSessionView, info), 0xe8);
-        assert_eq!(offset_of!(NamedSessionView, state), 0x148);
+        assert_eq!(offset_of!(FNamedOnlineSession, info), 0xe8);
+        assert_eq!(offset_of!(FNamedOnlineSession, state), 0x148);
         assert_eq!(offset_of!(SessionInfoView, address), 0x60);
         assert_eq!(offset_of!(SessionInfoView, ticket), 0x70);
     }

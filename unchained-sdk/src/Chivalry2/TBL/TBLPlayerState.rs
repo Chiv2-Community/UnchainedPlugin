@@ -2,9 +2,9 @@
 //! Native owner: TBL/Source/TBL/TBLPlayerState.h.
 
 #![allow(non_snake_case)]
-use crate::Chivalry2::Engine::*;
 #[cfg(feature = "server_registration")]
-use crate::Chivalry2::Plugins::OnlineSubsystemPlayFab::IdentityInterop::OnlineSharedPtr;
+use crate::Chivalry2::Engine::ThreadSafeSharedPtr;
+use crate::Chivalry2::Engine::*;
 use crate::Chivalry2::TBL::EFaction::EFaction;
 use std::os::raw::c_void;
 
@@ -194,5 +194,5 @@ pub struct ATBLPlayerState {
 #[unchained_macros_core::runtime_bindings]
 impl ATBLPlayerState {
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerState__SetPlayFabOSSUniqueId)]
-    pub unsafe fn SetPlayFabOSSUniqueId(self: *mut Self, id: *const OnlineSharedPtr) {}
+    pub unsafe fn SetPlayFabOSSUniqueId(self: *mut Self, id: *const ThreadSafeSharedPtr) {}
 }
