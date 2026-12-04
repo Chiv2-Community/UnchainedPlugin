@@ -35,11 +35,17 @@ struct SessionInfoView {
     ticket: FString,
 }
 
+/// Snapshot of the active native GameSession's join credentials.
+pub struct GameSessionTicket {
+    pub server_address: String,
+    pub join_ticket: String,
+}
+
 /// Read native-owned ticket state, not a plugin-issued-ticket cache.
 /// # Safety
 /// Native bindings must be ready; game-thread only. The PlayFab session
 /// interface must own its native FOnlineSessionInfoPlayFab specialization.
-pub unsafe fn game_session_ticket() -> Option<(String, String)> {
+pub unsafe fn game_session_ticket() -> Option<GameSessionTicket> {
     let subsystem = unsafe { playfab_subsystem() }?;
     let mut session = OnlineSharedPtr::default();
     unsafe { subsystem.as_ptr().GetSessionInterface(&mut session) };
@@ -59,10 +65,10 @@ pub unsafe fn game_session_ticket() -> Option<(String, String)> {
         return None;
     }
     let info = unsafe { named.info.as_ref() }?;
-    Some((
-        info.address.copy_to_string_bounded(JOIN_HOST_STORAGE_LIMIT).ok()?,
-        info.ticket.copy_to_string_bounded(JOIN_TICKET_STORAGE_LIMIT).ok()?,
-    ))
+    Some(GameSessionTicket {
+        server_address: info.address.copy_to_string_bounded(JOIN_HOST_STORAGE_LIMIT).ok()?,
+        join_ticket: info.ticket.copy_to_string_bounded(JOIN_TICKET_STORAGE_LIMIT).ok()?,
+    })
 }
 
 /// Opaque native response. Only the verified session-join consumer is supported.

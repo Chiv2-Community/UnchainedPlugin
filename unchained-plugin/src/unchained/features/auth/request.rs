@@ -39,9 +39,9 @@ impl JoinRequest {
             return false;
         };
         admission_ticket(&ticket)
-            && unsafe { game_session_ticket() }.is_some_and(|(address, current_ticket)| {
-                ticket == current_ticket
-                    && unsafe { Self::parse(&address) }.and_then(|current| current.target()) == Some(target)
+            && unsafe { game_session_ticket() }.is_some_and(|session| {
+                ticket == session.join_ticket
+                    && unsafe { Self::parse(&session.server_address) }.and_then(|current| current.target()) == Some(target)
             })
     }
 
