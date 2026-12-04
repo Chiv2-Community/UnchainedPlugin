@@ -11,14 +11,6 @@ use crate::Chivalry2::Engine::{FName, FString, ThreadSafeSharedPtr};
 // UTF-16 storage units, including the terminator.
 const JOIN_HOST_STORAGE_LIMIT: usize = 256;
 
-#[unchained_macros_core::runtime_bindings]
-#[repr(C)]
-pub struct SessionInfoView {
-    _prefix: [u8; 0x60],
-    pub address: FString,
-    pub ticket: FString,
-}
-
 /// Borrow a named PlayFab session while its session interface is retained.
 /// # Safety
 /// Native bindings must be ready; game-thread only. The PlayFab session
@@ -123,7 +115,5 @@ mod tests {
         assert_eq!(offset_of!(JoinTicketResultFields, ticket), 0x78);
         assert_eq!(offset_of!(FNamedOnlineSession, info), 0xe8);
         assert_eq!(offset_of!(FNamedOnlineSession, state), 0x148);
-        assert_eq!(offset_of!(SessionInfoView, address), 0x60);
-        assert_eq!(offset_of!(SessionInfoView, ticket), 0x70);
     }
 }
