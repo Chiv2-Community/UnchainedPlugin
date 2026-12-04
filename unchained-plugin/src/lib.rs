@@ -323,6 +323,18 @@ mod runtime_startup_tests {
 
 fn postinit_rustlib() {
     let _ = *crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
+    #[cfg(feature = "server_registration")]
+    if !cli_args().no_validate_players {
+        crate::unchained::features::tokio_runtime::TOKIO_RUNTIME.spawn(async {
+            use server_browser_client_sdk::admission::AdmissionVerifier;
+            let transport = features::server_browser::http::client();
+            if AdmissionVerifier::check_issuer_keys(transport).await.is_ok() {
+                sinfo!("Admission issuer keys available");
+            } else {
+                swarn!("Admission issuer keys unavailable at startup");
+            }
+        });
+    }
     unsafe { seh::install() };
 
     #[cfg(feature="cli_commands")]
@@ -371,7 +383,7 @@ fn postinit_rustlib() {
 #[cfg(feature="server_registration")]
 fn start_server_registration(all_mods: Vec<features::Mod>, active_mods: Vec<features::Mod>) {
     let args = cli_args();
-    if !args.is_server() || !args.register {
+    if !args.is_server() || (!args.register && args.no_validate_players) {
         return;
     }
     let advertised_local_ip = if args.use_ipv6 && !args.local_ip_explicit {

@@ -6,6 +6,8 @@ pub mod stats;
 pub mod duel;
 pub mod say;
 pub mod cmd;
+#[cfg(feature = "server_registration")]
+pub mod refresh_auth_keys;
 pub mod mod_dump;
 pub mod game_info;
 pub mod mod_list;

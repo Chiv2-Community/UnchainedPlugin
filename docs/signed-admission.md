@@ -3,10 +3,31 @@
 Signed native browser joins and authoritative PlayFab identity are enabled by
 default. `--no-validate-players` disables the entire validation path and restores
 native identity behavior. Validation requires `server_registration` (default).
-Hosts also need `--register`. Both sides use `--server-browser-backend` as the
-sole issuer URL.
-Unlisted admission and `refresh-auth-keys` are tracked in
-[#61](https://github.com/Chiv2-Community/UnchainedPlugin/issues/61).
+Both sides use `--server-browser-backend` as the sole issuer URL.
+
+### Private and listed hosts
+
+- For a private host, omit `--register`. Give players the game IP and port;
+  they connect with `open IP:port`. The issuer must be reachable by both sides.
+  The host still obtains and renews a private registration; neither the public
+  API nor the native browser lists it. Use `--register` for a public listing.
+- Deploy [backend #34](https://github.com/Chiv2-Community/C2ServerBrowserBackend/pull/34)
+  or a release containing it before using private registration. Older issuers
+  cannot register an unlisted host. There is no fallback to public registration.
+- The issuer resolves the destination against live registrations using the
+  client-visible IP and game port. For clients behind the host's public address,
+  configure the advertised LAN address. Missing or ambiguous matches are rejected.
+  Both types of registration receive a fresh server UUID; tickets for another
+  host or an expired lease are rejected.
+- Startup fetches and checks issuer JWKS asynchronously when validation is
+  enabled. This checks reachability; it does not authorize players. Host
+  admission opens only after registration has usable keys and a live lease.
+- After key rotation, type `refresh-auth-keys` in the **host plugin console**.
+  It accepts no arguments. It refreshes the existing verifier, preserving used
+  tickets and the lease deadline. If registration is not ready, wait and retry.
+  A failed fetch leaves existing trusted keys in place; missing keys, unknown
+  signing keys and expired leases cannot authorize players. An empty key set
+  removes all signing keys. Automatic registration and periodic refresh continue.
 
 The protocol diagrams live in the backend's
 [authentication documentation](https://github.com/Chiv2-Community/C2ServerBrowserBackend/blob/investigate/session-validation/docs/unchained-authentication.md).
@@ -46,7 +67,7 @@ The pending-net-game overload and redirects still need live validation.
 - PlayFab control does not establish storefront linkage or game ownership.
   EOS/network IDs remain networking data, not authenticated authorization keys.
 
-The plugin pins browser client and SDK to `v1.3.0` (`d26fe18`). During an
+The plugin pins the browser client and SDK to the unlisted-registration revision in `Cargo.toml`. During an
 isolated test, a backend started with `--admission-mode self-signed --game-join-audience <issuer-url>` signs self-claimed
 IDs. Only an explicit disabled policy on the challenge response skips the
 local session read and PlayFab proof exchange. Keep these issuers isolated.

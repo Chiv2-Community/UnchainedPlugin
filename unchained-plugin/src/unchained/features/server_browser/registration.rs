@@ -92,9 +92,11 @@ impl Registration {
         };
         let shutdown = CancellationToken::new();
         let admissions = Arc::new(AdmissionLease::default());
+        let transport = super::http::client().clone();
+        let transport = if args.register { transport } else { transport.unlisted() };
         let task = TOKIO_RUNTIME.spawn(collector.run(
             shutdown.clone(),
-            super::http::client().clone(),
+            transport,
             Arc::clone(&admissions),
         ));
         Self {
@@ -142,12 +144,13 @@ impl MetadataCollector {
             return;
         }
         let status = self.metadata(&info);
-        let mut registration = match SdkRegistration::new_with_admissions(
-            transport,
-            self.request(&info, &status),
-            Policy::default(),
-            admissions,
-        ) {
+        let request = self.request(&info, &status);
+        let registration = if cli_args().no_validate_players {
+            SdkRegistration::new(transport, request, Policy::default())
+        } else {
+            SdkRegistration::new_with_admissions(transport, request, Policy::default(), admissions)
+        };
+        let mut registration = match registration {
             Ok(registration) => registration,
             Err(error) => {
                 swarn!("Server-browser lifecycle halted: {}", error);
