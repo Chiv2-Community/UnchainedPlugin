@@ -4,6 +4,7 @@
 use super::IdentityInterop::{playfab_subsystem, OnlineSharedPtr};
 use super::OnlineSessionInterfacePlayFab::FOnlineSessionPlayFab;
 use crate::Chivalry2::Engine::{FName, FString, GMalloc};
+use crate::Chivalry2::Plugins::OnlineSubsystem::OnlineSubsystemTypes::EOnlineSessionState;
 
 // UTF-16 storage units, including the terminator.
 const JOIN_HOST_STORAGE_LIMIT: usize = 256;
@@ -24,7 +25,7 @@ struct NamedSessionView {
     _prefix: [u8; 0xe8],
     info: *const SessionInfoView,
     _details: [u8; 0x58],
-    state: i32,
+    state: EOnlineSessionState,
 }
 
 #[unchained_macros_core::runtime_bindings]
@@ -60,8 +61,8 @@ pub unsafe fn game_session_ticket() -> Option<GameSessionTicket> {
             .GetNamedSession(name)
             .as_ref()
     }?;
-    // PlayFab_OnMatchmakeSuccess sets InProgress (4) before broadcasting completion.
-    if named.state != 4 {
+    // PlayFab_OnMatchmakeSuccess sets InProgress before broadcasting completion.
+    if named.state != EOnlineSessionState::InProgress {
         return None;
     }
     let info = unsafe { named.info.as_ref() }?;
