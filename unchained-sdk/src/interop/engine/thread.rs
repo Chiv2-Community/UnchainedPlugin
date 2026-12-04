@@ -31,21 +31,21 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    #[crate::macros::require_game_thread]
     fn guarded_unit(called: &Cell<bool>) {
+        crate::macros::require_game_thread!(());
         called.set(true);
     }
 
     fn guarded_value() -> Option<u8> {
-        crate::macros::require_game_thread_or_return!(None, "Lookup {} skipped.", 1);
+        crate::macros::require_game_thread!(None, "Lookup {} skipped.", 1);
         Some(42)
     }
 
     struct Fixture(&'static str);
 
     impl Fixture {
-        #[crate::macros::require_game_thread(Err(self.0))]
         fn guarded_method(&self) -> Result<u8, &'static str> {
+            crate::macros::require_game_thread!(Err(self.0));
             Ok(42)
         }
     }

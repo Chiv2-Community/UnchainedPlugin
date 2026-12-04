@@ -6,7 +6,6 @@ members = [
     "build/plan",
     "unchained-plugin",
     "unchained-sdk",
-    "unchained-sdk/proc-macros",
     "unchained-log4rs",
     "unchained-macros-core", "unchained-macros-core/impl",
     "unchained-macros-patternsleuth", "unchained-macros-patternsleuth/impl",

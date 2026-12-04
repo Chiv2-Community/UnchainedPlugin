@@ -18,7 +18,6 @@ move-autonomous-desync = []
 server_registration = []
 
 [dependencies]
-unchained-sdk-proc-macros = { path = "proc-macros" }
 unchained-log4rs.workspace = true
 unchained-macros-core.workspace = true
 unchained-macros-patternsleuth.workspace = true

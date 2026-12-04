@@ -2,8 +2,6 @@
 #![feature(arbitrary_self_types_pointers)]
 #![allow(non_snake_case)]
 
-extern crate self as unchained_sdk;
-
 #[macro_use]
 extern crate unchained_macros_patternsleuth;
 
