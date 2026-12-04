@@ -162,7 +162,7 @@ challenge issuer; the host does not query the backend banlist during login.
 `PreLogin` and `Login` check the [shared `.ljson` ban lists](ban-lists.md)
 against the verified PlayFab subject and server-observed peer IP. An active
 ban or unavailable ban state rejects the login. `--no-validate-players`
-skips this admission path.
+skips the account check; IP bans still apply at both stages.
 
 There is no separate gate-only mode. `PreLogin` verifies without consuming;
 `Login` revalidates and consumes atomically.

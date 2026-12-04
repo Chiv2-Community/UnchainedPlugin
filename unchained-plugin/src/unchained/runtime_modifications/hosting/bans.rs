@@ -1,6 +1,7 @@
 //! Host lifetime and admission policy for the shared ban store.
 use crate::unchained::{features::ban_lists::{files, BanStore}, tools::hook_globals::cli_args};
 use std::{net::{IpAddr, SocketAddr}, sync::Mutex};
+use unchained_sdk::Chivalry2::Engine::{UIpConnection, UObjectType, UPlayer};
 
 static STORE: Mutex<Option<BanStore>> = Mutex::new(None);
 const UNAVAILABLE: &str = "Server ban list unavailable. Please try again.";
@@ -24,9 +25,19 @@ pub(crate) fn peer_ip(address: &str) -> Option<IpAddr> {
         .map(|ip| ip.to_canonical())
 }
 
-pub(crate) fn check(account: &str, peer: IpAddr) -> Result<(), &'static str> {
+pub(crate) unsafe fn connection_ip(player: *mut UPlayer) -> Option<IpAddr> {
+    let connection = unsafe { UIpConnection::from_ptr(player) }?;
+    peer_ip(&unsafe { connection.remote_addr.as_ref()?.to_native_string(false) })
+}
+
+pub(crate) fn check(account: Option<&str>, peer: Option<IpAddr>) -> Result<(), &'static str> {
+    let peer = peer.ok_or("Missing network peer address")?;
     let store = STORE.lock().map_err(|_| UNAVAILABLE)?;
-    let banned = store.as_ref().ok_or(UNAVAILABLE)?
-        .is_connection_banned(account, peer, chrono::Utc::now()).map_err(|_| UNAVAILABLE)?;
+    let store = store.as_ref().ok_or(UNAVAILABLE)?;
+    let now = chrono::Utc::now();
+    let banned = match account {
+        Some(verified) => store.is_connection_banned(verified, peer, now),
+        None => store.is_ip_banned(peer, now),
+    }.map_err(|_| UNAVAILABLE)?;
     if banned { Err("You are banned from this server.") } else { Ok(()) }
 }

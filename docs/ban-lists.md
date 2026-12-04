@@ -1,7 +1,8 @@
 # Shared ban lists
 
-Validating hosts load and watch the shared store at startup. `PreLogin` and
-`Login` reject active bans on the verified PlayFab ID or server-observed IP.
+Hosts load and watch the shared store at startup. `PreLogin` and `Login`
+reject active bans on the server-observed IP, even with `--no-validate-players`.
+With validation enabled they also check the verified PlayFab ID.
 If the store or peer address is unavailable, admission stays closed. Native
 moderation command dispatch is not yet connected to the store.
 
