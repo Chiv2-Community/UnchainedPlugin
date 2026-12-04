@@ -13,7 +13,7 @@
 
 When reimplementing an inlined UE method, keep its native name if the behavior
 matches. Mark the Rust method `#[inline]` (`#[inline(always)]` for `FORCEINLINE`)
-and document which UE method is inlined and where it is defined.
+and state in its rustdoc that UE inlining is the reason for the reimplementation.
 
 Organize native declarations by verified source/header paths.
 
