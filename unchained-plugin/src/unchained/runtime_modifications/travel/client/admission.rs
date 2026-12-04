@@ -2,7 +2,7 @@
 use crate::unchained::{
     features::auth::{
         continuation::{acquire_admission, cancel_pending_admission},
-        JoinRequest,
+        JoinRequest, matches_native_session,
     },
     tools::hook_globals::{cli_args, globals},
 };
@@ -45,7 +45,7 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
                 return;
             };
             // Only an explicitly carried ticket can be reused, never one inherited from LastURL.
-            if restart || explicit.target() != Some(target) || !unsafe { explicit.matches_native_session() } {
+            if restart || !unsafe { matches_native_session(&explicit, target) } {
                 return unsafe { acquire_admission(engine, world, target, &explicit) };
             }
         }

@@ -73,8 +73,8 @@ credentials, parses travel options, and compares their account with verified
 
 Registration/admission coordination and periodic JWKS refresh run inside the SDK
 driver. No plugin-owned response observer or duplicate lease calculation remains.
-Registration exposes its live SDK lease; `JoinRequest` performs verification and
-consumption. A stopped or cancelled registration exposes no lease.
+Registration exposes its live SDK lease; `features/auth/host.rs` verifies and
+consumes admissions using that lease. A stopped or cancelled registration exposes no lease.
 `travel/client/native_ticket.rs` replaces native unofficial-ticket acquisition.
 `features/auth/client.rs` reads the local PlayFab credential and obtains the
 admission ticket through the browser SDK. The native ticket field carries the
@@ -87,7 +87,7 @@ identity-RPC filtering, and native reconnect scoping.
 ## Native URL handling
 
 `features/auth/request.rs` owns `JoinRequest { furl: FURL }`: parsing,
-account/ticket lookup, admission checks, and signed travel construction.
+account/ticket lookup, and signed travel construction.
 The complete input goes to the native `FURL` constructor. UE handles options,
 duplicate-key replacement, removal options and portals; the plugin does not
 reparse them. `FURL::GetOption` supplies admission fields for verification.

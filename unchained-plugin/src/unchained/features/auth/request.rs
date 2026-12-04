@@ -1,50 +1,14 @@
 //! Native URL transport and admission fields.
-use crate::unchained::{features::server_browser::limits::*, tools::hook_globals::globals};
-use server_browser_client_sdk::{
-    admission::AdmissionError, admission_lease::AdmissionLease, models::GameAdmissionClaims, playfab::admission_ticket,
-};
+use crate::unchained::features::server_browser::limits::*;
+use server_browser_client_sdk::{admission::AdmissionError, playfab::admission_ticket};
 use std::net::{IpAddr, SocketAddr};
 use unchained_sdk::Chivalry2::Engine::{ETravelType, FString, FURL, TCHAR};
-
-pub(crate) const UPDATE_PLUGIN: &str =
-    "Server requires the latest security patches from the Unchained plugin. Update the plugin via the launcher.";
-const ACCOUNT_MISMATCH: &str = "PlayfabID Spoofing attempt detected.";
-
-fn rejection(error: AdmissionError) -> &'static str {
-    match error {
-        AdmissionError::Expired => "Join request failed due to expired token. Try again.",
-        AdmissionError::InvalidSignature => "Join request failed due to invalid token signature mismatch.",
-        AdmissionError::AudienceMismatch => "Join request aud mismatch.",
-        AdmissionError::Configuration | AdmissionError::Capacity | AdmissionError::KeysUnavailable => {
-            crate::unchained::features::server_browser::AUTH_UNAVAILABLE
-        }
-        AdmissionError::Replay => "Join token already used. Try again.",
-        AdmissionError::Rejected => UPDATE_PLUGIN,
-    }
-}
 
 pub(crate) struct JoinRequest {
     furl: FURL,
 }
 
 impl JoinRequest {
-    /// Select native travel only for the current session's ticket and destination.
-    /// # Safety
-    /// Native URL and PlayFab bindings must be initialized; game-thread only.
-    pub(crate) unsafe fn matches_native_session(&self) -> bool {
-        use super::session::game_session_ticket;
-
-        let Some(target) = self.target() else { return false };
-        let Ok(Some(ticket)) = (unsafe { self.ticket() }) else {
-            return false;
-        };
-        admission_ticket(&ticket)
-            && unsafe { game_session_ticket() }.is_some_and(|session| {
-                ticket == session.join_ticket
-                    && unsafe { Self::parse(&session.server_address) }.and_then(|current| current.target()) == Some(target)
-            })
-    }
-
     /// # Safety
     /// `url` must be the live native travel string; the `parse` contract applies.
     pub unsafe fn read_travel_url(url: *const TCHAR) -> Option<String> {
@@ -113,7 +77,7 @@ impl JoinRequest {
 
     /// # Safety
     /// Initialized native bindings; game-thread only. Presence is not authentication.
-    unsafe fn ticket(&self) -> Result<Option<String>, AdmissionError> {
+    pub(super) unsafe fn ticket(&self) -> Result<Option<String>, AdmissionError> {
         unsafe { self.option("UnofficialTicket=", JOIN_OPTIONS_CONTENT_LIMIT) }
     }
 
@@ -121,44 +85,6 @@ impl JoinRequest {
     /// Initialized native bindings; game-thread only.
     pub unsafe fn destination_password(&self) -> Result<Option<String>, AdmissionError> {
         unsafe { self.option("Password=", JOIN_OPTIONS_CONTENT_LIMIT) }
-    }
-
-    /// # Safety
-    /// Initialized native bindings; game-thread only.
-    pub unsafe fn verify(&self) -> Result<GameAdmissionClaims, &'static str> {
-        unsafe { self.check(AdmissionLease::verify) }
-    }
-
-    /// A login attempt consumes admission even if a later identity/native check fails.
-    /// # Safety
-    /// Initialized native bindings; game-thread only.
-    pub unsafe fn consume(&self) -> Result<GameAdmissionClaims, &'static str> {
-        unsafe { self.check(AdmissionLease::consume) }
-    }
-
-    unsafe fn check(
-        &self,
-        validate: impl FnOnce(&AdmissionLease, &str) -> Result<GameAdmissionClaims, AdmissionError>,
-    ) -> Result<GameAdmissionClaims, &'static str> {
-        let account = unsafe { self.playfab_id() }.map_err(rejection)?;
-        let token = unsafe { self.ticket() }.map_err(rejection)?;
-        let (account, token) = match (account.as_deref(), token.as_deref()) {
-            (None, None) => return Err(UPDATE_PLUGIN),
-            (None, _) => return Err("Join request contained no playfab ID."),
-            (_, None) => return Err("Join request contained no token."),
-            (Some(account), Some(token)) if admission_ticket(token) => (account, token),
-            _ => return Err(UPDATE_PLUGIN),
-        };
-        let registration = globals()
-            .registration
-            .lock()
-            .map_err(|_| rejection(AdmissionError::KeysUnavailable))?;
-        let admissions = registration
-            .as_ref()
-            .ok_or(AdmissionError::KeysUnavailable)
-            .and_then(|reg| reg.admissions())
-            .map_err(rejection)?;
-        Self::require_account(validate(admissions, token).map_err(rejection)?, account)
     }
 
     /// Build fresh travel without inheriting options, map, or portal.
@@ -220,12 +146,6 @@ impl JoinRequest {
             .map_err(|_| AdmissionError::Rejected)
     }
 
-    fn require_account(claims: GameAdmissionClaims, account: &str) -> Result<GameAdmissionClaims, &'static str> {
-        if claims.sub != account {
-            return Err(ACCOUNT_MISMATCH);
-        }
-        Ok(claims)
-    }
 }
 
 #[cfg(test)]
@@ -264,21 +184,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn verified_subject_must_match_requested_account() {
-        let claims = || {
-            serde_json::from_value(serde_json::json!({
-                "iss":"https://browser.example", "aud":"urn:unchained:server:test",
-                "sub":"ABC", "purpose":"unchained.game-join", "version":2,
-                "iat":1, "nbf":1, "exp":61, "jti":"18e532b1-6733-4b5a-9ffb-1cd7838bc7e5"
-            }))
-            .unwrap()
-        };
-        assert_eq!(JoinRequest::require_account(claims(), "DEF"), Err(ACCOUNT_MISMATCH));
-        assert_eq!(
-            JoinRequest::require_account(claims(), "").unwrap_err(),
-            ACCOUNT_MISMATCH
-        );
-        assert_eq!(JoinRequest::require_account(claims(), "ABC").unwrap().sub, "ABC");
-    }
 }
