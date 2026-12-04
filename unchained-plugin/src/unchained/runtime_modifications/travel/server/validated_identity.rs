@@ -219,7 +219,7 @@ mod tests {
 
     #[test]
     fn login_preparation_rejects_missing_connection() {
-        let result = unsafe { prepare_login(std::ptr::null_mut(), std::ptr::null()) };
+        let result = unsafe { prepare_login(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
         assert_eq!(result.err(), Some("Missing network connection"));
     }
 }
