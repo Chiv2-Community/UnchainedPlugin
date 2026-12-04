@@ -65,10 +65,11 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
         if !can_start() {
             return;
         }
-        if restart {
-            return unsafe { acquire_admission(engine, world, target, None) };
-        }
-        let explicit = if matches!(travel_type, ETravelType::TRAVEL_Absolute) {
+        let explicit = if restart {
+            // Only the selected endpoint survives restart, never either URL's options.
+            let Some(fresh) = (unsafe { TravelUrl::parse(&target.to_string()) }) else { return };
+            fresh
+        } else if matches!(travel_type, ETravelType::TRAVEL_Absolute) {
             effective
         } else {
             let Some(explicit) = (unsafe { TravelUrl::parse(&raw) }) else { return };
@@ -76,7 +77,7 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
         };
         // Only an explicitly carried ticket can be reused, never one inherited from LastURL.
         if !unsafe { matches_native_session(&explicit, target) } {
-            return unsafe { acquire_admission(engine, world, target, Some(explicit)) };
+            return unsafe { acquire_admission(engine, world, target, explicit) };
         }
     } else {
         cancel_pending_admission();

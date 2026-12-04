@@ -99,15 +99,7 @@ impl TravelUrl {
         self.furl.protocol = FString::from("unreal");
         self.furl.host = FString::from(target.ip().to_string().as_str());
         self.furl.port = i32::from(target.port());
-        // Work on the explicit URL, never LastURL. Do not call FURL::RemoveOption:
-        // it can also remove matching keys from the engine's config.
-        let mut options = std::mem::take(&mut self.furl.op);
-        for option in options.as_mut_slice() {
-            let text = option.copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT).ok()?;
-            if keep_explicit_option(&text) {
-                self.furl.op.push(std::mem::take(option));
-            }
-        }
+        // UE AddOption replaces an existing key case-insensitively.
         unsafe {
             self.add_option("PlayFabId", &account.to_ascii_uppercase());
             self.add_option("UnofficialTicket", ticket);
@@ -138,29 +130,9 @@ impl TravelUrl {
     }
 }
 
-fn keep_explicit_option(option: &str) -> bool {
-    let key = option.split_once('=').map_or(option, |(key, _)| key);
-    !["PlayFabId", "UnofficialTicket", "restart", "failed", "closed"]
-        .iter()
-        .any(|blocked| key.eq_ignore_ascii_case(blocked))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fresh_travel_keeps_explicit_native_options_but_not_old_admission_or_control_flags() {
-        let options = [
-            "Name=Player", "SpectatorOnly=1", "Password=Mixed=Case", "bIsFromInvite",
-            "playfabid=ABC", "UnofficialTicket=old", "UnofficialTicketHint=keep",
-            "restart", "FAILED=1", "closed",
-        ];
-        assert_eq!(
-            options.into_iter().filter(|option| keep_explicit_option(option)).collect::<Vec<_>>(),
-            ["Name=Player", "SpectatorOnly=1", "Password=Mixed=Case", "bIsFromInvite", "UnofficialTicketHint=keep"]
-        );
-    }
 
     #[test]
     fn admission_input_is_bounded_before_native_parsing() {
