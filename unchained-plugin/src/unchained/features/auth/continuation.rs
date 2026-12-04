@@ -67,12 +67,13 @@ fn spawn_proof(proof: AdmissionProof) {
         let ticket = proof.request_join_ticket().await;
         run_on_game_thread(move || match PENDING.take() {
             Pending::Travel(travel) => {
-                if let Err(error) = unsafe { travel.resume(ticket.as_deref()) } {
+                let Some(ticket) = ticket.as_deref() else { return };
+                if let Err(error) = unsafe { travel.resume(ticket) } {
                     swarn!("Aborting: {error}");
                 }
             }
             Pending::Native(delegate) => {
-                sinfo!(
+                strace!(
                     "Completing native join-ticket acquisition: granted={}",
                     ticket.is_some()
                 );
@@ -93,8 +94,7 @@ struct PreparedTravel {
 }
 
 impl PreparedTravel {
-    unsafe fn resume(self, ticket: Option<&str>) -> Result<(), &'static str> {
-        let ticket = ticket.ok_or("Game identity verification failed")?;
+    unsafe fn resume(self, ticket: &str) -> Result<(), &'static str> {
         let array = unsafe { &*GUObjectArray.read() };
         unsafe { self.controller.get_live(array) }.ok_or("Local controller is no longer live")?;
         let world = unsafe { self.world.get_live_ptr(array) }.ok_or("Travel world is no longer live")?;

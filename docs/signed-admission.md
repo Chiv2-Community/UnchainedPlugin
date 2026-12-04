@@ -35,7 +35,7 @@ The pending-net-game overload and redirects still need live validation.
 - PlayFab control does not establish storefront linkage or game ownership.
   EOS/network IDs remain networking data, not authenticated authorization keys.
 
-The plugin pins browser client and SDK revision `8c06d95` together. During an
+The plugin pins browser client and SDK to `v1.3.0` (`d26fe18`). During an
 isolated test, a backend started with `--admission-mode self-signed --game-join-audience <issuer-url>` signs self-claimed
 IDs. Only an explicit disabled policy on the challenge response skips the
 local session read and PlayFab proof exchange. Keep these issuers isolated.
@@ -261,7 +261,7 @@ PlayFab verification enabled. The host and both clients agreed on each
 connected player's native network ID and PlayFab ID.
 
 With Docker running, test plugin registration and signed admission against
-`ghcr.io/chiv2-community/c2serverbrowserbackend:1.3.0-alpha.7`:
+`ghcr.io/chiv2-community/c2serverbrowserbackend:1.3.0`:
 
 ```sh
 cargo test --locked -p plugin-backend-integration-tests --features container-tests
