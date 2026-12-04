@@ -40,6 +40,10 @@ impl APlayerController {
     #[unchained_macros_core::bind_resolved_func(APlayerController__ClientMessage)]
     pub unsafe fn ClientMessage(self: *mut Self, S: *mut FString, Type: FName, MsgLifeTime: f32) {}
 
+    /// Client travel RPC. Its implementation calls `PreClientTravel`, then normally
+    /// forwards to `UEngine::SetClientTravel`. Seamless `TRAVEL_Relative` calls
+    /// `UWorld::SeamlessTravel` directly, so the plugin cancels pending admission
+    /// and invalidates its cached world here for that path.
     #[unchained_macros_core::bind_resolved_func(APlayerController__ClientTravelInternal)]
     pub unsafe fn ClientTravelInternal(
         self: *mut Self,

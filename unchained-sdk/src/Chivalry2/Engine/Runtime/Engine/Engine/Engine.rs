@@ -40,7 +40,9 @@ pub struct UEngine {
 #[unchained_macros_core::runtime_bindings]
 impl UEngine {
     /// Borrowed NUL-terminated TCHAR URL. ETravelType is a 32-bit native enum.
-    /// Shared endpoint for native console open and non-seamless client travel.
+    /// Queues travel for the next engine tick. Both console `open` and ordinary
+    /// `APlayerController::ClientTravelInternal` reach this point, where the plugin
+    /// checks admission before travel. Seamless relative travel bypasses it.
     #[cfg(feature = "server_registration")]
     #[unchained_macros_core::bind_resolved_func(UEngine__SetClientTravel)]
     pub unsafe fn SetClientTravel(
