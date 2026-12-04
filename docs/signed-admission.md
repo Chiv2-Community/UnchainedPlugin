@@ -23,8 +23,10 @@ Both sides use `--server-browser-backend` as the sole issuer URL.
   enabled. This checks reachability; it does not authorize players. Host
   admission opens only after registration has usable keys and a live lease.
 - After key rotation, type `refresh-auth-keys` in the **host plugin console**.
-  It accepts no arguments. It refreshes the existing verifier, preserving used
-  tickets and the lease deadline. If registration is not ready, wait and retry.
+  It accepts no arguments and fetches issuer keys even before registration.
+  Without a verifier it validates the keys and reports the result; registration
+  fetches fresh keys before admitting players. With a verifier it installs the
+  keys while preserving used tickets and the lease deadline.
   A failed fetch leaves existing trusted keys in place; missing keys, unknown
   signing keys and expired leases cannot authorize players. An empty key set
   removes all signing keys. Automatic registration and periodic refresh continue.

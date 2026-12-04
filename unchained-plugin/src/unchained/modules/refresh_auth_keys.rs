@@ -30,11 +30,15 @@ impl Command<RefreshAuthKeysArgs> for RefreshAuthKeys {
     }
 
     async fn execute(&self, _: RefreshAuthKeysArgs, _: &CommandRequest) {
+        let transport = http::client();
         let Some(verifier) = current_verifier() else {
-            swarn!("Cannot refresh admission keys: no server registration yet");
+            match AdmissionVerifier::check_issuer_keys(transport).await {
+                Ok(()) => sinfo!("Fetched and validated issuer keys; no admission verifier is active"),
+                Err(_) => swarn!("Could not fetch usable signing keys from the configured admission issuer"),
+            }
             return;
         };
-        match verifier.refresh_keys(&http::client().configuration().client).await {
+        match verifier.refresh_keys(&transport.configuration().client).await {
             Ok(keys) if current_verifier().is_some_and(|v| Arc::ptr_eq(&v, &verifier)) => {
                 sinfo!("Refreshed admission signing keys ({} keys)", keys.keys.len());
             }
