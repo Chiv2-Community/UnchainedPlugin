@@ -51,7 +51,9 @@ impl FOnlineSessionPlayFab {
 }
 
 #[cfg(feature = "server_registration")]
-use super::OpenAPIMerged::{ClientModels::GetJoinTicketPostResponse, OpenAPIClientApi::JoinTicketDelegate};
+use super::OpenAPIMerged::{
+    OpenAPIClientApi::JoinTicketDelegate, OpenAPIClientApiOperations::GetJoinTicketPostResponse,
+};
 
 #[cfg(feature = "server_registration")]
 pub use session_join::with_named_session;

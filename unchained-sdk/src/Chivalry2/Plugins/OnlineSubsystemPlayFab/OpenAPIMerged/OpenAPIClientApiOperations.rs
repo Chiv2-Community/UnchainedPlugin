@@ -1,4 +1,5 @@
-//! Chivalry-specific GetJoinTicket response from the OpenAPIMerged client.
+//! Chivalry-specific TBIO operation response. The shipping PDB lists
+//! `OpenAPIMerged/Public/OpenAPIClientApiOperations.h`; field offsets are binary-recovered.
 use crate::Chivalry2::Engine::FString;
 
 /// Opaque native response. Only the verified session-join consumer is supported.

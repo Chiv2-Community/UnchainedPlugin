@@ -161,8 +161,9 @@ type RequestFunctions = (u64, HashMap<String, u64>);
 
 #[cfg(feature = "server_registration")]
 /// UE unicast completion with signature `void(const GetJoinTicketPostResponse&)`.
-pub type JoinTicketDelegate =
-    crate::Chivalry2::Engine::Runtime::Core::Delegates::TDelegateOneRef<super::ClientModels::GetJoinTicketPostResponse>;
+pub type JoinTicketDelegate = crate::Chivalry2::Engine::Runtime::Core::Delegates::TDelegateOneRef<
+    super::OpenAPIClientApiOperations::GetJoinTicketPostResponse,
+>;
 
 #[cfg(feature = "server_registration")]
 const _: () = assert!(std::mem::size_of::<JoinTicketDelegate>() == 0x10);
