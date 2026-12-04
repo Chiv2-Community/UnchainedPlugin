@@ -4290,8 +4290,18 @@ dependencies = [
  "unchained-macros-kismet",
  "unchained-macros-native-docs-generator",
  "unchained-macros-patternsleuth",
+ "unchained-sdk-proc-macros",
  "widestring",
  "windows 0.52.0",
+]
+
+[[package]]
+name = "unchained-sdk-proc-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
 ]
 
 [[package]]

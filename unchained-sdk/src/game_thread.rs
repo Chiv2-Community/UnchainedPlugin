@@ -7,7 +7,7 @@ use std::{
     thread::{self, ThreadId},
 };
 
-pub use unchained_macros_core::require_game_thread;
+pub use unchained_sdk_proc_macros::require_game_thread;
 
 static GAME_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
