@@ -115,6 +115,10 @@ pub struct CLIArgs {
     #[arg(long = "attach-stdio")]
     pub attach_stdio: bool,
 
+    /// Emit ANSI colors for styled console logs when stdout is redirected.
+    #[arg(long)]
+    pub force_colored_stdout: bool,
+
     /// Never create a console window; do not attach to the parent console.
     #[arg(long = "no-spawn-console")]
     pub no_spawn_console: bool,
@@ -204,7 +208,7 @@ impl std::fmt::Debug for CLIArgs {
             tick_actor_patch,
             is_headless, next_map, launched_profile,
             unchained_profile_location, playable_listen, register, no_validate_players, server_browser_backend: _,
-            local_ip, server_password, platform, saved_dir_suffix, log4rs_yaml, attach_stdio, no_spawn_console,
+            local_ip, server_password, platform, saved_dir_suffix, log4rs_yaml, attach_stdio, force_colored_stdout, no_spawn_console,
             game_server_ping_port, game_server_query_port, game_port, mod_map_batch, mod_asset_registry_only,
             discord_admin_channel_id, discord_general_channel_id, discord_dashboard_channel_id,
             discord_event_log_channel_id, discord_admin_role_id, discord_bot_token,
@@ -237,6 +241,7 @@ impl std::fmt::Debug for CLIArgs {
             .field("saved_dir_suffix", saved_dir_suffix)
             .field("log4rs_yaml", log4rs_yaml)
             .field("attach_stdio", attach_stdio)
+            .field("force_colored_stdout", force_colored_stdout)
             .field("no_spawn_console", no_spawn_console)
             .field("game_server_ping_port", game_server_ping_port)
             .field("game_server_query_port", game_server_query_port)

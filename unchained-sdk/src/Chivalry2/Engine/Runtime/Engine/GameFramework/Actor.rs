@@ -13,7 +13,9 @@ pub struct AActor {
     #[inherit]
     #[vtable(offset(0x4b0); GetNetConnection(self: *const Self) -> *const crate::Chivalry2::Engine::UNetConnection;)]
     pub base: crate::Chivalry2::Engine::UObject,
-    _private: [u8; 0x230],
+    _padding_to_owner: [u8; 0xC0],
+    pub owner: *mut AActor, // 0x00E8
+    _remaining: [u8; 0x168],
 }
 
 #[cfg(feature = "server_registration")]

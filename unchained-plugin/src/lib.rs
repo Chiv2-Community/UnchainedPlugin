@@ -123,6 +123,9 @@ fn preinit_rustlib() -> BuildInfo {
     // Select output before any console allocation, color configuration, or banner.
     let args = tools::cli_args::load_cli().expect("Failed to load CLI ARGS");
     let already_initialized = CLI_ARGS.set(args).is_err();
+    if cli_args().force_colored_stdout {
+        unchained_log4rs::console::force_colored_stdout();
+    }
     if cli_args().attach_stdio {
         unchained_log4rs::console::attach_stdio();
     }
