@@ -9,9 +9,9 @@ use unchained_sdk::Chivalry2::{
 };
 
 pub(crate) async fn request_join_ticket(target: SocketAddr, account: &str) -> Option<String> {
-    let mut used_account_proof = false;
-    let attempt = playfab::issue_with_session(&cli_args().server_browser_backend, target, account, || async {
-        used_account_proof = true;
+    let mut success_message = "Join token received.";
+    playfab::issue_with_session(&cli_args().server_browser_backend, target, account, || async {
+        success_message = "PlayFab ID validated. Join token received.";
         let (sender, receiver) = tokio::sync::oneshot::channel();
         crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread(
             move || {
@@ -21,23 +21,18 @@ pub(crate) async fn request_join_ticket(target: SocketAddr, account: &str) -> Op
         );
         receiver.await.ok().flatten()
     })
-    .await;
-    let ticket = attempt.and_then(|attempt| {
+    .await
+    .inspect(|attempt| {
         if !attempt.cleanup_verified {
             swarn!("Could not confirm that temporary verification data was removed from your PlayFab account.");
         }
-        attempt.ticket
-    });
-    if ticket.is_some() {
-        if used_account_proof {
-            sinfo!("PlayFab ID validated. Join token received.");
-        } else {
-            sinfo!("Join token received.");
-        }
-    } else {
+    })
+    .and_then(|attempt| attempt.ticket)
+    .inspect(|_| sinfo!("{}", success_message))
+    .or_else(|| {
         swarn!("Could not get a ticket to join the server. Please try joining again.");
-    }
-    ticket
+        None
+    })
 }
 
 pub(crate) unsafe fn local_account() -> Option<String> {
