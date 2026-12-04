@@ -2,7 +2,6 @@
 
 use crate::unchained::events::models::{GameEvent, Join, Leave};
 use crate::unchained::features::events::EVENT_SYSTEM;
-use crate::unchained::features::server_browser::limits::JOIN_OPTIONS_STORAGE_LIMIT;
 use crate::unchained::tools::hook_globals::cli_args;
 use crate::unchained::tools::hook_globals::globals;
 use unchained_macros_core::{register_patch, Patch};
@@ -28,13 +27,9 @@ pub(crate) unsafe fn pre_login_detour(
     unique_id: *const FUniqueNetIdRepl,
     error_message: *mut FString,
 ) {
-    let options_string = unsafe { options.as_ref() }
-        .and_then(|o| o.copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT).ok())
-        .unwrap_or_default();
-    strace!("Entering PreLogin: claimed_playfab_id={}", trace_account(&options_string));
-
     if !cli_args().no_validate_players {
-        if let Err(reason) = unsafe { verify_admission(&options_string) } {
+        strace!("Entering PreLogin admission check");
+        if let Err(reason) = unsafe { verify_admission(options) } {
             swarn!("PreLogin admission rejected: {reason}");
             if let Some(error) = unsafe { error_message.as_mut() } {
                 *error = FString::from(reason);
@@ -126,24 +121,14 @@ pub(crate) unsafe fn logout_detour(this: *mut ATBLGameMode, exiting_player: *mut
 
 // PreLogin verifies; Login consumes the admission before publishing identity.
 #[cfg(feature = "server_registration")]
-unsafe fn verify_admission(options: &str) -> Result<(), &'static str> {
+unsafe fn verify_admission(options: *const FString) -> Result<(), &'static str> {
     use crate::unchained::features::auth::host::AdmissionCheck;
     unsafe { super::validated_identity::check_admission(options, AdmissionCheck::Verify) }.map(|_| ())
 }
 
 #[cfg(not(feature = "server_registration"))]
-unsafe fn verify_admission(_options: &str) -> Result<(), &'static str> {
+unsafe fn verify_admission(_options: *const FString) -> Result<(), &'static str> {
     Err(crate::unchained::features::server_browser::AUTH_UNAVAILABLE)
-}
-
-pub(super) fn trace_account(options: &str) -> String {
-    use crate::unchained::features::server_browser::limits::PLAYFAB_ID_CONTENT_LIMIT;
-    use unchained_sdk::Chivalry2::Engine::UGameplayStatics;
-    unsafe { UGameplayStatics::parse_option(FString::from(options), &FString::from("PlayFabId")) }
-        .copy_to_string_bounded(PLAYFAB_ID_CONTENT_LIMIT + 1)
-        .ok()
-        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()))
-        .unwrap_or_else(|| "<unavailable>".into())
 }
 
 #[derive(Debug, Clone, Copy)]

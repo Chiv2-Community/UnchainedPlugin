@@ -1,14 +1,15 @@
-//! Native URL transport and admission fields.
+//! Native URL parsing and serialization for admission hooks.
+use crate::unchained::features::auth::valid_account;
 use crate::unchained::features::server_browser::limits::*;
 use server_browser_client_sdk::{admission::AdmissionError, playfab::admission_ticket};
 use std::net::{IpAddr, SocketAddr};
 use unchained_sdk::Chivalry2::Engine::{ETravelType, FString, FURL, TCHAR};
 
-pub(crate) struct JoinRequest {
+pub(super) struct TravelUrl {
     furl: FURL,
 }
 
-impl JoinRequest {
+impl TravelUrl {
     /// # Safety
     /// `url` must be the live native travel string; the `parse` contract applies.
     pub unsafe fn read_travel_url(url: *const TCHAR) -> Option<String> {
@@ -71,7 +72,7 @@ impl JoinRequest {
     /// Initialized native bindings; game-thread only.
     pub unsafe fn playfab_id(&self) -> Result<Option<String>, AdmissionError> {
         let account = unsafe { self.option("PlayFabId=", PLAYFAB_ID_CONTENT_LIMIT) }?;
-        if account.as_deref().is_some_and(|id| !Self::valid_account(id)) {
+        if account.as_deref().is_some_and(|id| !valid_account(id)) {
             return Err(AdmissionError::Rejected);
         }
         Ok(account)
@@ -79,53 +80,41 @@ impl JoinRequest {
 
     /// # Safety
     /// Initialized native bindings; game-thread only. Presence is not authentication.
-    pub(super) unsafe fn ticket(&self) -> Result<Option<String>, AdmissionError> {
+    pub unsafe fn ticket(&self) -> Result<Option<String>, AdmissionError> {
         unsafe { self.option("UnofficialTicket=", JOIN_OPTIONS_CONTENT_LIMIT) }
     }
 
-    /// # Safety
-    /// Initialized native bindings; game-thread only.
-    pub unsafe fn destination_password(&self) -> Result<Option<String>, AdmissionError> {
-        unsafe { self.option("Password=", JOIN_OPTIONS_CONTENT_LIMIT) }
-    }
-
-    /// Build fresh travel without inheriting options, map, or portal.
+    /// Keep the explicitly parsed map, portal and options, but use the resolved destination.
     /// # Safety
     /// Initialized native bindings and URL configuration; game-thread only.
-    pub unsafe fn signed_url(
+    pub unsafe fn with_admission(
+        mut self,
         target: SocketAddr,
         account: &str,
         ticket: &str,
-        password: Option<&str>,
     ) -> Option<FString> {
-        if !admission_ticket(ticket) || !Self::valid_account(account) {
+        if !admission_ticket(ticket) || !valid_account(account) {
             return None;
         }
-        let furl = unsafe { FURL::from_text(&FString::from(target.to_string().as_str())) };
-        if furl.valid == 0 {
-            return None;
+        self.furl.protocol = FString::from("unreal");
+        self.furl.host = FString::from(target.ip().to_string().as_str());
+        self.furl.port = i32::from(target.port());
+        // Work on the explicit URL, never LastURL. Do not call FURL::RemoveOption:
+        // it can also remove matching keys from the engine's config.
+        let mut options = std::mem::take(&mut self.furl.op);
+        for option in options.as_mut_slice() {
+            let text = option.copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT).ok()?;
+            if keep_explicit_option(&text) {
+                self.furl.op.push(std::mem::take(option));
+            }
         }
-        let mut request = Self { furl };
-        request.furl.map = FString::new();
-        request.furl.portal = FString::new();
-        Self::signed_options(account, ticket, password, |key, value| unsafe {
-            request.add_option(key, value);
-        });
-        let url = unsafe { request.furl.to_native_string() };
+        unsafe {
+            self.add_option("PlayFabId", &account.to_ascii_uppercase());
+            self.add_option("UnofficialTicket", ticket);
+        }
+        let url = unsafe { self.furl.to_native_string() };
         let text = url.copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT).ok()?;
-        (text.len() <= JOIN_OPTIONS_CONTENT_LIMIT).then_some(url)
-    }
-
-    fn signed_options(account: &str, ticket: &str, password: Option<&str>, mut add: impl FnMut(&str, &str)) {
-        add("PlayFabId", &account.to_ascii_uppercase());
-        add("UnofficialTicket", ticket);
-        if let Some(password) = password {
-            add("Password", password);
-        }
-    }
-
-    pub fn valid_account(id: &str) -> bool {
-        !id.is_empty() && id.len() <= PLAYFAB_ID_CONTENT_LIMIT && id.bytes().all(|b| b.is_ascii_hexdigit())
+        Self::within_budget(&text).then_some(url)
     }
 
     fn within_budget(raw: &str) -> bool {
@@ -147,7 +136,13 @@ impl JoinRequest {
             .map(Some)
             .map_err(|_| AdmissionError::Rejected)
     }
+}
 
+fn keep_explicit_option(option: &str) -> bool {
+    let key = option.split_once('=').map_or(option, |(key, _)| key);
+    !["PlayFabId", "UnofficialTicket", "restart", "failed", "closed"]
+        .iter()
+        .any(|blocked| key.eq_ignore_ascii_case(blocked))
 }
 
 #[cfg(test)]
@@ -155,35 +150,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fresh_options_carry_only_the_current_destination_password() {
-        let options = |password| {
-            let mut options = Vec::new();
-            JoinRequest::signed_options("abc", "new-ticket", password, |key, value| {
-                options.push(format!("{key}={value}"));
-            });
-            options
-        };
+    fn fresh_travel_keeps_explicit_native_options_but_not_old_admission_or_control_flags() {
+        let options = [
+            "Name=Player", "SpectatorOnly=1", "Password=Mixed=Case", "bIsFromInvite",
+            "playfabid=ABC", "UnofficialTicket=old", "UnofficialTicketHint=keep",
+            "restart", "FAILED=1", "closed",
+        ];
         assert_eq!(
-            options(Some("Mixed=Case")),
-            ["PlayFabId=ABC", "UnofficialTicket=new-ticket", "Password=Mixed=Case"]
+            options.into_iter().filter(|option| keep_explicit_option(option)).collect::<Vec<_>>(),
+            ["Name=Player", "SpectatorOnly=1", "Password=Mixed=Case", "bIsFromInvite", "UnofficialTicketHint=keep"]
         );
-        assert_eq!(options(None), ["PlayFabId=ABC", "UnofficialTicket=new-ticket"]);
-        assert_eq!(options(Some("")).last().unwrap(), "Password=");
     }
 
     #[test]
     fn admission_input_is_bounded_before_native_parsing() {
-        assert!(JoinRequest::within_budget(&"a".repeat(JOIN_OPTIONS_CONTENT_LIMIT)));
-        assert!(!JoinRequest::within_budget(&"a".repeat(JOIN_OPTIONS_CONTENT_LIMIT + 1)));
-        assert!(!JoinRequest::within_budget("?PlayFabId=ABC\n"));
+        assert!(TravelUrl::within_budget(&"a".repeat(JOIN_OPTIONS_CONTENT_LIMIT)));
+        assert!(!TravelUrl::within_budget(&"a".repeat(JOIN_OPTIONS_CONTENT_LIMIT + 1)));
+        assert!(!TravelUrl::within_budget("?PlayFabId=ABC\n"));
     }
-
-    #[test]
-    fn client_account_is_nonempty_hex_and_bounded() {
-        assert!(JoinRequest::valid_account("ABC"));
-        for invalid in ["", "nothex", &"a".repeat(PLAYFAB_ID_CONTENT_LIMIT + 1)] {
-            assert!(!JoinRequest::valid_account(invalid));
-        }
-    }
-
 }

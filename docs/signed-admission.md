@@ -14,12 +14,14 @@ The protocol diagrams live in the backend's
 Direct console joins (`open IP:port`, or `open IP` with default port 7777)
 use the same proof/JWT flow. The client obtains its PlayFab ID from the local
 PlayerState and verifies account control through PlayFab before issuance.
-Existing ticket/name options are discarded unless they match the current native
-session's ticket and destination. Local map travel stays native.
+An existing ticket is reused only if it matches the current native session's
+ticket and destination. Local map travel stays native.
 The engine `SetClientTravel(UWorld*, ...)` hook covers console `open` and browser
 branches without the replaced native acquisition.
 Relative and partial travel use the world's native `LastURL` to resolve the
-destination. An inherited ticket or password is not reused for fresh admission.
+effective destination and recovery/restart flags. Fresh admission carries only
+explicit map, portal and native options, replacing admission fields and dropping
+travel-control flags already handled by the hook. Nothing is inherited from `LastURL`.
 Admission resumes through that binding's original trampoline. No bypass flag or
 controller-level admission interception remains. World invalidation occurs only
 when travel proceeds; seamless travel keeps its separate invalidation path.
@@ -55,6 +57,11 @@ calling native login. It assigns only the verified PlayFab ID to the returned
 PlayerState. Failed login attempts require fresh admission. Local players and
 bots keep their native path.
 
+Native `GameSession::ApproveLogin` runs during both `PreLogin` and `Login`.
+It only receives URL options, so it cannot distinguish local players from
+remote connections. A replay-aware check there would also run again inside
+native login after the admission had already been consumed.
+
 `AGameMode::FindInactivePlayer` sees only cached PlayerStates belonging to that
 verified PlayFab account. UE still performs its own network-ID/address lookup,
 state override and reactivation. Other live cached states are restored to the
@@ -82,21 +89,22 @@ consumes admissions using that lease. A stopped or cancelled registration expose
 admission ticket through the browser SDK. The native ticket field carries the
 compact JWT unchanged; its segments are already base64url-encoded.
 `travel/client/admission.rs` routes travel and suppresses the provider-token RPC.
-`features/auth/continuation.rs` owns pending admission and game-thread completion.
+`travel/client/continuation.rs` owns pending admission and game-thread completion.
 `travel/server/validated_identity.rs` owns synchronous host login,
 identity-RPC filtering, and native reconnect scoping.
 
 ## Native URL handling
 
-`features/auth/request.rs` owns `JoinRequest { furl: FURL }`: parsing,
+`travel/url.rs` owns `TravelUrl { furl: FURL }`: parsing,
 account/ticket lookup, and signed travel construction.
 The complete input goes to the native `FURL` constructor. UE handles options,
 duplicate-key replacement, removal options and portals; the plugin does not
 reparse them. `FURL::GetOption` supplies admission fields for verification.
 
-`AddOption` and `ToString` build outgoing travel. Fresh SDK-issued travel starts
-with the account, admission token, and `Password` if explicitly supplied for
-this destination. Absolute travel does not inherit prior URL options.
+`AddOption` and `ToString` build outgoing travel. Fresh SDK-issued travel
+replaces `PlayFabId` and `UnofficialTicket` and retains explicit native fields,
+including `Password`, `Name`, and `SpectatorOnly`. Absolute travel does not
+inherit prior URL options.
 After matching the native session's ticket and destination, the travel hook
 passes the original URL to the engine.
 
@@ -133,8 +141,8 @@ There is no separate gate-only mode. `PreLogin` verifies without consuming;
 
 ## Credential handling
 
-Travel is rebuilt from destination, canonical PlayFab ID, admission JWT and
-optional explicit destination password. The password stays in the local travel
+Travel is rebuilt from the resolved destination, canonical PlayFab ID, admission
+JWT and explicit native fields. The password stays in the local travel
 continuation until travel to the game server; it is never sent to the SDK or logged.
 This applies to fresh SDK acquisition; native-owned travel keeps native options.
 Native Unreal login may add its own fields. Do not log request bodies,
@@ -163,6 +171,9 @@ It returns an unsent native HTTP request to preserve caller ownership, runs the
 SDK account-control flow, and supplies our ticket through a retained native weak
 delegate on the game thread. Native code stores the ticket and resumes its join
 lifecycle. Cancellation completes that delegate with failure.
+An overlapping remote join is rejected with a retry message rather than
+cancelling the active join. Local or seamless travel can still cancel it; the
+slot stays busy until the cancelled proof has finished cleanup.
 
 Only the verified session-join delegate specialization is supported. Its bound
 program counter is checked before cloning. The response field adapter is borrowed
@@ -226,8 +237,7 @@ earlier implementation, not current parsing policy.
 - Three native FString unit tests passed in an isolated Wine prefix, including
   bounded copies and invalid/unterminated UTF-16 rejection.
 - Fresh Steam/Epic scans uniquely resolve native FURL construction (`0x1436f55b0`),
-  AddOption (`0x1436fbb40`), ToString (`0x14371ebd0`), ParseOption (`0x1432ebe60`),
-  HasOption (`0x1432e6010`), and GetOption (`0x14370c120`).
+  AddOption (`0x1436fbb40`), ToString (`0x14371ebd0`), and GetOption (`0x14370c120`).
   Each is a PE unwind function entry.
 - Fresh Steam/Epic scans also uniquely resolve `AGameModeBase::Login`
   (`0x1432ea760`), `AGameMode::FindInactivePlayer` (`0x1432dc640`) and

@@ -74,9 +74,9 @@ impl PlayfabCache {
     }
 }
 
-pub(super) struct PlayfabSession {
-    pub(super) server_address: String,
-    pub(super) join_ticket: String,
+pub(crate) struct PlayfabSession {
+    pub(crate) server_address: String,
+    pub(crate) join_ticket: String,
 }
 
 impl Playfab {
@@ -113,7 +113,7 @@ impl Playfab {
     /// Copy an active named session without retaining a pointer into the session list.
     /// # Safety
     /// Call on the game thread.
-    pub(super) unsafe fn get_session(&self, name: &str) -> Option<PlayfabSession> {
+    pub(crate) unsafe fn get_session(&self, name: &str) -> Option<PlayfabSession> {
         const TICKET_STORAGE_LIMIT: usize = 32 * 1024 + 1;
         let interface = ThreadSafeSharedPtr::from_native_output(|out| unsafe {
             self.subsystem.as_ptr().GetSessionInterface(out);

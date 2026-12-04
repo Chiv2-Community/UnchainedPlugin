@@ -1,7 +1,8 @@
 //! Synchronous login authority and account-scoped native reconnects.
+use super::super::url::TravelUrl;
 use crate::unchained::{
     features::{
-        auth::{JoinRequest, Playfab, host::{self, AdmissionCheck, VerifiedAccount}},
+        auth::{Playfab, valid_account, host::{self, AdmissionCheck, AdmissionFields, VerifiedAccount}},
         server_browser::{AUTH_UNAVAILABLE, limits::JOIN_OPTIONS_STORAGE_LIMIT},
     },
     tools::hook_globals::{cli_args, globals},
@@ -25,10 +26,7 @@ pub(super) unsafe fn authorize_login(
     unique_id: *const FUniqueNetIdRepl,
     error: *mut FString,
 ) -> *mut APlayerController {
-    strace!("Entering Login: claimed_playfab_id={}", unsafe { options.as_ref() }
-        .and_then(|o| o.copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT).ok())
-        .map(|s| super::connections::trace_account(&s))
-        .unwrap_or_else(|| "<unavailable>".into()));
+    strace!("Entering Login admission check");
     let id = match unsafe { prepare_login(player, options) } {
         Ok(id) => id,
         Err(reason) => {
@@ -62,7 +60,7 @@ unsafe fn restore_same_account(mode: *mut AGameMode, controller: *mut APlayerCon
     // Login assigned this ID before SetPlayer/PostLogin reached the lookup.
     let account = unsafe { ATBLPlayerState::from_ptr((*controller.cast::<AController>()).player_state) }
         .and_then(|state| unsafe { state.playfab_oss_unique_id.to_native_string() });
-    let Some(account) = account.filter(|account| JoinRequest::valid_account(account)) else {
+    let Some(account) = account.filter(|account| valid_account(account)) else {
         return false;
     };
     // Keep UE's restore/override/reactivation behavior, but never let its
@@ -156,24 +154,30 @@ impl IdentityRpcAudit {
 
 unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result<OnlinePlayerId, &'static str> {
     unsafe { UNetConnection::from_ptr(player) }.ok_or("Missing network connection")?;
-    let options = unsafe { options.as_ref() }
-        .ok_or("Missing login options")?
-        .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
-        .map_err(|_| "Unable to read login options")?;
-    let account = unsafe { check_admission(&options, AdmissionCheck::Consume) }?;
+    let account = unsafe { check_admission(options, AdmissionCheck::Consume) }?;
     let identity = Playfab::with(|playfab| unsafe { playfab.get_identity() })
         .ok_or("PlayFab identity interface unavailable")?;
     unsafe { identity.create_playfab_player_id(account.as_str()) }.ok_or("Unable to create verified PlayFab identity")
 }
 
-pub(super) unsafe fn check_admission(options: &str, phase: AdmissionCheck) -> Result<VerifiedAccount, &'static str> {
+pub(super) unsafe fn check_admission(options: *const FString, phase: AdmissionCheck) -> Result<VerifiedAccount, &'static str> {
+    use server_browser_client_sdk::admission::AdmissionError;
+    let options = unsafe { options.as_ref() }
+        .ok_or("Missing login options")?
+        .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
+        .map_err(|_| "Unable to read login options")?;
+    let url = unsafe { TravelUrl::parse(&options) }.ok_or_else(|| host::rejection(AdmissionError::Rejected))?;
+    let fields = AdmissionFields {
+        account: unsafe { url.playfab_id() }.map_err(host::rejection)?,
+        ticket: unsafe { url.ticket() }.map_err(host::rejection)?,
+    };
     let registration = globals().registration.lock().map_err(|_| AUTH_UNAVAILABLE)?;
     let lease = registration
         .as_ref()
         .ok_or(AUTH_UNAVAILABLE)?
         .admissions()
         .map_err(|_| AUTH_UNAVAILABLE)?;
-    unsafe { host::check(options, lease, phase) }
+    host::check(fields, lease, phase)
 }
 
 unsafe fn assign_verified_identity(

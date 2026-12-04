@@ -78,13 +78,6 @@ impl FURL {
 
 #[cfg(feature = "server_registration")]
 impl FURL {
-    /// Parse absolute text using engine defaults, with no inherited base options.
-    /// # Safety
-    /// Native bindings and engine URL configuration must be ready; game-thread only.
-    pub unsafe fn from_text(text: &FString) -> Self {
-        unsafe { Self::resolve(std::ptr::null(), text, ETravelType::TRAVEL_Absolute) }
-    }
-
     /// # Safety
     /// The native constructor's contract applies. The base is borrowed for this call.
     pub unsafe fn resolve(base: *const Self, text: &FString, travel_type: ETravelType) -> Self {

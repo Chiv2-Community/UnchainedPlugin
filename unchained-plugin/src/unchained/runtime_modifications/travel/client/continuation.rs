@@ -1,6 +1,7 @@
 //! Complete SDK admission on the game thread for direct travel or a native join.
-use super::{client::controller_account, AdmissionProof, JoinRequest};
+use super::super::url::TravelUrl;
 use crate::unchained::{
+    features::auth::{AdmissionProof, controller_account},
     features::tokio_runtime::TOKIO_RUNTIME,
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread, tools::hook_globals::globals,
 };
@@ -10,7 +11,7 @@ use unchained_sdk::Chivalry2::{
     Plugins::OnlineSubsystemPlayFab::OnlineSessionInterfacePlayFab::SessionJoinDelegate,
 };
 
-pub(crate) fn cancel_pending_admission() {
+pub(super) fn cancel_pending_admission() {
     unchained_sdk::macros::require_game_thread!();
     if let Some(Continuation::Native(delegate)) = PendingAdmission::with_current(PendingAdmission::cancel) {
         unsafe { delegate.complete(None) };
@@ -22,11 +23,15 @@ pub(crate) fn shutdown() {
     PendingAdmission::with_current(PendingAdmission::close);
 }
 
-#[derive(Default)]
-enum AdmissionState {
-    #[default]
+/// A second remote join must not cancel the join whose proof owns this slot.
+pub(super) fn can_start() -> bool {
+    unchained_sdk::macros::require_game_thread!(false);
+    PendingAdmission::with_current(|pending| pending.can_start())
+}
+
+enum AdmissionState<T> {
     Idle,
-    Waiting(Continuation),
+    Waiting(T),
     CleaningUp,
     Closed,
 }
@@ -36,41 +41,36 @@ enum Continuation {
     Native(SessionJoinDelegate),
 }
 
-struct PendingAdmission {
-    state: RefCell<AdmissionState>,
+struct PendingAdmission<T> {
+    state: RefCell<AdmissionState<T>>,
 }
 
-impl PendingAdmission {
+impl<T> PendingAdmission<T> {
     const fn new() -> Self {
         Self { state: RefCell::new(AdmissionState::Idle) }
     }
 
-    fn with_current<T>(f: impl FnOnce(&Self) -> T) -> T {
-        // Callers guard the game thread; the native delegate is not Send.
-        thread_local! {
-            static PENDING: PendingAdmission = const { PendingAdmission::new() };
+    fn reserve(&self, continuation: T) -> bool {
+        if !self.can_start() {
+            return false;
         }
-        PENDING.with(f)
+        self.state.replace(AdmissionState::Waiting(continuation));
+        true
     }
 
-    fn reserve(&self, continuation: Continuation) -> bool {
-        let mut state = self.state.borrow_mut();
-        match *state {
-            AdmissionState::Idle => {
-                *state = AdmissionState::Waiting(continuation);
-                true
-            }
+    fn can_start(&self) -> bool {
+        match *self.state.borrow() {
+            AdmissionState::Idle => true,
             AdmissionState::Closed => false,
             _ => {
-                drop(state);
-                swarn!("Admission acquisition already pending");
+                swarn!("A join is already in progress or cleaning up. Wait for it to finish, then try again.");
                 false
             }
         }
     }
 
     // The worker still has to clean up the proof even though we cancelled the join.
-    fn cancel(&self) -> Option<Continuation> {
+    fn cancel(&self) -> Option<T> {
         let mut state = self.state.borrow_mut();
         match &mut *state {
             waiting @ AdmissionState::Waiting(_) => {
@@ -82,12 +82,12 @@ impl PendingAdmission {
         }
     }
 
-    fn finish(&self) -> Option<Continuation> {
+    fn finish(&self) -> Option<T> {
         let mut state = self.state.borrow_mut();
         if matches!(*state, AdmissionState::Closed) {
             return None;
         }
-        match std::mem::take(&mut *state) {
+        match std::mem::replace(&mut *state, AdmissionState::Idle) {
             AdmissionState::Waiting(continuation) => Some(continuation),
             _ => None,
         }
@@ -99,9 +99,19 @@ impl PendingAdmission {
     }
 }
 
+impl PendingAdmission<Continuation> {
+    fn with_current<T>(f: impl FnOnce(&Self) -> T) -> T {
+        // Callers guard the game thread; the native delegate is not Send.
+        thread_local! {
+            static PENDING: PendingAdmission<Continuation> = const { PendingAdmission::new() };
+        }
+        PENDING.with(f)
+    }
+}
+
 /// # Safety
 /// The delegate must be owned by the game thread and dropped there.
-pub(crate) unsafe fn start_native(
+pub(super) unsafe fn start_native(
     proof: AdmissionProof,
     delegate: SessionJoinDelegate,
     create_request: impl FnOnce() -> bool,
@@ -145,7 +155,7 @@ fn finish_proof(ticket: Option<&str>) {
 struct PreparedTravel {
     target: SocketAddr,
     account: String,
-    destination_password: Option<String>,
+    explicit: TravelUrl,
     controller: FWeakObjectPtr,
     engine: FWeakObjectPtr,
     world: FWeakObjectPtr,
@@ -161,7 +171,7 @@ impl PreparedTravel {
             return Err("Travel world is no longer current");
         }
         let url = unsafe {
-            JoinRequest::signed_url(self.target, &self.account, ticket, self.destination_password.as_deref())
+            self.explicit.with_admission(self.target, &self.account, ticket)
         }
         .ok_or("Unable to construct validated travel URL")?;
         sinfo!("Resuming validated client travel");
@@ -180,7 +190,7 @@ unsafe fn prepare_travel(
     engine: *mut UEngine,
     world: *mut UWorld,
     target: SocketAddr,
-    request: &JoinRequest,
+    request: TravelUrl,
 ) -> Result<(PreparedTravel, AdmissionProof), &'static str> {
     let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
     let claimed = match unsafe { request.playfab_id() }.map_err(|_| "Invalid PlayFab account")? {
@@ -196,8 +206,7 @@ unsafe fn prepare_travel(
         PreparedTravel {
             target,
             account: claimed,
-            destination_password: unsafe { request.destination_password() }
-                .map_err(|_| "Invalid destination password")?,
+            explicit: request,
             controller,
             engine,
             world,
@@ -207,11 +216,11 @@ unsafe fn prepare_travel(
 }
 
 /// Suspend browser travel, never the engine thread. Credentials remain client-local.
-pub(crate) unsafe fn acquire_admission(
+pub(super) unsafe fn acquire_admission(
     engine: *mut UEngine,
     world: *mut UWorld,
     target: SocketAddr,
-    request: &JoinRequest,
+    request: TravelUrl,
 ) {
     unchained_sdk::macros::require_game_thread!();
     let (travel, proof) = match unsafe { prepare_travel(engine, world, target, request) } {
@@ -230,40 +239,37 @@ pub(crate) unsafe fn acquire_admission(
 mod tests {
     use super::*;
 
-    fn travel() -> Continuation {
-        // Inert weak handles (integer fields only); the travel must never resume.
-        let weak = unsafe { std::mem::zeroed() };
-        Continuation::Travel(PreparedTravel {
-            target: ([127, 0, 0, 1], 7777).into(),
-            account: "ABC".into(),
-            destination_password: Some("fixture".into()),
-            controller: weak,
-            world: weak,
-            engine: weak,
-        })
+    #[test]
+    fn a_second_join_leaves_the_waiting_continuation_in_place() {
+        let pending = PendingAdmission::new();
+        assert!(pending.reserve("first"));
+        assert!(!pending.can_start());
+        assert!(!pending.reserve("second"));
+        assert_eq!(pending.finish(), Some("first"));
+        assert!(pending.can_start());
     }
 
     #[test]
     fn cancellation_reserves_the_slot_until_proof_cleanup() {
         let pending = PendingAdmission::new();
-        assert!(pending.reserve(travel()));
-        assert!(matches!(pending.cancel(), Some(Continuation::Travel(_))));
+        assert!(pending.reserve("first"));
+        assert_eq!(pending.cancel(), Some("first"));
         assert!(pending.cancel().is_none());
-        assert!(!pending.reserve(travel()));
+        assert!(!pending.reserve("second"));
         // The old SDK task takes the slot after cleanup, discarding its grant.
         assert!(pending.finish().is_none());
-        assert!(pending.reserve(travel()));
-        assert!(matches!(pending.finish(), Some(Continuation::Travel(_))));
+        assert!(pending.reserve("second"));
+        assert_eq!(pending.finish(), Some("second"));
         assert!(pending.finish().is_none());
     }
 
     #[test]
     fn shutdown_discards_travel_and_a_late_completion_cannot_reopen_the_slot() {
         let pending = PendingAdmission::new();
-        assert!(pending.reserve(travel()));
+        assert!(pending.reserve("first"));
         pending.close();
         assert!(pending.cancel().is_none());
         assert!(pending.finish().is_none());
-        assert!(!pending.reserve(travel()));
+        assert!(!pending.reserve("second"));
     }
 }

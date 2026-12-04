@@ -19,7 +19,7 @@ pub(crate) unsafe fn client_travel_internal_detour(
         || (seamless && matches!(travel_type, ETravelType::TRAVEL_Relative))
     {
         #[cfg(feature = "server_registration")]
-        crate::unchained::features::auth::continuation::cancel_pending_admission();
+        super::continuation::cancel_pending_admission();
         globals().invalidate_world();
     }
     unsafe { this.ClientTravelInternal(url, travel_type, seamless, guid) }

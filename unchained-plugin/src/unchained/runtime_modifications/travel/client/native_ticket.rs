@@ -1,8 +1,10 @@
 //! Replace native ticket acquisition; retain the native weak completion and travel lifecycle.
+use super::{super::url::TravelUrl, continuation};
 use crate::unchained::{
-    features::auth::{self, continuation, AdmissionProof},
+    features::auth::{self, AdmissionProof},
     tools::hook_globals::cli_args,
 };
+use server_browser_client_sdk::playfab::admission_ticket;
 use std::net::{IpAddr, SocketAddr};
 use unchained_sdk::Chivalry2::{
     Engine::TSharedPtrIHttpRequest,
@@ -24,15 +26,29 @@ unsafe fn get_join_ticket_detour(
         unsafe { result.write(TSharedPtrIHttpRequest::empty()) };
     }
     unchained_sdk::macros::require_game_thread!(result);
-    // Even a rejected join supersedes the previous completion.
-    continuation::cancel_pending_admission();
-    if result.is_null() {
+    if result.is_null() || !continuation::can_start() {
         return result;
     }
     if let Err(error) = unsafe { start_join(api, result, request, delegate) } {
         swarn!("Aborting: {error}");
     }
     result
+}
+
+/// # Safety
+/// Native URL and PlayFab bindings must be initialized; game-thread only.
+pub(super) unsafe fn matches_native_session(request: &TravelUrl, target: SocketAddr) -> bool {
+    if request.target() != Some(target) {
+        return false;
+    }
+    let Ok(Some(ticket)) = (unsafe { request.ticket() }) else {
+        return false;
+    };
+    admission_ticket(&ticket)
+        && auth::Playfab::with(|playfab| unsafe { playfab.get_session("GameSession") }).is_some_and(|session| {
+            ticket == session.join_ticket
+                && unsafe { TravelUrl::parse(&session.server_address) }.and_then(|url| url.target()) == Some(target)
+        })
 }
 
 unsafe fn start_join(

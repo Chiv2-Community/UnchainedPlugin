@@ -1,5 +1,4 @@
 //! Synchronous admission policy over the current SDK lease.
-use super::JoinRequest;
 use crate::unchained::features::server_browser::AUTH_UNAVAILABLE;
 use server_browser_client_sdk::{
     admission::AdmissionError, admission_lease::AdmissionLease, playfab::admission_ticket,
@@ -22,18 +21,18 @@ impl VerifiedAccount {
     }
 }
 
+pub(crate) struct AdmissionFields {
+    pub(crate) account: Option<String>,
+    pub(crate) ticket: Option<String>,
+}
+
 /// A login attempt consumes admission even if a later native check fails.
-/// # Safety
-/// Native URL bindings and configuration must be ready; game-thread only.
-pub(crate) unsafe fn check(
-    options: &str,
+pub(crate) fn check(
+    fields: AdmissionFields,
     lease: &AdmissionLease,
     phase: AdmissionCheck,
 ) -> Result<VerifiedAccount, &'static str> {
-    let request = unsafe { JoinRequest::parse(options) }.ok_or(UPDATE_PLUGIN)?;
-    let account = unsafe { request.playfab_id() }.map_err(rejection)?;
-    let token = unsafe { request.ticket() }.map_err(rejection)?;
-    let (account, token) = match (account.as_deref(), token.as_deref()) {
+    let (account, token) = match (fields.account.as_deref(), fields.ticket.as_deref()) {
         (None, None) => return Err(UPDATE_PLUGIN),
         (None, _) => return Err("Join request contained no playfab ID."),
         (_, None) => return Err("Join request contained no token."),
@@ -56,7 +55,7 @@ fn require_account(subject: String, account: &str) -> Result<VerifiedAccount, &'
     }
 }
 
-fn rejection(error: AdmissionError) -> &'static str {
+pub(crate) fn rejection(error: AdmissionError) -> &'static str {
     match error {
         AdmissionError::Expired => "Join request failed due to expired token. Try again.",
         AdmissionError::InvalidSignature => "Join request failed due to invalid token signature mismatch.",
