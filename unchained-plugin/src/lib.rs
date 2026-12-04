@@ -178,6 +178,7 @@ impl tools::cli_args::CLIArgs {
             #[cfg(feature = "server_registration")]
             {
                 self.server_browser_backend = server_browser_client_sdk::playfab::trusted_backend(&self.server_browser_backend)
+                    .filter(|url| url.len() <= 2048)
                     .ok_or("--server-browser-backend must be an HTTPS URL (or loopback HTTP) without credentials, a query, or a fragment when player validation is enabled")?;
             }
         }
@@ -323,6 +324,10 @@ mod runtime_startup_tests {
 
 fn postinit_rustlib() {
     let _ = *crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
+    #[cfg(feature = "server_registration")]
+    if cli_args().is_server() && !cli_args().no_validate_players {
+        features::tokio_runtime::TOKIO_RUNTIME.spawn(features::auth::keys::maintain());
+    }
     unsafe { seh::install() };
 
     #[cfg(feature="cli_commands")]
@@ -371,7 +376,7 @@ fn postinit_rustlib() {
 #[cfg(feature="server_registration")]
 fn start_server_registration(all_mods: Vec<features::Mod>, active_mods: Vec<features::Mod>) {
     let args = cli_args();
-    if !args.is_server() || !args.register {
+    if !args.is_server() || (!args.register && args.no_validate_players) {
         return;
     }
     let advertised_local_ip = if args.use_ipv6 && !args.local_ip_explicit {

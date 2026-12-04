@@ -3,10 +3,32 @@
 Signed native browser joins and authoritative PlayFab identity are enabled by
 default. `--no-validate-players` disables the entire validation path and restores
 native identity behavior. Validation requires `server_registration` (default).
-Hosts also need `--register`. Both sides use `--server-browser-backend` as the
-sole issuer URL.
-Unlisted admission and `refresh-auth-keys` are tracked in
-[#61](https://github.com/Chiv2-Community/UnchainedPlugin/issues/61).
+Both sides use `--server-browser-backend` as the sole issuer URL.
+
+### Private and listed hosts
+
+- For a private host, omit `--register`. Give players the game IP and port;
+  they connect with `open IP:port`. The issuer must be reachable by both sides.
+  The host still obtains and renews a private registration; neither the public
+  API nor the native browser lists it. Use `--register` for a public listing.
+- Deploy [backend #34](https://github.com/Chiv2-Community/C2ServerBrowserBackend/pull/34)
+  or a release containing it before using private registration. Older issuers
+  cannot register an unlisted host. There is no fallback to public registration.
+- The issuer resolves the destination against live registrations using the
+  client-visible IP and game port. For clients behind the host's public address,
+  configure the advertised LAN address. Missing or ambiguous matches are rejected.
+  Both types of registration receive a fresh server UUID; tickets for another
+  host or an expired lease are rejected.
+- Hosts with validation enabled load issuer JWKS asynchronously at startup and
+  refresh the same key store periodically. Admission requires fresh keys and a
+  live lease for the ticket's audience.
+- After key rotation, type `refresh-auth-keys` in the **host plugin console**.
+  It accepts no arguments and fetches issuer keys even before registration.
+  Startup, periodic, and manual refresh atomically replace the same issuer key
+  set, preserving used tickets and the lease deadline.
+  A failed fetch leaves existing trusted keys in place; missing keys, unknown
+  signing keys and expired leases cannot authorize players. An empty key set
+  removes all signing keys. Automatic registration and periodic refresh continue.
 
 The protocol diagrams live in the backend's
 [authentication documentation](https://github.com/Chiv2-Community/C2ServerBrowserBackend/blob/investigate/session-validation/docs/unchained-authentication.md).
@@ -46,7 +68,7 @@ The pending-net-game overload and redirects still need live validation.
 - PlayFab control does not establish storefront linkage or game ownership.
   EOS/network IDs remain networking data, not authenticated authorization keys.
 
-The plugin pins browser client and SDK to `v1.3.0` (`d26fe18`). During an
+The plugin pins the browser client and SDK to the unlisted-registration revision in `Cargo.toml`. During an
 isolated test, a backend started with `--admission-mode self-signed --game-join-audience <issuer-url>` signs self-claimed
 IDs. Only an explicit disabled policy on the challenge response skips the
 local session read and PlayFab proof exchange. Keep these issuers isolated.
@@ -73,9 +95,9 @@ state override and reactivation. Other live cached states are restored to the
 cache after the synchronous call. A reconnect requires fresh admission even if
 UE restores a cached state; seamless travel retains the existing connection.
 
-Every successful registration/re-registration fetches the backend's current JWKS
-before publishing the admission lease. A failed fetch installs no usable keys;
-background refresh retries without clearing replay state. The backend generates
+Each registration uses the configured issuer's current key set. If no usable
+keys are available, admission stays closed. Background refresh retries without
+clearing replay state. The backend generates
 a new signing key in memory at every restart. JWT claims, signatures, bounded
 JWKS fetching and replay validation live in the backend's Rust client SDK.
 
@@ -85,8 +107,8 @@ publication, issuance, and bounded cleanup. The plugin supplies native local
 credentials, parses travel options, and compares their account with verified
 `sub`. Player sessions are sent only to the fixed PlayFab title endpoint.
 
-Registration/admission coordination and periodic JWKS refresh run inside the SDK
-driver. No plugin-owned response observer or duplicate lease calculation remains.
+The SDK registration driver manages the audience and lease. The separate key
+refresh task runs even before a host has registered.
 Registration exposes its live SDK lease; `features/auth/server.rs` verifies and
 consumes admissions using that lease. A stopped or cancelled registration exposes no lease.
 `travel/client/native_ticket.rs` replaces native unofficial-ticket acquisition.
