@@ -9,3 +9,8 @@ pub struct FNamedOnlineSession {
     _details: [u8; 0x58],
     pub state: EOnlineSessionState,
 }
+
+const _: () = {
+    assert!(std::mem::offset_of!(FNamedOnlineSession, info) == 0xe8);
+    assert!(std::mem::offset_of!(FNamedOnlineSession, state) == 0x148);
+};

@@ -3,7 +3,7 @@ use unchained_sdk::Chivalry2::{
     Engine::{FName, FString},
     Engine::Plugins::Online::OnlineSubsystem::OnlineSubsystemTypes::EOnlineSessionState,
     Plugins::OnlineSubsystemPlayFab::{
-        JoinTicketInterop::with_named_session, OnlineSubsystemPlayFabTypes::FOnlineSessionInfoPlayFab,
+        OnlineSessionInterfacePlayFab::with_named_session, OnlineSubsystemPlayFabTypes::FOnlineSessionInfoPlayFab,
     },
 };
 

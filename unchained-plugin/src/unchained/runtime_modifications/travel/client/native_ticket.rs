@@ -7,7 +7,7 @@ use std::net::{IpAddr, SocketAddr};
 use unchained_sdk::Chivalry2::{
     Engine::TSharedPtrIHttpRequest,
     Plugins::OnlineSubsystemPlayFab::{
-        JoinTicketInterop::JoinTicketDelegate,
+        OpenAPIMerged::OpenAPIClientApi::JoinTicketDelegate,
         OpenAPIMerged::OpenAPIClientApi::{GenericRequest, OpenAPIClientAPI},
     },
 };

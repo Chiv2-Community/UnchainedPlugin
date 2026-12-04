@@ -68,7 +68,7 @@ impl OpenAPIClientAPI {
         self: *mut Self,
         result: *mut TSharedPtrIHttpRequest,
         request: *mut GenericRequest,
-        delegate: *mut super::super::JoinTicketInterop::JoinTicketDelegate,
+        delegate: *mut JoinTicketDelegate,
     ) -> *mut TSharedPtrIHttpRequest {
     }
 
@@ -158,6 +158,14 @@ inventory::submit! {
 }
 
 type RequestFunctions = (u64, HashMap<String, u64>);
+
+#[cfg(feature = "server_registration")]
+/// UE unicast completion with signature `void(const GetJoinTicketPostResponse&)`.
+pub type JoinTicketDelegate =
+    crate::Chivalry2::Engine::Runtime::Core::Delegates::TDelegateOneRef<super::ClientModels::GetJoinTicketPostResponse>;
+
+#[cfg(feature = "server_registration")]
+const _: () = assert!(std::mem::size_of::<JoinTicketDelegate>() == 0x10);
 
 // OpenAPIMerged::OpenAPIClientApi::GetCurrentGamesPostResponse.
 #[unchained_macros_core::runtime_bindings]

@@ -7,7 +7,7 @@ use crate::unchained::{
 use std::{cell::RefCell, net::SocketAddr};
 use unchained_sdk::Chivalry2::{
     Engine::{ETravelType, FWeakObjectPtr, GUObjectArray, UEngine, UGameplayStatics, UObjectBase, UWorld},
-    Plugins::OnlineSubsystemPlayFab::JoinTicketInterop::JoinTicketDelegate,
+    Plugins::OnlineSubsystemPlayFab::OpenAPIMerged::OpenAPIClientApi::JoinTicketDelegate,
 };
 
 thread_local! {
