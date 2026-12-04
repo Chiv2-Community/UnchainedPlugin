@@ -3,7 +3,7 @@
 use crate::unchained::events::models::{GameEvent, Join, Leave};
 use crate::unchained::features::events::EVENT_SYSTEM;
 #[cfg(feature = "server_registration")]
-use crate::unchained::{features::auth::host::AdmissionCheck, tools::hook_globals::cli_args};
+use crate::unchained::{features::auth::server::AdmissionCheck, tools::hook_globals::cli_args};
 use crate::unchained::tools::hook_globals::globals;
 use unchained_macros_core::{register_patch, Patch};
 use unchained_sdk::Chivalry2::Engine::AController;

@@ -1,7 +1,7 @@
 //! Complete SDK admission on the game thread for direct travel or a native join.
 use super::super::url::TravelUrl;
 use crate::unchained::{
-    features::auth::{controller_account, request_join_ticket},
+    features::auth,
     features::tokio_runtime::TOKIO_RUNTIME,
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread, tools::hook_globals::globals,
 };
@@ -109,7 +109,7 @@ pub(super) unsafe fn start_native(
 
 fn spawn_proof(target: SocketAddr, account: String) {
     drop(TOKIO_RUNTIME.spawn(async move {
-        let ticket = request_join_ticket(target, &account).await;
+        let ticket = auth::client::request_join_ticket(target, &account).await;
         run_on_game_thread(move || finish_proof(ticket.as_deref()));
     }));
 }
@@ -172,7 +172,7 @@ unsafe fn prepare_travel(
     let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
     let claimed = match unsafe { request.playfab_id() }.map_err(|_| "Invalid PlayFab account")? {
         Some(account) => account.to_ascii_uppercase(),
-        None => unsafe { controller_account(controller) }.ok_or("Local PlayFab account unavailable")?,
+        None => unsafe { auth::client::controller_account(controller) }.ok_or("Local PlayFab account unavailable")?,
     };
     let controller =
         FWeakObjectPtr::new(unsafe { controller.cast::<UObjectBase>().as_ref() }.ok_or("Missing local controller")?);

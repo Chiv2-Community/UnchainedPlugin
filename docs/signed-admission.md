@@ -109,7 +109,7 @@ credentials, parses travel options, and compares their account with verified
 
 The SDK registration driver manages the audience and lease. The separate key
 refresh task runs even before a host has registered.
-Registration exposes its live SDK lease; `features/auth/host.rs` verifies and
+Registration exposes its live SDK lease; `features/auth/server.rs` verifies and
 consumes admissions using that lease. A stopped or cancelled registration exposes no lease.
 `travel/client/native_ticket.rs` replaces native unofficial-ticket acquisition.
 `features/auth/client.rs` reads the local PlayFab credential and obtains the

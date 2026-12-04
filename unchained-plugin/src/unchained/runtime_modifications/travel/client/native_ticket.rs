@@ -66,7 +66,7 @@ unsafe fn start_join(
         .trim_matches(['[', ']'])
         .parse::<IpAddr>()
         .map_err(|_| "Native join destination is not an IP address")?;
-    let account = unsafe { auth::local_account() }.ok_or("Local PlayFab account unavailable")?;
+    let account = unsafe { auth::client::local_account() }.ok_or("Local PlayFab account unavailable")?;
     unsafe {
         continuation::start_native(SocketAddr::new(ip, port), account, delegate, || {
             // The caller requires a request handle; never submit this request.
