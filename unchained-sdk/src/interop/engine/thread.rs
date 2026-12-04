@@ -32,7 +32,7 @@ mod tests {
     use std::cell::Cell;
 
     fn guarded_unit(called: &Cell<bool>) {
-        crate::macros::require_game_thread!(());
+        crate::macros::require_game_thread!();
         called.set(true);
     }
 

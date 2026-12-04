@@ -39,7 +39,7 @@ impl Playfab {
     /// # Safety
     /// Call after native bindings initialize, on the game thread.
     pub(crate) unsafe fn initialize(&self) {
-        unchained_sdk::macros::require_game_thread!(());
+        unchained_sdk::macros::require_game_thread!();
         self.initialize_with(|| {
             let name = unsafe { FName::new(&FString::from("PlayFab")) };
             NonNull::new(unsafe { IOnlineSubsystem::Get(&name) }.cast_mut())
@@ -75,7 +75,7 @@ impl Playfab {
     }
 
     pub(crate) fn shutdown(&self) {
-        unchained_sdk::macros::require_game_thread!(());
+        unchained_sdk::macros::require_game_thread!();
         self.close();
     }
 
