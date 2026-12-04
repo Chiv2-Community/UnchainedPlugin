@@ -133,7 +133,7 @@ fn preinit_rustlib() -> BuildInfo {
     unchained::banner::print_banner();
     if let Err(error) = args.validate_cli_args() {
         serror!("{error}");
-        std::process::exit(-67);
+        std::process::exit(-42);
     }
     if CLI_ARGS.set(args).is_err() {
         serror!("CLI args already initialized!");
