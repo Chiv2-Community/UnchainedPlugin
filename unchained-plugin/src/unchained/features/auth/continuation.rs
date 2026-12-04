@@ -64,7 +64,7 @@ pub(crate) unsafe fn start_native(
 
 fn spawn_proof(proof: AdmissionProof) {
     drop(TOKIO_RUNTIME.spawn(async move {
-        let ticket = proof.issue().await;
+        let ticket = proof.request_join_ticket().await;
         run_on_game_thread(move || match PENDING.take() {
             Pending::Travel(travel) => {
                 if let Err(error) = unsafe { travel.resume(ticket.as_deref()) } {

@@ -26,7 +26,7 @@ impl AdmissionProof {
         })
     }
 
-    pub(crate) async fn issue(self) -> Option<String> {
+    pub(crate) async fn request_join_ticket(self) -> Option<String> {
         let attempt = playfab::issue_with_session(&self.backend, self.target, &self.account, || async {
             let (sender, receiver) = tokio::sync::oneshot::channel();
             crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread(
