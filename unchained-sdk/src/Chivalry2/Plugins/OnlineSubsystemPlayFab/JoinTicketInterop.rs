@@ -8,7 +8,6 @@ use crate::Chivalry2::Plugins::OnlineSubsystem::OnlineSubsystemTypes::EOnlineSes
 
 // UTF-16 storage units, including the terminator.
 const JOIN_HOST_STORAGE_LIMIT: usize = 256;
-const JOIN_TICKET_STORAGE_LIMIT: usize = 32 * 1024 + 1;
 
 #[unchained_macros_core::runtime_bindings]
 #[rust_ctables::cpp_struct]
@@ -21,39 +20,32 @@ struct SessionInterfaceView {
 
 #[unchained_macros_core::runtime_bindings]
 #[repr(C)]
-struct NamedSessionView {
+pub struct NamedSessionView {
     _prefix: [u8; 0xe8],
-    info: *const SessionInfoView,
+    pub info: *const SessionInfoView,
     _details: [u8; 0x58],
-    state: EOnlineSessionState,
+    pub state: EOnlineSessionState,
 }
 
 #[unchained_macros_core::runtime_bindings]
 #[repr(C)]
-struct SessionInfoView {
+pub struct SessionInfoView {
     _prefix: [u8; 0x60],
-    address: FString,
-    ticket: FString,
+    pub address: FString,
+    pub ticket: FString,
 }
 
-/// Snapshot of the active native GameSession's join credentials.
-pub struct GameSessionTicket {
-    pub server_address: String,
-    pub join_ticket: String,
-}
-
-/// Read native-owned ticket state, not a plugin-issued-ticket cache.
+/// Borrow a named PlayFab session while its session interface is retained.
 /// # Safety
 /// Native bindings must be ready; game-thread only. The PlayFab session
 /// interface must own its native FOnlineSessionInfoPlayFab specialization.
-pub unsafe fn game_session_ticket() -> Option<GameSessionTicket> {
+pub unsafe fn with_named_session<T>(name: FName, read: impl FnOnce(&NamedSessionView) -> Option<T>) -> Option<T> {
     let subsystem = unsafe { playfab_subsystem() }?;
     let mut session = OnlineSharedPtr::default();
     unsafe { subsystem.as_ptr().GetSessionInterface(&mut session) };
     if session.object.is_null() {
         return None;
     }
-    let name = unsafe { FName::new(&FString::from("GameSession")) };
     let named = unsafe {
         session
             .object
@@ -61,15 +53,7 @@ pub unsafe fn game_session_ticket() -> Option<GameSessionTicket> {
             .GetNamedSession(name)
             .as_ref()
     }?;
-    // PlayFab_OnMatchmakeSuccess sets InProgress before broadcasting completion.
-    if named.state != EOnlineSessionState::InProgress {
-        return None;
-    }
-    let info = unsafe { named.info.as_ref() }?;
-    Some(GameSessionTicket {
-        server_address: info.address.copy_to_string_bounded(JOIN_HOST_STORAGE_LIMIT).ok()?,
-        join_ticket: info.ticket.copy_to_string_bounded(JOIN_TICKET_STORAGE_LIMIT).ok()?,
-    })
+    read(named)
 }
 
 /// Opaque native response. Only the verified session-join consumer is supported.

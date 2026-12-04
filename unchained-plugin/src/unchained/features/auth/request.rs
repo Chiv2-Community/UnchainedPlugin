@@ -32,7 +32,7 @@ impl JoinRequest {
     /// # Safety
     /// Native URL and PlayFab bindings must be initialized; game-thread only.
     pub(crate) unsafe fn matches_native_session(&self) -> bool {
-        use unchained_sdk::Chivalry2::Plugins::OnlineSubsystemPlayFab::JoinTicketInterop::game_session_ticket;
+        use super::session::game_session_ticket;
 
         let Some(target) = self.target() else { return false };
         let Ok(Some(ticket)) = (unsafe { self.ticket() }) else {
