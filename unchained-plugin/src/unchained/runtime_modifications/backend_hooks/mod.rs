@@ -1,5 +1,5 @@
-//! Backend authentication, server-browser requests, and statistics policy.
+//! Backend compatibility and statistics policy.
 
-pub mod auth_token_cleanup;
-pub mod server_browser;
+mod auth_token_cleanup;
+mod server_browser;
 pub mod stats;

@@ -1,0 +1,9 @@
+#[cfg(feature = "server_registration")]
+pub mod Interfaces;
+#[cfg(feature = "server_registration")]
+pub mod OnlineSessionSettings;
+#[cfg(feature = "server_registration")]
+pub mod OnlineSubsystem;
+pub mod OnlineSubsystemTypes;
+#[cfg(feature = "server_registration")]
+pub use self::OnlineSubsystem::IOnlineSubsystem;

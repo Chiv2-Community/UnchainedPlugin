@@ -1,8 +1,6 @@
 //! Plugin-specific HTTP configuration; lifecycle policy belongs to the SDK.
 use server_browser_client_sdk::HttpTransport;
 use std::net::IpAddr;
-use std::time::Duration;
-use tokio::runtime::Handle;
 
 // Runtime initialization depends on the Windows plugin globals.
 #[cfg(windows)]
@@ -13,18 +11,15 @@ pub(crate) fn client() -> &'static HttpTransport {
     static CLIENT: LazyLock<HttpTransport> = LazyLock::new(|| {
         let args = cli_args();
         let explicit_address = args.local_ip_explicit.then_some(args.local_ip.as_str());
-        transport(
-            &args.server_browser_backend,
-            source_ip(args.use_ipv6, explicit_address),
-        )
-        .expect("Failed to construct server-browser client")
+        transport(&args.server_browser_backend, source_ip(args.use_ipv6, explicit_address))
+            .expect("Failed to construct server-browser client")
     });
     &CLIENT
 }
 
 #[cfg(windows)]
 fn source_ip(use_ipv6: bool, explicit_address: Option<&str>) -> Option<IpAddr> {
-    use get_if_addrs::{get_if_addrs, IfAddr};
+    use get_if_addrs::{IfAddr, get_if_addrs};
     use std::net::Ipv6Addr;
 
     if !use_ipv6 {
@@ -53,37 +48,10 @@ fn source_ip(use_ipv6: bool, explicit_address: Option<&str>) -> Option<IpAddr> {
     address.map(IpAddr::V6)
 }
 
-fn transport(
-    base_url: &str,
-    source_ip: Option<IpAddr>,
-) -> Result<HttpTransport, reqwest::Error> {
-    let mut configuration = HttpTransport::new(base_url, source_ip)?
-        .configuration()
-        .clone();
+pub(super) fn transport(base_url: &str, source_ip: Option<IpAddr>) -> Result<HttpTransport, reqwest::Error> {
+    let mut configuration = HttpTransport::new(base_url, source_ip)?.configuration().clone();
     configuration.user_agent = Some("UnchainedPlugin/server-browser-api".into());
     Ok(HttpTransport::from_configuration(configuration))
-}
-
-/// Legacy native admission cannot await. Never block inside a Tokio context.
-/// Timeout/task failure/shutdown keeps the banlist fail-open, not an authentication gate.
-pub(crate) fn check_banned_sync(client: &HttpTransport, address: &str, runtime: &Handle) -> Option<bool> {
-    if Handle::try_current().is_ok() {
-        return None;
-    }
-    let client = client.clone();
-    let address = address.to_owned();
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    let task = runtime.spawn(async move {
-        let result =
-            server_browser_client::apis::api_v1_api::check_banned(client.configuration(), &address)
-                .await
-                .ok()
-                .map(|response| response.banned);
-        let _ = sender.send(result);
-    });
-    let result = receiver.recv_timeout(Duration::from_secs(3)).ok().flatten();
-    task.abort();
-    result
 }
 
 #[cfg(test)]

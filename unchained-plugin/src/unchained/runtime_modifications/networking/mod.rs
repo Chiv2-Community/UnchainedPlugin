@@ -1,4 +1,3 @@
-//! Networking behavior overrides.
+//! Native networking compatibility.
 
-pub mod ipv6_support;
-pub mod travel;
+mod ipv6_support;

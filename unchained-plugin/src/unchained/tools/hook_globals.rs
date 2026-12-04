@@ -40,7 +40,6 @@ use std::sync::OnceLock;
 #[derive(Debug)]
 
 pub struct Globals {
-    pub main_thread_id: std::thread::ThreadId,
     pub world: RwLock<SyncPtr<UWorld>>,
     #[cfg(feature="server_registration")]
     pub(crate) registration: Mutex<Option<Registration>>,
@@ -74,6 +73,15 @@ impl Globals {
     pub fn set_world(&self, ptr: *mut UWorld) {
         *self.world.write() = SyncPtr(ptr);
     }
+
+    pub(crate) fn invalidate_world(&self) {
+        let previous = self.world();
+        self.set_world(std::ptr::null_mut());
+        match previous {
+            Some(_) => swarn!("Travel initialized before globals.world was unset."),
+            None => strace!("invalidated globals.world"),
+        }
+    }
 }
 
 pub fn init_globals() {
@@ -83,7 +91,6 @@ pub fn init_globals() {
     );
 
     let globals_instance = Globals {
-        main_thread_id: std::thread::current().id(),
         world: RwLock::new(SyncPtr::default()),
         #[cfg(feature="server_registration")]
         registration: std::sync::Mutex::new(None),

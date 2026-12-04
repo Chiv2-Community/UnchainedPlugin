@@ -54,8 +54,6 @@ pub struct CLIArgs {
     #[arg(long = "tick-actor-patch")]
     pub tick_actor_patch: bool,
 
-    #[arg(long = "use-backend-banlist")]
-    pub use_backend_banlist: bool,
     //
     #[arg(long = "nullrhi")]
     pub is_headless: bool,
@@ -75,7 +73,13 @@ pub struct CLIArgs {
     /// Register the server with the server browser backend (servers only).
     #[arg(long = "register")]
     pub register: bool,
-    // //
+    /// Disable signed admission and authoritative PlayFab identity validation.
+    #[arg(long)]
+    pub no_validate_players: bool,
+
+    #[arg(long = "use-backend-banlist", hide = true)]
+    pub legacy_backend_banlist: bool,
+
     #[arg(
         long = "server-browser-backend",
         default_value = "https://servers.polehammer.net"
@@ -205,8 +209,8 @@ impl std::fmt::Debug for CLIArgs {
             server_mods, ini_overrides, is_unchained, rcon_port, apply_desync_patch,
             #[cfg(feature = "move-autonomous-desync")]
             tick_actor_patch,
-            use_backend_banlist, is_headless, next_map, launched_profile,
-            unchained_profile_location, playable_listen, register, server_browser_backend: _,
+            legacy_backend_banlist, is_headless, next_map, launched_profile,
+            unchained_profile_location, playable_listen, register, no_validate_players, server_browser_backend: _,
             local_ip, server_password, platform, saved_dir_suffix, log4rs_yaml, attach_stdio, force_colored_stdout, no_spawn_console,
             game_server_ping_port, game_server_query_port, game_port, mod_map_batch, mod_asset_registry_only,
             discord_admin_channel_id, discord_general_channel_id, discord_dashboard_channel_id,
@@ -215,6 +219,7 @@ impl std::fmt::Debug for CLIArgs {
         } = self;
         let mut debug = f.debug_struct("CLIArgs");
         debug
+            .field("legacy_backend_banlist", legacy_backend_banlist)
             .field("server_mods", server_mods)
             .field("ini_overrides", &format_args!("[REDACTED; {} files]", ini_overrides.len()))
             .field("is_unchained", is_unchained)
@@ -223,13 +228,13 @@ impl std::fmt::Debug for CLIArgs {
         #[cfg(feature = "move-autonomous-desync")]
         debug.field("tick_actor_patch", tick_actor_patch);
         debug
-            .field("use_backend_banlist", use_backend_banlist)
             .field("is_headless", is_headless)
             .field("next_map", next_map)
             .field("launched_profile", launched_profile)
             .field("unchained_profile_location", unchained_profile_location)
             .field("playable_listen", playable_listen)
             .field("register", register)
+            .field("no_validate_players", no_validate_players)
             // URLs may contain credentials in userinfo, query strings or paths.
             .field("server_browser_backend", &"[REDACTED]")
             .field("local_ip", local_ip)
@@ -376,6 +381,29 @@ pub fn load_cli() -> Result<CLIArgs, clap::error::Error> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn accepts_retired_launcher_banlist_flag() {
+        use clap::Parser;
+        let args = super::normalize_and_filter_args(
+            ["app", "-rcon", "9001", "--use-backend-banlist", "--register"].map(String::from),
+        );
+        let args = super::CLIArgs::try_parse_from(args).unwrap();
+        assert!(args.legacy_backend_banlist);
+        assert!(args.register);
+        assert!(!args.no_validate_players);
+    }
+
+    #[test]
+    fn player_validation_defaults_on_with_a_single_opt_out() {
+        use clap::Parser;
+        assert!(!CLIArgs::try_parse_from(["app"]).unwrap().no_validate_players);
+        let args = CLIArgs::try_parse_from([
+            "app", "--no-validate-players",
+            "--server-browser-backend", "http://127.0.0.1:12345",
+        ]).unwrap();
+        assert!(args.no_validate_players);
+        assert_eq!(args.server_browser_backend, "http://127.0.0.1:12345");
+    }
     use super::*;
 
     #[test_case::test_case(vec!["app"], Censor::Custom(Default::default()); "default_censor_disabled")]

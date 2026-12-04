@@ -41,7 +41,15 @@ move-autonomous-desync = []
 [dependencies]
 testcontainers = { workspace = true, optional = true }
 
+[[test]]
+name = "game_admission"
+path = "game_admission.rs"
+
 [dev-dependencies]
+base64.workspace = true
+jsonwebtoken = { version = "9.3", default-features = false }
+rsa = "0.9"
+serde_json.workspace = true
 clap = { workspace = true }
 censor = { workspace = true }
 serde = { workspace = true }

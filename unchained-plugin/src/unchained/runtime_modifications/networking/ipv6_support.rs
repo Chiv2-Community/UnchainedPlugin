@@ -1,4 +1,4 @@
-//! IPv6 compatibility for browser endpoint parsing and native UDP pings.
+//! IPv6 support for browser endpoints and native UDP pings.
 
 use unchained_sdk::Chivalry2::Engine::Runtime::Online::ICMP::Icmp::{FUDPPing, FIcmpEchoResultCallback};
 use unchained_sdk::Chivalry2::Engine::{FString, TArray, TCHAR};
@@ -33,22 +33,14 @@ pub(crate) unsafe fn find_detour(
     search_direction: i32,
     start_position: i32,
 ) -> i32 {
-    let in_browser = IN_ON_GET_CURRENT_GAMES.with(|state| state.get());
-    let in_ping = IN_PING_SOME_SERVERS.with(|state| state.get());
-    if !this.is_null() && !needle.is_null() {
-        let needle_text = unsafe { widestring::U16CStr::from_ptr_str(needle) }.to_string_lossy();
-        let endpoint = unsafe { (*this).to_string() };
-        strace!("FString::Find called {endpoint} : {needle_text}");
-        if (in_browser || in_ping) && needle_text == ":" && endpoint.matches(':').count() >= 2 {
-            if in_browser {
-                strace!("FString::Find: bare IPv6 endpoint {endpoint}, returning -1");
+    let scope = EndpointSearch::current();
+    if (scope.browser || scope.ping) && !this.is_null() && unsafe { is_colon(needle) } {
+        let endpoint = unsafe { (*this).as_slice() };
+        if let Some(index) = ipv6_separator(endpoint) {
+            if scope.browser {
                 return -1;
             }
-            if let Some(last_colon) = endpoint.rfind(':') {
-                let index = endpoint[..last_colon].encode_utf16().count() as i32;
-                strace!("FString::Find: IPv6 endpoint {endpoint}, using final colon at {index}");
-                return index;
-            }
+            return index as i32;
         }
     }
     unsafe { this.Find(needle, search_case, search_direction, start_position) }
@@ -61,25 +53,21 @@ pub(crate) unsafe fn parse_into_array_detour(
     delimiter: *const TCHAR,
     cull_empty: bool,
 ) -> i32 {
-    if !this.is_null() && !output.is_null() && !delimiter.is_null() {
+    // UDPEchoImpl splits on a worker thread, outside the browser's TLS scopes.
+    if !this.is_null()
+        && !output.is_null()
+        && unsafe { is_colon(delimiter) && (*this).as_slice().starts_with(&[b'[' as u16]) }
+    {
         let endpoint = unsafe { (*this).to_string() };
-        let delimiter_text =
-            unsafe { widestring::U16CStr::from_ptr_str(delimiter) }.to_string_lossy();
-        if delimiter_text == ":" && endpoint.starts_with('[') {
-            if let Some(close) = endpoint.find("]:") {
-                let host = &endpoint[1..close];
-                let port = &endpoint[close + 2..];
-                if !host.is_empty() && !port.is_empty() && port.parse::<u16>().is_ok() {
-                    let mut parts = TArray::<FString>::new();
-                    parts.push(FString::from(host));
-                    parts.push(FString::from(port));
-                    unsafe {
-                        *output = parts;
-                    }
-                    strace!("ParseIntoArray: IPv6 endpoint split into host and port");
-                    return 2;
-                }
+        if let Some((host, port)) = split_ipv6_udp_endpoint(&endpoint) {
+            let mut parts = TArray::<FString>::new();
+            parts.push(FString::from(host));
+            parts.push(FString::from(port));
+            unsafe {
+                *output = parts;
             }
+            strace!("ParseIntoArray: IPv6 endpoint split into host and port");
+            return 2;
         }
     }
     unsafe { this.ParseIntoArray(output, delimiter, cull_empty) }
@@ -91,30 +79,74 @@ pub(crate) unsafe fn on_get_current_games_detour(
     response: *mut GetCurrentGamesPostResponse,
     extra: i32,
 ) {
-    let already = IN_ON_GET_CURRENT_GAMES.with(|state| state.replace(true));
-    unsafe {
+    EndpointSearch::within(|scope| scope.browser = true, || unsafe {
         this.OnGetCurrentGames(response, extra);
-    }
-    if !already {
-        IN_ON_GET_CURRENT_GAMES.with(|state| state.set(false));
-    }
+    });
 }
 
 #[unchained_macros_core::bind_func_detour(FOnlineSessionPlayFab::PingSomeServers, || !cli_args().is_server())]
 pub(crate) unsafe fn ping_some_servers_detour(this: *mut FOnlineSessionPlayFab, max_servers: i32) {
-    let already = IN_PING_SOME_SERVERS.with(|state| state.replace(true));
-    strace!("PingSomeServers called");
-    unsafe {
-        this.PingSomeServers(max_servers);
+    EndpointSearch::within(|scope| scope.ping = true, || {
+        strace!("PingSomeServers called");
+        unsafe { this.PingSomeServers(max_servers) };
+    });
+}
+
+#[derive(Clone, Copy)]
+struct EndpointSearch {
+    browser: bool,
+    ping: bool,
+}
+
+impl EndpointSearch {
+    fn with_state<T>(f: impl FnOnce(&Cell<Self>) -> T) -> T {
+        thread_local! {
+            static SCOPE: Cell<EndpointSearch> = const { Cell::new(EndpointSearch { browser: false, ping: false }) };
+        }
+        SCOPE.with(f)
     }
-    if !already {
-        IN_PING_SOME_SERVERS.with(|state| state.set(false));
+
+    fn current() -> Self {
+        Self::with_state(Cell::get)
+    }
+
+    fn within(enter: impl FnOnce(&mut Self), f: impl FnOnce()) {
+        struct Restore<'a>(&'a Cell<EndpointSearch>, EndpointSearch);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        Self::with_state(|scope| {
+            let mut next = scope.get();
+            enter(&mut next);
+            let _restore = Restore(scope, scope.replace(next));
+            f();
+        });
     }
 }
 
-thread_local! {
-    pub(crate) static IN_PING_SOME_SERVERS: Cell<bool> = const { Cell::new(false) };
-    pub(crate) static IN_ON_GET_CURRENT_GAMES: Cell<bool> = const { Cell::new(false) };
+fn split_ipv6_udp_endpoint(endpoint: &str) -> Option<(&str, &str)> {
+    let (host, port) = endpoint.strip_prefix('[')?.split_once("]:")?;
+    // Validate the address but pass the native interface name or index through.
+    let address = match host.split_once('%') {
+        Some((_, "")) => return None,
+        Some((address, _scope)) => address,
+        None => host,
+    };
+    address.parse::<std::net::Ipv6Addr>().ok()?;
+    port.parse::<u16>().ok()?;
+    Some((host, port))
+}
+
+// Native arguments are NUL-terminated. Inspect the second unit only after ':'.
+unsafe fn is_colon(text: *const TCHAR) -> bool {
+    !text.is_null() && unsafe { *text == b':' as u16 && *text.add(1) == 0 }
+}
+
+fn ipv6_separator(endpoint: &[TCHAR]) -> Option<usize> {
+    let index = endpoint.iter().rposition(|&unit| unit == b':' as u16)?;
+    endpoint[..index].contains(&(b':' as u16)).then_some(index)
 }
 
 fn bracket_ipv6_udp_endpoint(endpoint: &str) -> Option<String> {
@@ -133,6 +165,39 @@ fn bracket_ipv6_udp_endpoint(endpoint: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_endpoint_search_restores_outer_scope() {
+        EndpointSearch::within(|scope| scope.browser = true, || {
+            EndpointSearch::within(|scope| scope.ping = true, || {
+                let scope = EndpointSearch::current();
+                assert!(scope.browser && scope.ping);
+            });
+            let scope = EndpointSearch::current();
+            assert!(scope.browser && !scope.ping);
+        });
+        let scope = EndpointSearch::current();
+        assert!(!scope.browser && !scope.ping);
+    }
+
+    #[test_case::test_case("[::1]:80", Some(("::1", "80")); "loopback")]
+    #[test_case::test_case("[fe80::1%3]:7777", Some(("fe80::1%3", "7777")); "scope index")]
+    #[test_case::test_case("[fe80::1%🦀]:7777", Some(("fe80::1%🦀", "7777")); "scope name")]
+    #[test_case::test_case("[label]:80", None; "bracketed text")]
+    #[test_case::test_case("[127.0.0.1]:80", None; "bracketed ipv4")]
+    #[test_case::test_case("[::1]:65536", None; "invalid port")]
+    fn worker_split_requires_ipv6(endpoint: &str, expected: Option<(&str, &str)>) {
+        assert_eq!(split_ipv6_udp_endpoint(endpoint), expected);
+    }
+
+    #[test]
+    fn separator_is_a_native_utf16_index_and_requires_multiple_colons() {
+        assert_eq!(
+            ipv6_separator(&"[fe80::1%🦀]:80".encode_utf16().collect::<Vec<_>>()),
+            Some(12)
+        );
+        assert_eq!(ipv6_separator(&"localhost:80".encode_utf16().collect::<Vec<_>>()), None);
+    }
 
     #[test_case::test_case("2001:db8::1:7777", Some("[2001:db8::1]:7777"); "ipv6")]
     #[test_case::test_case("::1:7777", Some("[::1]:7777"); "loopback")]

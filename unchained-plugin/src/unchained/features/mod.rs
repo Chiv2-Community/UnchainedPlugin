@@ -2,6 +2,8 @@ mod mod_metadata;
 pub use mod_metadata::Mod;
 
 pub mod rcon;
+#[cfg(feature = "server_registration")]
+pub(crate) mod auth;
 pub(crate) mod server_browser;
 #[cfg(feature="mod_management")]
 #[macro_use]

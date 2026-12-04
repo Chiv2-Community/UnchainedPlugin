@@ -1,12 +1,10 @@
 //! Native source: <https://github.com/EpicGames/UnrealEngine/blob/4.25-plus/Engine/Source/Runtime/Engine/Classes/GameFramework/PlayerController.h>.
 
-#![allow(c_void_returns)]
 use crate::Chivalry2::Engine::FGuid;
 use crate::Chivalry2::Engine::FName;
 use crate::Chivalry2::Engine::FString;
 use crate::Chivalry2::Engine::UObjectType;
 use crate::Chivalry2::Engine::*;
-use std::ffi::c_void;
 
 define_pattern_resolver!(
     AuthenticateConsoleCommandCaller,
@@ -42,14 +40,18 @@ impl APlayerController {
     #[unchained_macros_core::bind_resolved_func(APlayerController__ClientMessage)]
     pub unsafe fn ClientMessage(self: *mut Self, S: *mut FString, Type: FName, MsgLifeTime: f32) {}
 
+    /// Client travel RPC. Its implementation calls `PreClientTravel`, then normally
+    /// forwards to `UEngine::SetClientTravel`. Seamless `TRAVEL_Relative` calls
+    /// `UWorld::SeamlessTravel` directly, so the plugin cancels pending admission
+    /// and invalidates its cached world here for that path.
     #[unchained_macros_core::bind_resolved_func(APlayerController__ClientTravelInternal)]
     pub unsafe fn ClientTravelInternal(
         self: *mut Self,
         url: *mut FString,
-        travel_type: u8,
+        travel_type: crate::Chivalry2::Engine::ETravelType,
         seamless: bool,
         guid: *mut FGuid,
-    ) -> c_void {
+    ) {
     }
 }
 

@@ -11,8 +11,8 @@ use unchained::seh;
 
 use std::time::Duration;
 use std::{env, thread};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 #[cfg(feature="cli_commands")]
 use crate::unchained::commands::spawn_cli_handler;
 #[cfg(feature="rcon_commands")]
@@ -104,7 +104,7 @@ fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
             serror!("Failed to initialize native runtime: {error}");
             std::process::exit(-67);
         });
-    *POST_ENGINE_INIT.lock().expect("post-init callback") = Some(callback);
+    RuntimeStartup::install_callback(callback);
     sinfo!("Applied patches and hooks in preinit");
 }
 
@@ -116,21 +116,26 @@ use crate::unchained::features::events::EVENT_SYSTEM;
 
 fn preinit_rustlib() -> BuildInfo {
     // Select output before any console allocation, color configuration, or banner.
-    let args = tools::cli_args::load_cli().expect("Failed to load CLI ARGS");
-    let already_initialized = CLI_ARGS.set(args).is_err();
-    if cli_args().force_colored_stdout {
+    let mut args = tools::cli_args::load_cli().expect("Failed to load CLI ARGS");
+    if args.force_colored_stdout {
         unchained_log4rs::console::force_colored_stdout();
     }
-    if cli_args().attach_stdio {
+    if args.attach_stdio {
         unchained_log4rs::console::attach_stdio();
     }
-    if !cli_args().no_spawn_console {
+    if !args.no_spawn_console {
         unchained_log4rs::console::spawn_console();
     }
 
-    unchained::logging::init_logging(cli_args().log4rs_yaml.as_deref(), cli_args().saved_dir_suffix.as_deref()).expect("Failed to initialize logging");
-    sdebug!("CLI args: {:?}", cli_args());
-    if already_initialized {
+    unchained::logging::init_logging(args.log4rs_yaml.as_deref(), args.saved_dir_suffix.as_deref())
+        .expect("Failed to initialize logging");
+    sdebug!("CLI args: {:?}", args);
+    unchained::banner::print_banner();
+    if let Err(error) = args.validate_cli_args() {
+        serror!("{error}");
+        std::process::exit(-42);
+    }
+    if CLI_ARGS.set(args).is_err() {
         serror!("CLI args already initialized!");
     }
 
@@ -147,14 +152,174 @@ fn preinit_rustlib() -> BuildInfo {
 
 // Initialize plugin globals on the worker thread.
 fn init_rustlib() {
-    unchained::banner::print_banner();
     init_globals();
 }
 
-static ENGINE_READY: AtomicBool = AtomicBool::new(false);
-static POST_ENGINE_INIT: std::sync::Mutex<Option<unchained_sdk::PostEngineInitCallback>> = std::sync::Mutex::new(None);
-// Published once the game thread has finished SDK initialization.
-static NATIVE_READY: OnceLock<bool> = OnceLock::new();
+impl tools::cli_args::CLIArgs {
+    fn validate_cli_args(&mut self) -> Result<(), &'static str> {
+        if self.legacy_backend_banlist {
+            swarn!("--use-backend-banlist is obsolete and has no effect. Update your Unchained Launcher.");
+        }
+        if self.is_server() && self.no_validate_players {
+            const BORDER: &str = "************************************************************";
+            swarn!(
+                palette("warn_body"), "\r\n{BORDER}\r\n",
+                palette("error"),
+                "  WARNING: PLAYER VALIDATION IS DISABLED\r\n",
+                "  Kick and ban systems will not function as intended.\r\n",
+                "  Remove --no-validate-players to enable validation.\r\n",
+                palette("warn_body"), "{BORDER}"
+            );
+        }
+        if !self.no_validate_players {
+            #[cfg(not(feature = "server_registration"))]
+            return Err("Player validation requires the server_registration feature; use --no-validate-players to disable it");
+
+            #[cfg(feature = "server_registration")]
+            {
+                self.server_browser_backend = server_browser_client_sdk::playfab::trusted_backend(&self.server_browser_backend)
+                    .ok_or("--server-browser-backend must be an HTTPS URL (or loopback HTTP) without credentials, a query, or a fragment when player validation is enabled")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct RuntimeStartup {
+    status: AtomicU8,
+    callback: std::sync::Mutex<Option<unchained_sdk::PostEngineInitCallback>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum StartupStatus {
+    Starting = 0,
+    WaitingForNative = 1,
+    WaitingForMap = 2,
+    Ready = 3,
+    Failed = 4,
+}
+
+impl StartupStatus {
+    fn decode(value: u8) -> Self {
+        match value {
+            0 => Self::Starting,
+            1 => Self::WaitingForNative,
+            2 => Self::WaitingForMap,
+            3 => Self::Ready,
+            4 => Self::Failed,
+            _ => unreachable!("invalid startup status"),
+        }
+    }
+
+    fn native_ready(self) -> bool {
+        matches!(self, Self::WaitingForMap | Self::Ready)
+    }
+}
+
+impl RuntimeStartup {
+    const fn new() -> Self {
+        Self {
+            status: AtomicU8::new(StartupStatus::Starting as u8),
+            callback: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn global() -> &'static Self {
+        static STARTUP: RuntimeStartup = RuntimeStartup::new();
+        &STARTUP
+    }
+
+    fn status(&self) -> StartupStatus {
+        StartupStatus::decode(self.status.load(Ordering::Acquire))
+    }
+
+    fn advance(&self, next: impl Fn(StartupStatus) -> Option<StartupStatus>) -> bool {
+        self.status
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |status| {
+                next(StartupStatus::decode(status)).map(|status| status as u8)
+            })
+            .is_ok()
+    }
+
+    fn install_callback(callback: unchained_sdk::PostEngineInitCallback) {
+        *Self::global().callback.lock().expect("post-init callback") = Some(callback);
+    }
+
+    fn take_callback() -> Option<unchained_sdk::PostEngineInitCallback> {
+        Self::global().callback.lock().expect("post-init callback").take()
+    }
+
+    fn finish_native_init(ready: bool) {
+        Self::global().record_native_result(ready);
+    }
+
+    fn native_ready() -> bool {
+        Self::global().status().native_ready()
+    }
+
+    fn mark_map_seen() -> bool {
+        Self::global().record_map_seen()
+    }
+
+    fn record_native_result(&self, ready: bool) {
+        self.advance(|status| match (status, ready) {
+            (StartupStatus::Starting, true) => Some(StartupStatus::WaitingForMap),
+            (StartupStatus::WaitingForNative, true) => Some(StartupStatus::Ready),
+            (StartupStatus::Starting | StartupStatus::WaitingForNative, false) => Some(StartupStatus::Failed),
+            _ => None,
+        });
+    }
+
+    fn record_map_seen(&self) -> bool {
+        self.advance(|status| match status {
+            StartupStatus::Starting => Some(StartupStatus::WaitingForNative),
+            StartupStatus::WaitingForMap => Some(StartupStatus::Ready),
+            _ => None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod runtime_startup_tests {
+    use super::{RuntimeStartup, StartupStatus};
+
+    #[test]
+    fn becomes_ready_in_either_order() {
+        let startup = RuntimeStartup::new();
+        assert!(startup.record_map_seen());
+        assert_eq!(startup.status(), StartupStatus::WaitingForNative);
+        assert!(!startup.status().native_ready());
+        startup.record_native_result(true);
+        assert_eq!(startup.status(), StartupStatus::Ready);
+        assert!(!startup.record_map_seen());
+
+        let startup = RuntimeStartup::new();
+        startup.record_native_result(true);
+        assert_eq!(startup.status(), StartupStatus::WaitingForMap);
+        assert!(startup.status().native_ready());
+        assert!(startup.record_map_seen());
+        assert_eq!(startup.status(), StartupStatus::Ready);
+        startup.record_native_result(false);
+        assert_eq!(startup.status(), StartupStatus::Ready);
+    }
+
+    #[test]
+    fn failure_is_terminal_before_or_after_the_map_signal() {
+        for map_seen in [false, true] {
+            let startup = RuntimeStartup::new();
+            if map_seen {
+                startup.record_map_seen();
+            }
+            startup.record_native_result(false);
+            assert_eq!(startup.status(), StartupStatus::Failed);
+            assert!(!startup.record_map_seen());
+            startup.record_native_result(true);
+            assert_eq!(startup.status(), StartupStatus::Failed);
+            assert!(!startup.status().native_ready());
+        }
+    }
+}
 
 fn postinit_rustlib() {
     let _ = *crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
@@ -167,9 +332,9 @@ fn postinit_rustlib() {
             sinfo!("waiting for engine to start..");
 
             loop {
-                match NATIVE_READY.get() {
-                    Some(false) => return,
-                    Some(true) if ENGINE_READY.load(Ordering::Acquire) => break,
+                match RuntimeStartup::global().status() {
+                    StartupStatus::Failed => return,
+                    StartupStatus::Ready => break,
                     _ => {}
                 }
                 thread::sleep(Duration::from_millis(500));

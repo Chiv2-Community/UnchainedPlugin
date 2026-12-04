@@ -7,8 +7,7 @@ use binary_bloodhound::{BinaryMatcher, ExactlyOne, HasAddress, Matcher};
 use patternsleuth::MemoryTrait;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::LazyLock;
-use std::sync::RwLock;
+use std::sync::{LazyLock, RwLock};
 
 // Request factory used to map endpoint strings to GetPost_* caller entries.
 define_custom_resolver!(CreateHttpRequest, {
@@ -18,7 +17,7 @@ define_custom_resolver!(CreateHttpRequest, {
         for (name, offset) in offsets {
             unchained_log4rs::sinfo!("  '{}' => 0x{:x}", name, offset);
         }
-        *STRING_TO_ROOT_FN.write().expect("STRING_TO_ROOT_FN poisoned") = offsets.clone();
+        RequestOffsets::replace(offsets.clone());
         *address
     })
 });
@@ -28,6 +27,7 @@ unchained_macros_patternsleuth::require_resolver!(CreateHttpRequest);
 
 unchained_macros_patternsleuth::define_offset_resolver!(GetPost_GetMotd);
 unchained_macros_patternsleuth::define_offset_resolver!(GetPost_GetCurrentGames);
+unchained_macros_patternsleuth::define_offset_resolver!(GetPost_GetJoinTicket);
 
 /// Common native prefix for Get*Post request parameters.
 #[unchained_macros_core::runtime_bindings]
@@ -47,6 +47,30 @@ pub struct OpenAPIClientAPI {
 
 #[unchained_macros_core::runtime_bindings]
 impl OpenAPIClientAPI {
+    /// Construct an unsent request using the caller's native request options.
+    /// # Safety
+    /// Live API/request and writable shared-pointer return storage; game-thread only.
+    #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(CreateHttpRequest)]
+    pub unsafe fn CreateHttpRequest(
+        self: *mut Self,
+        result: *mut TSharedPtrIHttpRequest,
+        request: *mut GenericRequest,
+    ) -> *mut TSharedPtrIHttpRequest {
+    }
+
+    /// # Safety
+    /// Live native request and completion delegate; writable shared-pointer return storage.
+    #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(GetPost_GetJoinTicket)]
+    pub unsafe fn GetPost_GetJoinTicket(
+        self: *mut Self,
+        result: *mut TSharedPtrIHttpRequest,
+        request: *mut GenericRequest,
+        delegate: *mut JoinTicketDelegate,
+    ) -> *mut TSharedPtrIHttpRequest {
+    }
+
     /// # Safety
     /// Arguments must satisfy the request's native ABI and game-thread lifetime rules.
     #[unchained_macros_core::bind_resolved_func(GetPost_GetMotd)]
@@ -78,7 +102,6 @@ impl OpenAPIClientAPI {
     // GetPost_Heartbeat
     // GetPost_PreRegisterGame
     // GetPost_GetMyProgress
-    // GetPost_GetJoinTicket
     // GetPost_DeregisterGame
     // GetPost_NotifyPlayerJoined
     // GetPost_GrantFlavorEntitlement
@@ -127,13 +150,37 @@ impl OpenAPIClientAPI {
     }
 }
 
-pub static STRING_TO_ROOT_FN: LazyLock<RwLock<HashMap<String, u64>>> = LazyLock::new(|| RwLock::new(HashMap::new()));
+struct RequestOffsets(RwLock<HashMap<String, u64>>);
+
+impl RequestOffsets {
+    fn global() -> &'static Self {
+        static OFFSETS: LazyLock<RequestOffsets> = LazyLock::new(|| RequestOffsets(RwLock::default()));
+        &OFFSETS
+    }
+
+    fn replace(offsets: HashMap<String, u64>) {
+        *Self::global().0.write().expect("request offsets") = offsets;
+    }
+
+    fn snapshot() -> HashMap<String, u64> {
+        Self::global().0.read().expect("request offsets").clone()
+    }
+}
 
 inventory::submit! {
-    unchained_macros_patternsleuth::OffsetProvider::new::<crate::BindingSelector>("CreateHttpRequest Get*Post hooks", || STRING_TO_ROOT_FN.read().unwrap().clone())
+    unchained_macros_patternsleuth::OffsetProvider::new::<crate::BindingSelector>("CreateHttpRequest Get*Post hooks", RequestOffsets::snapshot)
 }
 
 type RequestFunctions = (u64, HashMap<String, u64>);
+
+#[cfg(feature = "server_registration")]
+/// UE unicast completion with signature `void(const GetJoinTicketPostResponse&)`.
+pub type JoinTicketDelegate = crate::Chivalry2::Engine::Runtime::Core::Delegates::TDelegateOneRef<
+    super::OpenAPIClientApiOperations::GetJoinTicketPostResponse,
+>;
+
+#[cfg(feature = "server_registration")]
+const _: () = assert!(std::mem::size_of::<JoinTicketDelegate>() == 0x10);
 
 // OpenAPIMerged::OpenAPIClientApi::GetCurrentGamesPostResponse.
 #[unchained_macros_core::runtime_bindings]

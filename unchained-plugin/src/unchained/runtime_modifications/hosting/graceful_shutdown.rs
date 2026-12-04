@@ -1,4 +1,4 @@
-//! Unregister the server before engine shutdown.
+//! Release admission state and unregister the server before engine shutdown.
 
 #[cfg(feature = "server_registration")]
 use unchained_sdk::Chivalry2::TBL::TBLEngine::UTBLEngine;
@@ -6,6 +6,8 @@ use unchained_sdk::Chivalry2::TBL::TBLEngine::UTBLEngine;
 #[cfg(feature = "server_registration")]
 #[unchained_macros_core::bind_func_detour(UTBLEngine::PreExit)]
 pub(crate) unsafe fn pre_exit_detour(this: *mut UTBLEngine) {
+    crate::unchained::runtime_modifications::travel::shutdown();
+    crate::unchained::features::auth::Playfab::shutdown();
     let result = std::panic::catch_unwind(|| {
         crate::unchained::features::tokio_runtime::TOKIO_RUNTIME
             .block_on(crate::unchained::features::server_browser::registration::shutdown());
