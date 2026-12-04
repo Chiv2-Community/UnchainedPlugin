@@ -52,7 +52,7 @@ unsafe fn start_join(
         .parse::<IpAddr>()
         .map_err(|_| "Native join destination is not an IP address")?;
     let account = unsafe { auth::local_account() }.ok_or("Local PlayFab account unavailable")?;
-    let proof = AdmissionProof::new(SocketAddr::new(ip, port), &account)?;
+    let proof = AdmissionProof::new(SocketAddr::new(ip, port), &account);
     unsafe {
         continuation::start_native(proof, delegate, || {
             // The caller requires a request handle; never submit this request.

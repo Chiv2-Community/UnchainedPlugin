@@ -11,23 +11,21 @@ use unchained_sdk::Chivalry2::{
 pub(crate) struct AdmissionProof {
     target: SocketAddr,
     account: String,
-    backend: String,
+    backend: &'static str,
 }
 
 impl AdmissionProof {
-    pub(crate) fn new(target: SocketAddr, account: &str) -> Result<Self, &'static str> {
-        let backend =
-            playfab::trusted_backend(&cli_args().server_browser_backend).ok_or("Invalid server-browser backend URL")?;
-        Ok(Self {
+    pub(crate) fn new(target: SocketAddr, account: &str) -> Self {
+        Self {
             target,
             account: account.to_owned(),
-            backend,
-        })
+            backend: &cli_args().server_browser_backend,
+        }
     }
 
     pub(crate) async fn request_join_ticket(self) -> Option<String> {
         let mut used_account_proof = false;
-        let attempt = playfab::issue_with_session(&self.backend, self.target, &self.account, || async {
+        let attempt = playfab::issue_with_session(self.backend, self.target, &self.account, || async {
             used_account_proof = true;
             let (sender, receiver) = tokio::sync::oneshot::channel();
             crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread(

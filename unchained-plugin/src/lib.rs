@@ -104,11 +104,6 @@ fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
             serror!("Failed to initialize native runtime: {error}");
             std::process::exit(-67);
         });
-    #[cfg(not(feature = "server_registration"))]
-    if !cli_args().no_validate_players {
-        serror!("Player validation requires the server_registration feature; use --no-validate-players to disable it");
-        std::process::exit(-67);
-    }
     RuntimeStartup::install_callback(callback);
     sinfo!("Applied patches and hooks in preinit");
 }
@@ -121,21 +116,26 @@ use crate::unchained::features::events::EVENT_SYSTEM;
 
 fn preinit_rustlib() -> BuildInfo {
     // Select output before any console allocation, color configuration, or banner.
-    let args = tools::cli_args::load_cli().expect("Failed to load CLI ARGS");
-    let already_initialized = CLI_ARGS.set(args).is_err();
-    if cli_args().force_colored_stdout {
+    let mut args = tools::cli_args::load_cli().expect("Failed to load CLI ARGS");
+    if args.force_colored_stdout {
         unchained_log4rs::console::force_colored_stdout();
     }
-    if cli_args().attach_stdio {
+    if args.attach_stdio {
         unchained_log4rs::console::attach_stdio();
     }
-    if !cli_args().no_spawn_console {
+    if !args.no_spawn_console {
         unchained_log4rs::console::spawn_console();
     }
 
-    unchained::logging::init_logging(cli_args().log4rs_yaml.as_deref(), cli_args().saved_dir_suffix.as_deref()).expect("Failed to initialize logging");
-    sdebug!("CLI args: {:?}", cli_args());
-    if already_initialized {
+    unchained::logging::init_logging(args.log4rs_yaml.as_deref(), args.saved_dir_suffix.as_deref())
+        .expect("Failed to initialize logging");
+    sdebug!("CLI args: {:?}", args);
+    unchained::banner::print_banner();
+    if let Err(error) = args.validate_cli_args() {
+        serror!("{error}");
+        std::process::exit(-67);
+    }
+    if CLI_ARGS.set(args).is_err() {
         serror!("CLI args already initialized!");
     }
 
@@ -152,13 +152,11 @@ fn preinit_rustlib() -> BuildInfo {
 
 // Initialize plugin globals on the worker thread.
 fn init_rustlib() {
-    unchained::banner::print_banner();
-    cli_args().validate_cli_args();
     init_globals();
 }
 
 impl tools::cli_args::CLIArgs {
-    fn validate_cli_args(&self) {
+    fn validate_cli_args(&mut self) -> Result<(), &'static str> {
         if self.legacy_backend_banlist {
             swarn!("--use-backend-banlist is obsolete and has no effect. Update your Unchained Launcher.");
         }
@@ -173,6 +171,40 @@ impl tools::cli_args::CLIArgs {
                 palette("warn_body"), "{BORDER}"
             );
         }
+        if !self.no_validate_players {
+            #[cfg(not(feature = "server_registration"))]
+            return Err("Player validation requires the server_registration feature; use --no-validate-players to disable it");
+
+            #[cfg(feature = "server_registration")]
+            {
+                self.server_browser_backend = server_browser_client_sdk::playfab::trusted_backend(&self.server_browser_backend)
+                    .ok_or("--server-browser-backend must be an HTTPS URL (or loopback HTTP) without credentials, a query, or a fragment when player validation is enabled")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "server_registration"))]
+mod cli_validation_tests {
+    use super::tools::cli_args::CLIArgs;
+    use clap::Parser;
+
+    #[test]
+    fn signed_admission_requires_a_trusted_backend_url() {
+        let mut args = CLIArgs::try_parse_from(["app", "--server-browser-backend", "http://example.test"]).unwrap();
+        assert!(args.validate_cli_args().is_err());
+        args.no_validate_players = true;
+        assert!(args.validate_cli_args().is_ok());
+        assert_eq!(args.server_browser_backend, "http://example.test");
+    }
+
+    #[test]
+    fn signed_admission_uses_the_canonical_backend_url() {
+        let mut args =
+            CLIArgs::try_parse_from(["app", "--server-browser-backend", "http://127.0.0.1:1234/"]).unwrap();
+        args.validate_cli_args().unwrap();
+        assert_eq!(args.server_browser_backend, "http://127.0.0.1:1234");
     }
 }
 

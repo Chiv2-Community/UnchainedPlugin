@@ -191,7 +191,7 @@ unsafe fn prepare_travel(
         FWeakObjectPtr::new(unsafe { controller.cast::<UObjectBase>().as_ref() }.ok_or("Missing local controller")?);
     let engine = FWeakObjectPtr::new(unsafe { engine.cast::<UObjectBase>().as_ref() }.ok_or("Missing engine")?);
     let world = FWeakObjectPtr::new(unsafe { world.cast::<UObjectBase>().as_ref() }.ok_or("Missing world")?);
-    let proof = AdmissionProof::new(target, &claimed)?;
+    let proof = AdmissionProof::new(target, &claimed);
     Ok((
         PreparedTravel {
             target,
