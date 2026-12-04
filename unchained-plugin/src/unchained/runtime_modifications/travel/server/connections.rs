@@ -2,7 +2,8 @@
 
 use crate::unchained::events::models::{GameEvent, Join, Leave};
 use crate::unchained::features::events::EVENT_SYSTEM;
-use crate::unchained::tools::hook_globals::cli_args;
+#[cfg(feature = "server_registration")]
+use crate::unchained::{features::auth::host::AdmissionCheck, tools::hook_globals::cli_args};
 use crate::unchained::tools::hook_globals::globals;
 use unchained_macros_core::{register_patch, Patch};
 use unchained_sdk::Chivalry2::Engine::AController;
@@ -19,7 +20,8 @@ use unchained_sdk::Chivalry2::TBL::ATBLGameMode;
 #[register_patch(AllowAlternateBackend)]
 static ALLOW_ALTERNATE_BACKEND: Patch = Patch::bytes(0x4D, &[0x90, 0xE9]);
 
-#[unchained_macros_core::bind_func_detour(ATBLGameMode::PreLogin)]
+#[cfg(feature = "server_registration")]
+#[unchained_macros_core::bind_func_detour(ATBLGameMode::PreLogin, || !cli_args().no_validate_players)]
 pub(crate) unsafe fn pre_login_detour(
     this: *mut ATBLGameMode,
     options: *const FString,
@@ -27,15 +29,13 @@ pub(crate) unsafe fn pre_login_detour(
     unique_id: *const FUniqueNetIdRepl,
     error_message: *mut FString,
 ) {
-    if !cli_args().no_validate_players {
-        strace!("Entering PreLogin admission check");
-        if let Err(reason) = unsafe { verify_admission(options) } {
-            swarn!("PreLogin admission rejected: {reason}");
-            if let Some(error) = unsafe { error_message.as_mut() } {
-                *error = FString::from(reason);
-            }
-            return;
+    strace!("Entering PreLogin admission check");
+    if let Err(reason) = unsafe { super::validated_identity::check_admission(options, AdmissionCheck::Verify) } {
+        swarn!("PreLogin admission rejected: {reason}");
+        if let Some(error) = unsafe { error_message.as_mut() } {
+            *error = FString::from(reason);
         }
+        return;
     }
 
     unsafe { this.PreLogin(options, address, unique_id, error_message) };
@@ -117,18 +117,6 @@ pub(crate) unsafe fn logout_detour(this: *mut ATBLGameMode, exiting_player: *mut
     EVENT_SYSTEM
         .game_event_publisher
         .publish(GameEvent::LeaveEvent(Leave { name: leave_name }));
-}
-
-// PreLogin verifies; Login consumes the admission before publishing identity.
-#[cfg(feature = "server_registration")]
-unsafe fn verify_admission(options: *const FString) -> Result<(), &'static str> {
-    use crate::unchained::features::auth::host::AdmissionCheck;
-    unsafe { super::validated_identity::check_admission(options, AdmissionCheck::Verify) }.map(|_| ())
-}
-
-#[cfg(not(feature = "server_registration"))]
-unsafe fn verify_admission(_options: *const FString) -> Result<(), &'static str> {
-    Err(crate::unchained::features::server_browser::AUTH_UNAVAILABLE)
 }
 
 #[derive(Debug, Clone, Copy)]

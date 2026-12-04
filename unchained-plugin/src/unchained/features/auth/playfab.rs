@@ -1,7 +1,7 @@
 //! Game-thread access to the default PlayFab online subsystem.
 use super::identity::PlayfabIdentity;
 use crate::unchained::features::server_browser::limits::HOST_STORAGE_LIMIT;
-use std::{ptr::NonNull, sync::Mutex};
+use std::{cell::Cell, ptr::NonNull};
 use unchained_sdk::Chivalry2::{
     Engine::{
         FName, FString, ThreadSafeSharedPtr,
@@ -11,15 +11,9 @@ use unchained_sdk::Chivalry2::{
 };
 
 #[derive(Clone, Copy)]
-struct CachedSubsystem(NonNull<IOnlineSubsystem>);
-
-// SAFETY: The cache only lends this pointer through guarded game-thread access.
-unsafe impl Send for CachedSubsystem {}
-
-#[derive(Clone, Copy)]
 enum State {
     BeforeInit,
-    Active(Option<CachedSubsystem>),
+    Active(Option<NonNull<IOnlineSubsystem>>),
     ShuttingDown,
 }
 
@@ -28,34 +22,31 @@ pub(crate) struct Playfab {
 }
 
 struct PlayfabCache {
-    state: Mutex<State>,
+    state: Cell<State>,
 }
 
 impl PlayfabCache {
     const fn new() -> Self {
-        Self { state: Mutex::new(State::BeforeInit) }
+        Self { state: Cell::new(State::BeforeInit) }
     }
 
-    fn global() -> &'static Self {
-        static CACHE: PlayfabCache = PlayfabCache::new();
-        &CACHE
+    fn with_current<T>(f: impl FnOnce(&Self) -> T) -> T {
+        thread_local! {
+            static CACHE: PlayfabCache = const { PlayfabCache::new() };
+        }
+        CACHE.with(f)
     }
 
     fn initialize_with(&self, lookup: impl FnOnce() -> Option<NonNull<IOnlineSubsystem>>) {
-        let mut state = self.state.lock().expect("PlayFab cache");
-        if !matches!(*state, State::BeforeInit) {
+        if !matches!(self.state.get(), State::BeforeInit) {
             return;
         }
-        *state = State::Active(None);
-        drop(state);
-
-        // Claim the only lookup before calling native code, without holding the lock.
+        // Native lookup may reenter initialization or shutdown.
+        self.state.set(State::Active(None));
         let found = lookup();
-        let mut state = self.state.lock().expect("PlayFab cache");
-        if let State::Active(subsystem) = &mut *state {
-            *subsystem = found.map(CachedSubsystem);
+        if matches!(self.state.get(), State::Active(_)) {
+            self.state.set(State::Active(found));
         }
-        drop(state);
         if found.is_none() {
             swarn!("PlayFab subsystem unavailable after engine initialization");
         }
@@ -63,14 +54,14 @@ impl PlayfabCache {
 
     // UE owns this instance. Cache it until PreExit in the shipping runtime.
     fn get(&self) -> Option<Playfab> {
-        match *self.state.lock().expect("PlayFab cache") {
-            State::Active(Some(CachedSubsystem(subsystem))) => Some(Playfab { subsystem }),
+        match self.state.get() {
+            State::Active(Some(subsystem)) => Some(Playfab { subsystem }),
             _ => None,
         }
     }
 
     fn close(&self) {
-        *self.state.lock().expect("PlayFab cache") = State::ShuttingDown;
+        self.state.set(State::ShuttingDown);
     }
 }
 
@@ -84,21 +75,21 @@ impl Playfab {
     /// Call after native bindings initialize, on the game thread.
     pub(crate) unsafe fn initialize() {
         unchained_sdk::macros::require_game_thread!();
-        PlayfabCache::global().initialize_with(|| {
+        PlayfabCache::with_current(|cache| cache.initialize_with(|| {
             let name = unsafe { FName::new(&FString::from("PlayFab")) };
             NonNull::new(unsafe { IOnlineSubsystem::Get(&name) }.cast_mut())
-        });
+        }));
     }
 
     pub(crate) fn shutdown() {
         unchained_sdk::macros::require_game_thread!();
-        PlayfabCache::global().close();
+        PlayfabCache::with_current(PlayfabCache::close);
     }
 
-    /// Lend the subsystem to a game-thread operation without holding the cache lock.
+    /// Lend the subsystem to a game-thread operation.
     pub(crate) fn with<T>(use_subsystem: impl FnOnce(&Self) -> Option<T>) -> Option<T> {
         unchained_sdk::macros::require_game_thread!(None);
-        use_subsystem(&PlayfabCache::global().get()?)
+        use_subsystem(&PlayfabCache::with_current(PlayfabCache::get)?)
     }
 
     /// # Safety
