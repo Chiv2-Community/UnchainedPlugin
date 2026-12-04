@@ -159,7 +159,8 @@ must use fresh registration UUIDs.
 The host verifies signed admissions locally. Backend ban policy belongs to the
 challenge issuer; the host does not query the backend banlist during login.
 
-`PreLogin` and `Login` check the [shared `.ljson` ban lists](ban-lists.md)
+`PreLogin` and `Login` check the shared `.ljson` ban lists (see
+[`--ban-list-folder` in the CLI reference](cli-args.md))
 against the verified PlayFab subject and server-observed peer IP. An active
 ban or unavailable ban state rejects the login. `--no-validate-players`
 skips the account check; IP bans still apply at both stages.
