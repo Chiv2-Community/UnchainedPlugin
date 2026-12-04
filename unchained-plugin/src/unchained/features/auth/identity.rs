@@ -17,16 +17,14 @@ impl OnlineIdentity {
     /// Get identity interface; callers must have initialized native bindings.
     pub(crate) unsafe fn playfab() -> Option<Self> {
         let subsystem = unsafe { playfab_subsystem() }?;
-        let mut output = ThreadSafeSharedPtr::default();
-        unsafe {
-            subsystem.as_ptr().GetIdentityInterface(&mut output);
-        }
-        (!output.object.is_null()).then_some(Self(output))
+        ThreadSafeSharedPtr::from_native_output(|out| unsafe {
+            subsystem.as_ptr().GetIdentityInterface(out);
+        }).map(Self)
     }
     pub(crate) unsafe fn auth_token(&self) -> Option<String> {
         let mut text = FString::new();
         unsafe {
-            self.0.object.GetAuthToken(&mut text, 0);
+            self.0.as_ptr().GetAuthToken(&mut text, 0);
         }
         text.copy_to_string_bounded(AUTH_TOKEN_STORAGE_LIMIT)
             .ok()
@@ -34,17 +32,14 @@ impl OnlineIdentity {
     }
     /// Use the verified FString overload at +0x100 (not the byte-buffer overload).
     pub(crate) unsafe fn create_player_id(&self, value: &str) -> Option<OnlinePlayerId> {
-        let mut output = ThreadSafeSharedPtr::default();
-        unsafe {
-            self.0
-                .object
-                .CreateUniquePlayerId(&mut output, &FString::from(value));
-        }
-        let id = unsafe { output.object.as_ref() }?;
-        if !unsafe { id.IsValid() } {
+        let output = ThreadSafeSharedPtr::from_native_output(|out| unsafe {
+            self.0.as_ptr().CreateUniquePlayerId(out, &FString::from(value));
+        })?;
+        let id = output.as_ptr();
+        if !unsafe { (*id).IsValid() } {
             return None;
         }
-        let actual = unsafe { id.to_native_string() };
+        let actual = unsafe { (*id).to_native_string() };
         (actual == value).then_some(output)
     }
 }

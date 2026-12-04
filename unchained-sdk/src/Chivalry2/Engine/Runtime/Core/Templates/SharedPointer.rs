@@ -24,8 +24,26 @@ struct ReferenceControllerView {
 /// Owned native thread-safe TSharedPtr storage. Keep on the game thread.
 #[repr(C)]
 pub struct ThreadSafeSharedPtr<T> {
-    pub object: *const T,
+    object: *const T,
     reference: *mut ReferenceControllerView,
+}
+impl<T> ThreadSafeSharedPtr<T> {
+    /// UE `Get()`: the borrowed pointer is null for an empty handle.
+    pub fn as_ptr(&self) -> *const T {
+        self.object
+    }
+
+    /// UE `IsValid()` checks the object, not the reference controller.
+    pub fn is_valid(&self) -> bool {
+        !self.object.is_null()
+    }
+
+    /// Receive a native shared-pointer result in empty storage and retain it only if bound.
+    pub fn from_native_output(fill: impl FnOnce(&mut Self)) -> Option<Self> {
+        let mut output = Self::default();
+        fill(&mut output);
+        output.is_valid().then_some(output)
+    }
 }
 impl<T> Default for ThreadSafeSharedPtr<T> {
     fn default() -> Self {

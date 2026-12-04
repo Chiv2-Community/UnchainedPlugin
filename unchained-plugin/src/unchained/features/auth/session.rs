@@ -2,7 +2,7 @@ use super::playfab_subsystem;
 use crate::unchained::features::server_browser::limits::HOST_STORAGE_LIMIT;
 use unchained_sdk::Chivalry2::{
     Engine::Plugins::Online::OnlineSubsystem::OnlineSubsystemTypes::EOnlineSessionState,
-    Engine::{FName, FString},
+    Engine::{FName, FString, ThreadSafeSharedPtr},
     Plugins::OnlineSubsystemPlayFab::OnlineSubsystemPlayFabTypes::FOnlineSessionInfoPlayFab,
 };
 
@@ -18,12 +18,10 @@ pub(super) unsafe fn game_session_ticket() -> Option<GameSessionTicket> {
     let name = unsafe { FName::new(&FString::from("GameSession")) };
     unsafe {
         let subsystem = playfab_subsystem()?;
-        let mut interface = unchained_sdk::Chivalry2::Engine::ThreadSafeSharedPtr::default();
-        subsystem.as_ptr().GetSessionInterface(&mut interface);
-        if interface.object.is_null() {
-            return None;
-        }
-        let session = interface.object.GetNamedSession(name).as_ref()?;
+        let interface = ThreadSafeSharedPtr::from_native_output(|out| {
+            subsystem.as_ptr().GetSessionInterface(out);
+        })?;
+        let session = interface.as_ptr().GetNamedSession(name).as_ref()?;
         // PlayFab_OnMatchmakeSuccess sets InProgress before broadcasting completion.
         if session.state != EOnlineSessionState::InProgress {
             return None;
