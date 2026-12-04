@@ -325,7 +325,7 @@ mod runtime_startup_tests {
 fn postinit_rustlib() {
     let _ = *crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
     #[cfg(feature = "server_registration")]
-    if !cli_args().no_validate_players {
+    if cli_args().is_server() && !cli_args().no_validate_players {
         features::tokio_runtime::TOKIO_RUNTIME.spawn(features::auth::keys::maintain());
     }
     unsafe { seh::install() };

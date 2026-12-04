@@ -27,9 +27,6 @@ pub(crate) async fn maintain() {
         if result.is_err() {
             swarn!("Could not refresh admission signing keys");
         }
-        if !cli_args().is_server() {
-            return;
-        }
         let delay = if result.is_ok() { 30 } else { 2 };
         tokio::select! {
             () = STOP.cancelled() => return,

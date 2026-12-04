@@ -19,7 +19,7 @@ Both sides use `--server-browser-backend` as the sole issuer URL.
   configure the advertised LAN address. Missing or ambiguous matches are rejected.
   Both types of registration receive a fresh server UUID; tickets for another
   host or an expired lease are rejected.
-- Startup loads issuer JWKS asynchronously when validation is enabled. Hosts
+- Hosts with validation enabled load issuer JWKS asynchronously at startup and
   refresh the same key store periodically. Admission requires fresh keys and a
   live lease for the ticket's audience.
 - After key rotation, type `refresh-auth-keys` in the **host plugin console**.
