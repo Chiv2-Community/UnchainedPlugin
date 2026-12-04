@@ -23,11 +23,11 @@ struct ReferenceControllerView {
 
 /// Owned native thread-safe TSharedPtr storage. Keep on the game thread.
 #[repr(C)]
-pub struct ThreadSafeSharedPtr {
-    pub object: *const c_void,
+pub struct ThreadSafeSharedPtr<T> {
+    pub object: *const T,
     reference: *mut ReferenceControllerView,
 }
-impl Default for ThreadSafeSharedPtr {
+impl<T> Default for ThreadSafeSharedPtr<T> {
     fn default() -> Self {
         Self {
             object: std::ptr::null(),
@@ -35,7 +35,7 @@ impl Default for ThreadSafeSharedPtr {
         }
     }
 }
-impl Drop for ThreadSafeSharedPtr {
+impl<T> Drop for ThreadSafeSharedPtr<T> {
     fn drop(&mut self) {
         if self.reference.is_null() {
             return;

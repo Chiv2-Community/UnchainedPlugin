@@ -1,4 +1,5 @@
 //! Native source: <https://github.com/EpicGames/UnrealEngine/blob/4.25-plus/Engine/Plugins/Online/OnlineSubsystem/Source/Public/OnlineSubsystem.h>.
+use super::Interfaces::{OnlineIdentityInterface::IOnlineIdentity, OnlineSessionInterface::IOnlineSession};
 use crate::Chivalry2::Engine::{FName, ThreadSafeSharedPtr};
 
 define_pattern_resolver!(IOnlineSubsystem__Get, [
@@ -9,9 +10,9 @@ define_pattern_resolver!(IOnlineSubsystem__Get, [
 pub struct IOnlineSubsystem {
     #[vtable(
         offset(0x20);
-        GetSessionInterface(self: *const Self, output: *mut ThreadSafeSharedPtr) -> *mut ThreadSafeSharedPtr;
+        GetSessionInterface(self: *const Self, output: *mut ThreadSafeSharedPtr<IOnlineSession>) -> *mut ThreadSafeSharedPtr<IOnlineSession>;
         offset(0x80);
-        GetIdentityInterface(self: *const Self, output: *mut ThreadSafeSharedPtr) -> *mut ThreadSafeSharedPtr;
+        GetIdentityInterface(self: *const Self, output: *mut ThreadSafeSharedPtr<IOnlineIdentity>) -> *mut ThreadSafeSharedPtr<IOnlineIdentity>;
     )]
     vtable: *const (),
 }

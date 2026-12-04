@@ -194,5 +194,5 @@ pub struct ATBLPlayerState {
 #[unchained_macros_core::runtime_bindings]
 impl ATBLPlayerState {
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerState__SetPlayFabOSSUniqueId)]
-    pub unsafe fn SetPlayFabOSSUniqueId(self: *mut Self, id: *const ThreadSafeSharedPtr) {}
+    pub unsafe fn SetPlayFabOSSUniqueId(self: *mut Self, id: *const ThreadSafeSharedPtr<FUniqueNetId>) {}
 }

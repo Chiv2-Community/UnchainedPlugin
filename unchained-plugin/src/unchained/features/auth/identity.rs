@@ -8,13 +8,13 @@ const AUTH_TOKEN_STORAGE_LIMIT: usize = AUTH_TOKEN_CONTENT_LIMIT + 1;
 
 /// Owned identity-interface handle, distinct from a unique-player-ID handle.
 /// Rust ownership wrapper; not a declaration of native object layout.
-pub(crate) struct OnlineIdentity(ThreadSafeSharedPtr);
+pub(crate) struct OnlineIdentity(ThreadSafeSharedPtr<IOnlineIdentity>);
 
 /// Owned unique-player-ID handle. Keep on the game thread.
-pub(crate) struct OnlinePlayerId(ThreadSafeSharedPtr);
+pub(crate) struct OnlinePlayerId(ThreadSafeSharedPtr<FUniqueNetId>);
 
 impl OnlinePlayerId {
-    pub(crate) fn as_shared_ptr(&self) -> &ThreadSafeSharedPtr {
+    pub(crate) fn as_shared_ptr(&self) -> &ThreadSafeSharedPtr<FUniqueNetId> {
         &self.0
     }
 }
@@ -32,7 +32,7 @@ impl OnlineIdentity {
     pub(crate) unsafe fn auth_token(&self) -> Option<String> {
         let mut text = FString::new();
         unsafe {
-            self.0.object.cast::<IOnlineIdentity>().GetAuthToken(&mut text, 0);
+            self.0.object.GetAuthToken(&mut text, 0);
         }
         text.copy_to_string_bounded(AUTH_TOKEN_STORAGE_LIMIT)
             .ok()
@@ -44,10 +44,9 @@ impl OnlineIdentity {
         unsafe {
             self.0
                 .object
-                .cast::<IOnlineIdentity>()
                 .CreateUniquePlayerId(&mut output, &FString::from(value));
         }
-        let id = unsafe { output.object.cast::<FUniqueNetId>().as_ref() }?;
+        let id = unsafe { output.object.as_ref() }?;
         if !unsafe { id.IsValid() } {
             return None;
         }
