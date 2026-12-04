@@ -1,4 +1,4 @@
-//! Authentication token handling and cleanup after native session teardown.
+//! Native provider token handling and PlayFab session teardown.
 
 use unchained_sdk::Chivalry2::Plugins::OnlineSubsystemPlayFab::OnlineAuthInterfacePlayFab::*;
 use unchained_sdk::Chivalry2::Plugins::OnlineSubsystemRedpointEOS::Shared::Authentication::Nodes::LogUserIntoOnlineSubsystemNode::FLogUserIntoOnlineSubsystemNode__GetAuthTokenPatchSite;

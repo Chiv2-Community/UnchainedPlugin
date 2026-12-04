@@ -15,6 +15,7 @@ pub mod hosting;
 #[cfg(feature = "loose_assets")]
 pub mod loose_assets;
 pub mod messages;
+mod networking;
 pub mod ownership_overrides;
 pub mod pak_mount;
 pub mod travel;

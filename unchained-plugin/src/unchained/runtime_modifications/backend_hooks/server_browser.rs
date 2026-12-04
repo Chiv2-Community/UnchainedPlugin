@@ -1,4 +1,4 @@
-//! Server-browser request routing, endpoint overrides, and request-token handling.
+//! Server-browser endpoint routing and request sanitization.
 
 use crate::unchained::features::server_browser::limits::MATCHMAKE_BODY_STORAGE_LIMIT;
 use crate::unchained::features::server_browser::urls::playfab_matchmake_url;

@@ -1,4 +1,4 @@
-//! IPv6 compatibility for browser endpoint parsing and native UDP pings.
+//! IPv6 support for browser endpoints and native UDP pings.
 
 use unchained_sdk::Chivalry2::Engine::Runtime::Online::ICMP::Icmp::{FUDPPing, FIcmpEchoResultCallback};
 use unchained_sdk::Chivalry2::Engine::{FString, TArray, TCHAR};
