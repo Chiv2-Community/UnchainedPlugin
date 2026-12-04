@@ -45,7 +45,7 @@ impl PostEngineInitCallback {
     /// # Safety
     /// Run on the game thread after engine initialization, with callers quiescent.
     pub unsafe fn run(mut self) -> Result<(), String> {
-        crate::game_thread::record_game_thread()?;
+        crate::interop::engine::thread::record_game_thread()?;
         unsafe {
             blueprints::initialize(
                 self.module_base,

@@ -11,8 +11,8 @@ pub mod Chivalry2;
 mod blueprints;
 mod bootstrap;
 pub use bootstrap::{initialize, PostEngineInitCallback};
-pub mod game_thread;
-pub use game_thread::is_game_thread;
+pub mod interop;
+pub mod macros;
 pub mod platform;
 pub use platform::{current_platform, PlatformType, PLATFORM};
 
@@ -22,8 +22,3 @@ pub use platform::{current_platform, PlatformType, PLATFORM};
 // and as such, each may need a different resolver. So PlatformType is uesd as
 // that differentiator.
 pub type BindingSelector = PlatformType;
-
-#[doc(hidden)]
-pub mod __private {
-    pub use unchained_log4rs::{function_name, serror};
-}

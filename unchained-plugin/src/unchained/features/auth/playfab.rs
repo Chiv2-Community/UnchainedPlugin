@@ -38,7 +38,7 @@ pub(super) struct PlayfabSession {
 impl Playfab {
     /// # Safety
     /// Call after native bindings initialize, on the game thread.
-    #[unchained_sdk::game_thread::require_game_thread]
+    #[unchained_sdk::macros::require_game_thread]
     pub(crate) unsafe fn initialize(&self) {
         self.initialize_with(|| {
             let name = unsafe { FName::new(&FString::from("PlayFab")) };
@@ -74,7 +74,7 @@ impl Playfab {
         }
     }
 
-    #[unchained_sdk::game_thread::require_game_thread]
+    #[unchained_sdk::macros::require_game_thread]
     pub(crate) fn shutdown(&self) {
         self.close();
     }

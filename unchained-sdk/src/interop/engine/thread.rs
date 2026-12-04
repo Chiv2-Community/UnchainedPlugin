@@ -1,13 +1,8 @@
 //! Game-thread identity recorded during post-engine initialization.
-//!
-//! Use `#[unchained_sdk::game_thread::require_game_thread]` on functions that
-//! return `()`, or `unchained_sdk::require_game_thread!(fallback)` inline.
 use std::{
     sync::OnceLock,
     thread::{self, ThreadId},
 };
-
-pub use unchained_sdk_proc_macros::require_game_thread;
 
 static GAME_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
@@ -25,29 +20,10 @@ pub fn is_game_thread() -> bool {
     GAME_THREAD.get().is_some_and(|id| *id == thread::current().id())
 }
 
-/// Log an error and return the supplied value if not on the game thread.
-///
-/// `require_game_thread!(None, "Session lookup skipped.");`
-#[macro_export]
-macro_rules! require_game_thread {
-    ($abort:expr $(,)?) => {
-        $crate::require_game_thread!($abort, "Aborting function call.");
-    };
-    ($abort:expr, $message:literal $(, $args:expr)* $(,)?) => {
-        $crate::require_game_thread!(@check $abort, concat!("must run on game thread. ", $message) $(, $args)*);
-    };
-    (@check $abort:expr, $message:expr $(, $args:expr)*) => {
-        if !$crate::is_game_thread() {
-            fn __unchained_function_marker() {}
-            $crate::__private::serror!(
-                "{}::{} {}",
-                module_path!(),
-                $crate::__private::function_name(__unchained_function_marker),
-                format_args!($message $(, $args)*)
-            );
-            return $abort;
-        }
-    };
+#[doc(hidden)]
+pub fn log_requirement_error<T>(module: &str, marker: T, message: std::fmt::Arguments<'_>) {
+    let function = unchained_log4rs::function_name(marker);
+    unchained_log4rs::serror!(target: module, "{module}::{function} {message}");
 }
 
 #[cfg(test)]
@@ -55,7 +31,7 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    #[crate::game_thread::require_game_thread]
+    #[crate::macros::require_game_thread]
     fn guarded_unit(called: &Cell<bool>) {
         called.set(true);
     }
