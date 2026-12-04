@@ -91,7 +91,11 @@ impl Registration {
             ports: server_metadata::ports(None, args.game_port, args.game_server_ping_port, query_address.port()),
         };
         let shutdown = CancellationToken::new();
-        let admissions = Arc::new(AdmissionLease::default());
+        let admissions = Arc::new(if args.no_validate_players {
+            AdmissionLease::default()
+        } else {
+            AdmissionLease::with_issuer_keys(crate::unchained::features::auth::keys::store())
+        });
         let transport = super::http::client().clone();
         let transport = if args.register { transport } else { transport.unlisted() };
         let task = TOKIO_RUNTIME.spawn(collector.run(

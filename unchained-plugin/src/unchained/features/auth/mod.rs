@@ -1,5 +1,6 @@
 //! PlayFab ticket acquisition and host admission policy.
 mod client;
+pub(crate) mod keys;
 pub(crate) mod host;
 pub(crate) mod identity;
 mod playfab;

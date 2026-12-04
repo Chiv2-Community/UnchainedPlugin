@@ -178,6 +178,7 @@ impl tools::cli_args::CLIArgs {
             #[cfg(feature = "server_registration")]
             {
                 self.server_browser_backend = server_browser_client_sdk::playfab::trusted_backend(&self.server_browser_backend)
+                    .filter(|url| url.len() <= 2048)
                     .ok_or("--server-browser-backend must be an HTTPS URL (or loopback HTTP) without credentials, a query, or a fragment when player validation is enabled")?;
             }
         }
@@ -325,15 +326,7 @@ fn postinit_rustlib() {
     let _ = *crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
     #[cfg(feature = "server_registration")]
     if !cli_args().no_validate_players {
-        crate::unchained::features::tokio_runtime::TOKIO_RUNTIME.spawn(async {
-            use server_browser_client_sdk::admission::AdmissionVerifier;
-            let transport = features::server_browser::http::client();
-            if AdmissionVerifier::check_issuer_keys(transport).await.is_ok() {
-                sinfo!("Admission issuer keys available");
-            } else {
-                swarn!("Admission issuer keys unavailable at startup");
-            }
-        });
+        features::tokio_runtime::TOKIO_RUNTIME.spawn(features::auth::keys::maintain());
     }
     unsafe { seh::install() };
 

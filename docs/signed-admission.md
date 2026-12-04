@@ -19,14 +19,13 @@ Both sides use `--server-browser-backend` as the sole issuer URL.
   configure the advertised LAN address. Missing or ambiguous matches are rejected.
   Both types of registration receive a fresh server UUID; tickets for another
   host or an expired lease are rejected.
-- Startup fetches and checks issuer JWKS asynchronously when validation is
-  enabled. This checks reachability; it does not authorize players. Host
-  admission opens only after registration has usable keys and a live lease.
+- Startup loads issuer JWKS asynchronously when validation is enabled. Hosts
+  refresh the same key store periodically. Admission requires fresh keys and a
+  live lease for the ticket's audience.
 - After key rotation, type `refresh-auth-keys` in the **host plugin console**.
   It accepts no arguments and fetches issuer keys even before registration.
-  Without a verifier it validates the keys and reports the result; registration
-  fetches fresh keys before admitting players. With a verifier it installs the
-  keys while preserving used tickets and the lease deadline.
+  Startup, periodic, and manual refresh atomically replace the same issuer key
+  set, preserving used tickets and the lease deadline.
   A failed fetch leaves existing trusted keys in place; missing keys, unknown
   signing keys and expired leases cannot authorize players. An empty key set
   removes all signing keys. Automatic registration and periodic refresh continue.
@@ -96,9 +95,9 @@ state override and reactivation. Other live cached states are restored to the
 cache after the synchronous call. A reconnect requires fresh admission even if
 UE restores a cached state; seamless travel retains the existing connection.
 
-Every successful registration/re-registration fetches the backend's current JWKS
-before publishing the admission lease. A failed fetch installs no usable keys;
-background refresh retries without clearing replay state. The backend generates
+Each registration uses the configured issuer's current key set. If no usable
+keys are available, admission stays closed. Background refresh retries without
+clearing replay state. The backend generates
 a new signing key in memory at every restart. JWT claims, signatures, bounded
 JWKS fetching and replay validation live in the backend's Rust client SDK.
 
@@ -108,8 +107,8 @@ publication, issuance, and bounded cleanup. The plugin supplies native local
 credentials, parses travel options, and compares their account with verified
 `sub`. Player sessions are sent only to the fixed PlayFab title endpoint.
 
-Registration/admission coordination and periodic JWKS refresh run inside the SDK
-driver. No plugin-owned response observer or duplicate lease calculation remains.
+The SDK registration driver manages the audience and lease. The separate key
+refresh task runs even before a host has registered.
 Registration exposes its live SDK lease; `features/auth/host.rs` verifies and
 consumes admissions using that lease. A stopped or cancelled registration exposes no lease.
 `travel/client/native_ticket.rs` replaces native unofficial-ticket acquisition.
