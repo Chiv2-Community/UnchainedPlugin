@@ -1,12 +1,9 @@
-use super::limits::{JOIN_OPTIONS_STORAGE_LIMIT, PLAYFAB_ID_STORAGE_LIMIT};
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::features::Mod;
 use a2s::info::Info;
 use server_browser_client::models::{Chivalry2Ports, ServerRegistrationRequest};
-use server_browser_client_sdk::{
-    admission::AdmissionError, admission_lease::AdmissionLease, models::GameAdmissionClaims,
-};
+use server_browser_client_sdk::{admission::AdmissionError, admission_lease::AdmissionLease};
 use server_browser_client_sdk::{Event, HttpTransport, Policy, Registration as SdkRegistration, RegistrationControl};
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
@@ -94,10 +91,16 @@ impl Registration {
             ports: server_metadata::ports(None, args.game_port, args.game_server_ping_port, query_address.port()),
         };
         let shutdown = CancellationToken::new();
-        let admissions = Arc::new(AdmissionLease::default());
+        let admissions = Arc::new(if args.no_validate_players {
+            AdmissionLease::default()
+        } else {
+            AdmissionLease::with_issuer_keys(crate::unchained::features::auth::keys::store())
+        });
+        let transport = super::http::client().clone();
+        let transport = if args.register { transport } else { transport.unlisted() };
         let task = TOKIO_RUNTIME.spawn(collector.run(
             shutdown.clone(),
-            super::http::client().clone(),
+            transport,
             Arc::clone(&admissions),
         ));
         Self {
@@ -108,29 +111,11 @@ impl Registration {
         }
     }
 
-    pub(crate) fn consume_admission(&self, token: &str) -> Result<GameAdmissionClaims, AdmissionError> {
+    pub(crate) fn admissions(&self) -> Result<&AdmissionLease, AdmissionError> {
         if self.shutdown.is_cancelled() || self.task.is_finished() {
             return Err(AdmissionError::KeysUnavailable);
         }
-        self.admissions.consume(token)
-    }
-
-    pub(crate) unsafe fn verify_admission_options(&self, options: &str) -> Result<GameAdmissionClaims, AdmissionError> {
-        if self.shutdown.is_cancelled() || self.task.is_finished() {
-            return Err(AdmissionError::KeysUnavailable);
-        }
-        use unchained_sdk::Chivalry2::Engine::{FString, UGameplayStatics};
-        if !super::join_options::within_budget(options) {
-            return Err(AdmissionError::Rejected);
-        }
-        let account = unsafe { UGameplayStatics::parse_option(FString::from(options), &FString::from("PlayFabId")) }
-            .copy_to_string_bounded(PLAYFAB_ID_STORAGE_LIMIT)
-            .map_err(|_| AdmissionError::Rejected)?;
-        let token =
-            unsafe { UGameplayStatics::parse_option(FString::from(options), &FString::from("UnofficialTicket")) }
-                .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
-                .map_err(|_| AdmissionError::Rejected)?;
-        super::join_options::verify(&self.admissions, &account, &token)
+        Ok(&self.admissions)
     }
 
     /// Replace advertised active mods without waiting for an A2S refresh.
@@ -163,12 +148,13 @@ impl MetadataCollector {
             return;
         }
         let status = self.metadata(&info);
-        let mut registration = match SdkRegistration::new_with_admissions(
-            transport,
-            self.request(&info, &status),
-            Policy::default(),
-            admissions,
-        ) {
+        let request = self.request(&info, &status);
+        let registration = if cli_args().no_validate_players {
+            SdkRegistration::new(transport, request, Policy::default())
+        } else {
+            SdkRegistration::new_with_admissions(transport, request, Policy::default(), admissions)
+        };
+        let mut registration = match registration {
             Ok(registration) => registration,
             Err(error) => {
                 swarn!("Server-browser lifecycle halted: {}", error);
@@ -304,6 +290,31 @@ impl MetadataCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn admission_access_requires_a_running_registration() {
+        let (active_mods, _) = watch::channel(Vec::new());
+        let mut registration = Registration {
+            shutdown: CancellationToken::new(),
+            task: tokio::spawn(std::future::pending()),
+            admissions: Arc::new(AdmissionLease::default()),
+            active_mods,
+        };
+        assert!(registration.admissions().is_ok());
+        registration.shutdown.cancel();
+        assert!(matches!(
+            registration.admissions(),
+            Err(AdmissionError::KeysUnavailable)
+        ));
+        registration.task.abort();
+        let _ = (&mut registration.task).await;
+
+        registration.shutdown = CancellationToken::new();
+        assert!(matches!(
+            registration.admissions(),
+            Err(AdmissionError::KeysUnavailable)
+        ));
+    }
 
     #[tokio::test]
     async fn active_mod_updates_preserve_available_mods_without_a2s() {

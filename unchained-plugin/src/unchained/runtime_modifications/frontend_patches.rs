@@ -5,12 +5,20 @@ use crate::unchained::tools::hook_globals::cli_args;
 use std::sync::atomic::{AtomicBool, Ordering};
 use unchained_macros_core::{register_patch, Patch};
 
+fn claim_first_load() -> bool {
+    static INITIALIZED: AtomicBool = AtomicBool::new(false);
+    !INITIALIZED.swap(true, Ordering::SeqCst)
+}
+
+// Startup anti-cheat-message patch in UTBLGameInstance::Init.
+#[register_patch(EACAntiCheatMesssage)]
+static SUPPRESS_ANTI_CHEAT_MESSAGE: Patch = Patch::nop(0xE, 5);
+
 #[unchained_macros_core::bind_func_detour(UTBLGameInstance::LoadFrontEndMap)]
 pub(crate) unsafe fn load_front_end_map_detour(
     this: *mut UTBLGameInstance,
     _url: *mut unchained_sdk::Chivalry2::Engine::FString,
 ) -> bool {
-    static INITIALIZED: AtomicBool = AtomicBool::new(false);
     let args = cli_args();
     let password = args
         .server_password
@@ -22,9 +30,7 @@ pub(crate) unsafe fn load_front_end_map_detour(
     } else {
         ""
     };
-    let first_load = INITIALIZED
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok();
+    let first_load = claim_first_load();
     let startup = if first_load { "?startup" } else { "" };
     if first_load {
         // Mounting precedes frontend loading; registration must not unwind
@@ -42,7 +48,3 @@ pub(crate) unsafe fn load_front_end_map_detour(
     let mut map_url = unchained_sdk::Chivalry2::Engine::FString::from(map_url.as_str());
     unsafe { this.LoadFrontEndMap(&mut map_url) }
 }
-
-// Startup anti-cheat-message patch in UTBLGameInstance::Init.
-#[register_patch(EACAntiCheatMesssage)]
-static SUPPRESS_ANTI_CHEAT_MESSAGE: Patch = Patch::nop(0xE, 5);

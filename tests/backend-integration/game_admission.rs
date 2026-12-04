@@ -1,12 +1,7 @@
-#[path = "../../unchained-plugin/src/unchained/features/server_browser/join_options.rs"]
-mod join_options;
-#[path = "../../unchained-plugin/src/unchained/features/server_browser/limits.rs"]
-pub mod limits;
-
 use server_browser_client_sdk::{admission::AdmissionError, admission_lease::AdmissionLease};
 
 #[test]
-fn engine_parsed_account_must_match_and_completion_consumes_once() {
+fn admission_lease_verifies_without_consuming_and_rejects_replay() {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
     use rsa::{pkcs1::EncodeRsaPrivateKey, rand_core::OsRng, traits::PublicKeyParts, RsaPrivateKey};
@@ -38,22 +33,23 @@ fn engine_parsed_account_must_match_and_completion_consumes_once() {
     let mut header = Header::new(Algorithm::RS256);
     header.kid = Some("fixture".into());
     header.typ = Some("unchained-game-join+jwt".into());
-    let ticket = encode(
-        &header,
-        &json!({"iss": ISSUER, "aud": format!("urn:unchained:server:{SERVER}"),
+    let sign = |jti: &str| {
+        encode(
+            &header,
+            &json!({"iss": ISSUER, "aud": format!("urn:unchained:server:{SERVER}"),
         "sub":"ABC","purpose":"unchained.game-join","version":2,"iat":now,"nbf":now,"exp":now+60,
-        "jti":"18e532b1-6733-4b5a-9ffb-1cd7838bc7e5"}),
-        &EncodingKey::from_rsa_der(key.to_pkcs1_der().unwrap().as_bytes()),
-    )
-    .unwrap();
-    assert_eq!(
-        join_options::verify(&state, "DEF", &ticket),
-        Err(AdmissionError::Rejected)
-    );
-    assert_eq!(join_options::verify(&state, "", &ticket), Err(AdmissionError::Rejected));
-    assert_eq!(join_options::verify(&state, "ABC", ""), Err(AdmissionError::Rejected));
-    assert_eq!(join_options::verify(&state, "ABC", &ticket).unwrap().sub, "ABC");
-    assert_eq!(join_options::verify(&state, "ABC", &ticket).unwrap().sub, "ABC");
+        "jti":jti}),
+            &EncodingKey::from_rsa_der(key.to_pkcs1_der().unwrap().as_bytes()),
+        )
+        .unwrap()
+    };
+    let other = sign("18e532b1-6733-4b5a-9ffb-1cd7838bc7e6");
+    let ticket = sign("18e532b1-6733-4b5a-9ffb-1cd7838bc7e5");
+    assert_eq!(state.verify(""), Err(AdmissionError::Rejected));
+    assert_eq!(state.verify(&ticket).unwrap().sub, "ABC");
+    assert_eq!(state.verify(&ticket).unwrap().sub, "ABC");
+    assert_eq!(state.consume(&other).unwrap().sub, "ABC");
+    assert_eq!(state.verify(&other), Err(AdmissionError::Replay));
     assert_eq!(state.consume(&ticket).unwrap().sub, "ABC");
     assert_eq!(state.consume(&ticket), Err(AdmissionError::Replay));
 }

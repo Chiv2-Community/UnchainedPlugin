@@ -22,13 +22,18 @@ define_pattern_resolver!(
     FURL__ToString,
     ["40 53 57 41 57 48 83 EC 30 45 33 FF 48 89 6C 24 50 4C 89 3A 48 8B FA 4C 89 7A 08 41 0F B6 E8"]
 );
+define_pattern_resolver!(FURL__GetOption, [
+    "41 54 41 56 41 57 48 83 EC 20 4D 8B E0 4C 8B FA 4C 8B F1 48 C7 C0 FF FF FF FF 66 0F 1F 44 00 00 48 FF C0 66 83 3C 42 00 75 F6"
+]);
 
 #[unchained_macros_core::runtime_bindings]
 #[repr(u32)]
+#[derive(Clone, Copy)]
 pub enum ETravelType {
-    TRAVEL_Absolute,
-    TRAVEL_Partial,
-    TRAVEL_Relative,
+    TRAVEL_Absolute = 0,
+    TRAVEL_Partial = 1,
+    TRAVEL_Relative = 2,
+    TRAVEL_MAX = 3,
 }
 
 #[unchained_macros_core::runtime_bindings]
@@ -44,13 +49,20 @@ pub struct FURL {
     pub portal: FString,
 }
 
+#[cfg(feature = "server_registration")]
 #[unchained_macros_core::runtime_bindings]
 impl FURL {
+    /// # Safety
+    /// Live URL and readable terminated key. Returns borrowed option storage,
+    /// or `default` when absent. No ownership is transferred; game-thread only.
+    #[unchained_macros_core::bind_resolved_func(FURL__GetOption)]
+    pub unsafe fn GetOption(self: *const Self, key: *const u16, default: *const u16) -> *const u16 {}
+
     /// # Safety
     /// `self` is uninitialized writable FURL storage. Text is terminated and
     /// readable; non-absolute travel requires a live base. Game-thread only.
     #[unchained_macros_core::bind_resolved_func(FURL__FURL)]
-    pub unsafe fn FURL(self: *mut Self, base: *mut Self, text: *const u16, travel_type: ETravelType) -> *mut Self {}
+    pub unsafe fn FURL(self: *mut Self, base: *const Self, text: *const u16, travel_type: ETravelType) -> *mut Self {}
 
     /// Replaces an existing case-insensitive option. It does not reject duplicates.
     /// # Safety
@@ -64,16 +76,14 @@ impl FURL {
     pub unsafe fn ToString(self: *const Self, result: *mut FString, fully_qualified: bool) -> *mut FString {}
 }
 
+#[cfg(feature = "server_registration")]
 impl FURL {
-    /// Parse absolute text using engine defaults, with no inherited base options.
     /// # Safety
-    /// Native bindings and engine URL configuration must be ready; game-thread only.
-    pub unsafe fn from_text(text: &FString) -> Self {
+    /// The native constructor's contract applies. The base is borrowed for this call.
+    pub unsafe fn resolve(base: *const Self, text: &FString, travel_type: ETravelType) -> Self {
         let mut output = std::mem::MaybeUninit::<Self>::uninit();
         unsafe {
-            output
-                .as_mut_ptr()
-                .FURL(std::ptr::null_mut(), text.as_ptr(), ETravelType::TRAVEL_Absolute);
+            output.as_mut_ptr().FURL(base, text.as_ptr(), travel_type);
             output.assume_init()
         }
     }

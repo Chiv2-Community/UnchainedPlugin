@@ -9,6 +9,8 @@ pub mod Chivalry2;
 mod blueprints;
 mod bootstrap;
 pub use bootstrap::{initialize, PostEngineInitCallback};
+pub mod interop;
+pub mod macros;
 pub mod platform;
 pub use platform::{current_platform, PlatformType, PLATFORM};
 

@@ -473,7 +473,6 @@ mod tests {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let text = String::from_utf8(output.stdout).unwrap();
         assert!(text.contains("ordinary"));
-        #[cfg(unix)]
         {
             assert!(text.contains("\x1b[0;38;2;18;52;86mafter"), "{text:?}");
             assert!(text.contains("\x1b[0;38;2;171;205;239mfirst line\r\n"), "{text:?}");
@@ -501,6 +500,7 @@ mod tests {
     #[test]
     #[ignore = "subprocess fixture for inline palette messages"]
     fn inline_palette_child() {
+        crate::console::force_colored_stdout();
         let path = std::env::var("UNCHAINED_TEST_INLINE_FILE").unwrap();
         let mut yaml = fixtures::config("inline-palette");
         yaml["appenders"]["file"]["path"] = path.into();

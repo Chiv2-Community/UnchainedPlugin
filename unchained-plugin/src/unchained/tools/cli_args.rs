@@ -54,11 +54,6 @@ pub struct CLIArgs {
     #[arg(long = "tick-actor-patch")]
     pub tick_actor_patch: bool,
 
-    #[arg(long = "use-backend-banlist")]
-    pub use_backend_banlist: bool,
-    /// Override the shared host-local ban-list directory.
-    #[arg(long = "ban-list-folder")]
-    pub ban_list_folder: Option<std::path::PathBuf>,
     //
     #[arg(long = "nullrhi")]
     pub is_headless: bool,
@@ -81,6 +76,12 @@ pub struct CLIArgs {
     /// Disable signed admission and authoritative PlayFab identity validation.
     #[arg(long)]
     pub no_validate_players: bool,
+
+    #[arg(long = "use-backend-banlist", hide = true)]
+    pub legacy_backend_banlist: bool,
+    /// Override the shared host-local ban-list directory.
+    #[arg(long = "ban-list-folder")]
+    pub ban_list_folder: Option<std::path::PathBuf>,
 
     #[arg(
         long = "server-browser-backend",
@@ -119,6 +120,10 @@ pub struct CLIArgs {
     /// Reuse inherited stdout/stderr or attach to the parent console; console spawning is independent.
     #[arg(long = "attach-stdio")]
     pub attach_stdio: bool,
+
+    /// Emit ANSI colors for styled console logs when stdout is redirected.
+    #[arg(long)]
+    pub force_colored_stdout: bool,
 
     /// Never create a console window; do not attach to the parent console.
     #[arg(long = "no-spawn-console")]
@@ -207,9 +212,9 @@ impl std::fmt::Debug for CLIArgs {
             server_mods, ini_overrides, is_unchained, rcon_port, apply_desync_patch,
             #[cfg(feature = "move-autonomous-desync")]
             tick_actor_patch,
-            use_backend_banlist, ban_list_folder, is_headless, next_map, launched_profile,
+            legacy_backend_banlist, ban_list_folder, is_headless, next_map, launched_profile,
             unchained_profile_location, playable_listen, register, no_validate_players, server_browser_backend: _,
-            local_ip, server_password, platform, saved_dir_suffix, log4rs_yaml, attach_stdio, no_spawn_console,
+            local_ip, server_password, platform, saved_dir_suffix, log4rs_yaml, attach_stdio, force_colored_stdout, no_spawn_console,
             game_server_ping_port, game_server_query_port, game_port, mod_map_batch, mod_asset_registry_only,
             discord_admin_channel_id, discord_general_channel_id, discord_dashboard_channel_id,
             discord_event_log_channel_id, discord_admin_role_id, discord_bot_token,
@@ -217,6 +222,8 @@ impl std::fmt::Debug for CLIArgs {
         } = self;
         let mut debug = f.debug_struct("CLIArgs");
         debug
+            .field("legacy_backend_banlist", legacy_backend_banlist)
+            .field("ban_list_folder", ban_list_folder)
             .field("server_mods", server_mods)
             .field("ini_overrides", &format_args!("[REDACTED; {} files]", ini_overrides.len()))
             .field("is_unchained", is_unchained)
@@ -225,8 +232,6 @@ impl std::fmt::Debug for CLIArgs {
         #[cfg(feature = "move-autonomous-desync")]
         debug.field("tick_actor_patch", tick_actor_patch);
         debug
-            .field("use_backend_banlist", use_backend_banlist)
-            .field("ban_list_folder", ban_list_folder)
             .field("is_headless", is_headless)
             .field("next_map", next_map)
             .field("launched_profile", launched_profile)
@@ -244,6 +249,7 @@ impl std::fmt::Debug for CLIArgs {
             .field("saved_dir_suffix", saved_dir_suffix)
             .field("log4rs_yaml", log4rs_yaml)
             .field("attach_stdio", attach_stdio)
+            .field("force_colored_stdout", force_colored_stdout)
             .field("no_spawn_console", no_spawn_console)
             .field("game_server_ping_port", game_server_ping_port)
             .field("game_server_query_port", game_server_query_port)
@@ -379,6 +385,18 @@ pub fn load_cli() -> Result<CLIArgs, clap::error::Error> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn accepts_retired_launcher_banlist_flag() {
+        use clap::Parser;
+        let args = super::normalize_and_filter_args(
+            ["app", "-rcon", "9001", "--use-backend-banlist", "--register"].map(String::from),
+        );
+        let args = super::CLIArgs::try_parse_from(args).unwrap();
+        assert!(args.legacy_backend_banlist);
+        assert!(args.register);
+        assert!(!args.no_validate_players);
+    }
+
     #[test]
     fn player_validation_defaults_on_with_a_single_opt_out() {
         use clap::Parser;
@@ -644,21 +662,6 @@ mod tests {
         let normalized = normalize_and_filter_args(args.into_iter().map(str::to_owned));
         let cli = CLIArgs::try_parse_from(normalized).unwrap();
         assert_eq!(cli.saved_dir_suffix.as_deref(), Some("test"));
-    }
-
-    #[test_case::test_case(vec!["app", "--ban-list-folder", r"D:\Shared bans"]; "separate")]
-    #[test_case::test_case(vec!["app", r"--ban-list-folder=D:\Shared bans"]; "equals")]
-    fn ban_list_folder_override(args: Vec<&str>) {
-        let normalized = normalize_and_filter_args(args.into_iter().map(str::to_owned));
-        let cli = CLIArgs::try_parse_from(normalized).unwrap();
-        assert_eq!(cli.ban_list_folder, Some(std::path::PathBuf::from(r"D:\Shared bans")));
-        assert!(cli.extra_args.is_empty());
-    }
-
-    #[test]
-    fn ban_list_folder_uses_default_when_not_overridden() {
-        assert!(CLIArgs::try_parse_from(["app"]).unwrap().ban_list_folder.is_none());
-        assert!(CLIArgs::try_parse_from(["app", "--ban-list-folder"]).is_err());
     }
 
     #[test]

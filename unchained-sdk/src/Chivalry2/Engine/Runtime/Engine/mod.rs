@@ -23,6 +23,7 @@ pub use self::GameFramework::Character::*;
 pub use self::GameFramework::CharacterMovementComponent::*;
 pub use self::GameFramework::Controller::*;
 pub use self::GameFramework::GameMode::*;
+pub use self::GameFramework::GameModeBase::*;
 pub use self::GameFramework::Info::*;
 pub use self::GameFramework::OnlineReplStructs::*;
 pub use self::GameFramework::Pawn::*;

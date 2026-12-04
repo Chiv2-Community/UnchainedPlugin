@@ -1,6 +1,3 @@
-//! Networking behavior overrides.
+//! Native networking compatibility.
 
-pub mod ipv6_support;
-pub mod travel;
-#[cfg(feature = "server_registration")]
-pub(crate) mod validated_identity;
+mod ipv6_support;

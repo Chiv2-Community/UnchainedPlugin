@@ -1,0 +1,58 @@
+//! Acquire a signed ticket using the local PlayFab session.
+use super::{Playfab, valid_account};
+use crate::unchained::tools::hook_globals::{cli_args, globals};
+use server_browser_client_sdk::playfab;
+use std::net::SocketAddr;
+use unchained_sdk::Chivalry2::{
+    Engine::{AController, APlayerController, UGameplayStatics, UObjectType},
+    TBL::ATBLPlayerState,
+};
+
+pub(crate) async fn request_join_ticket(target: SocketAddr, account: &str) -> Option<String> {
+    let mut success_message = "Join token received.";
+    playfab::issue_with_session(&cli_args().server_browser_backend, target, account, || async {
+        success_message = "PlayFab ID validated. Join token received.";
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread(
+            move || {
+                let token = Playfab::with(|playfab| unsafe { playfab.get_identity()?.get_playfab_auth_token() });
+                let _ = sender.send(token);
+            },
+        );
+        receiver.await.ok().flatten()
+    })
+    .await
+    .inspect(|attempt| {
+        if !attempt.cleanup_verified {
+            swarn!("Could not confirm that temporary verification data was removed from your PlayFab account.");
+        }
+    })
+    .and_then(|attempt| attempt.ticket)
+    .inspect(|_| sinfo!("{}", success_message))
+    .or_else(|| {
+        swarn!("Could not get a ticket to join the server. Please try joining again.");
+        None
+    })
+}
+
+pub(crate) unsafe fn local_account() -> Option<String> {
+    let world = globals().world()?;
+    let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
+    unsafe { controller_account(controller) }
+}
+
+pub(crate) unsafe fn controller_account(controller: *mut APlayerController) -> Option<String> {
+    let controller = unsafe { controller.cast::<AController>().as_ref() }?;
+    let state = unsafe { ATBLPlayerState::from_ptr(controller.player_state) }?;
+    let account = unsafe { state.playfab_oss_unique_id.to_native_string() }?;
+    valid_account(&account).then(|| account.to_ascii_uppercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn missing_controller_has_no_local_account() {
+        assert_eq!(unsafe { controller_account(std::ptr::null_mut()) }, None);
+    }
+}

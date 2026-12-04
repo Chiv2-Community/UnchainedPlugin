@@ -385,6 +385,11 @@ fn parse(pattern: &str, palette: &BTreeMap<String, Option<usize>>) -> anyhow::Re
 
 impl PaletteEncoder {
     pub(super) fn configure(&mut self, target: log4rs::append::console::Target) {
+        if crate::console::use_ansi_stdout(target) {
+            self.enabled = true;
+            self.truecolor = true;
+            return;
+        }
         if self.colors.is_empty()
             && !self
                 .chunks

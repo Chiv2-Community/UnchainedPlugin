@@ -91,6 +91,10 @@ pub async fn initialize_subscribers() {
         command_subscriber.register(TopCommand::new(stats_state.clone(), broadcast_message_publisher));
         command_subscriber.register(MyStatsCommand::new(stats_state.clone(), broadcast_message_publisher));
         command_subscriber.register(CmdCommand);
+        #[cfg(feature = "server_registration")]
+        if crate::cli_args().is_server() && !crate::cli_args().no_validate_players {
+            command_subscriber.register(crate::unchained::modules::refresh_auth_keys::RefreshAuthKeys);
+        }
         command_subscriber.register(SayCommand::new(broadcast_message_publisher));
         command_subscriber.register(DumpModsCommand);
         command_subscriber.register(GameInfoCommand);

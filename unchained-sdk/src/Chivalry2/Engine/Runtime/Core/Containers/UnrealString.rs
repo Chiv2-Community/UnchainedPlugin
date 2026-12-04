@@ -1,10 +1,10 @@
 //! Native source: <https://github.com/EpicGames/UnrealEngine/blob/4.25-plus/Engine/Source/Runtime/Core/Public/Containers/UnrealString.h>.
 
 #![allow(private_interfaces)]
-use crate::Chivalry2::Engine::TArray;
-use crate::Chivalry2::Engine::TCHAR;
+use crate::Chivalry2::Engine::{TArray, TCHAR};
 use ::windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use ::windows::Win32::System::Threading::GetCurrentProcess;
+use std::mem::{size_of, size_of_val};
 // UTF-16 storage units, including the terminator.
 const MAX_STRING_STORAGE_LIMIT: usize = 1024 * 1024;
 
@@ -108,34 +108,32 @@ impl FString {
         if utf16_len > max_code_units {
             return Err(FStringCopyError::LimitExceeded);
         }
-        let utf16_ptr = header.data;
-
-        let byte_len = utf16_len
-            .checked_mul(std::mem::size_of::<TCHAR>())
-            .ok_or(FStringCopyError::LengthOverflow)?;
         let mut utf16 = vec![0u16; utf16_len];
+        Self::read_units(header.data, &mut utf16)?;
+        let trimmed_utf16 = FString::trim_trailing_nuls(&utf16);
+        String::from_utf16(trimmed_utf16).map_err(|_| FStringCopyError::Utf16DecodeFailed)
+    }
+
+    fn read_units(source: *const TCHAR, dest: &mut [TCHAR]) -> Result<(), FStringCopyError> {
+        let byte_len = size_of_val(dest);
         let mut bytes_read = 0usize;
 
-        let read_result = unsafe {
+        unsafe {
             ReadProcessMemory(
                 GetCurrentProcess(),
-                utf16_ptr.cast(),
-                utf16.as_mut_ptr().cast(),
+                source.cast(),
+                dest.as_mut_ptr().cast(),
                 byte_len,
                 Some(&mut bytes_read),
             )
-        };
-
-        if read_result.is_err() {
-            return Err(FStringCopyError::MemoryReadFailed);
         }
+        .map_err(|_| FStringCopyError::MemoryReadFailed)?;
 
         if bytes_read != byte_len {
             return Err(FStringCopyError::PartialRead);
         }
 
-        let trimmed_utf16 = FString::trim_trailing_nuls(&utf16);
-        String::from_utf16(trimmed_utf16).map_err(|_| FStringCopyError::Utf16DecodeFailed)
+        Ok(())
     }
 
     /// Copy a terminated native UTF-16 argument without an unbounded pointer scan.
@@ -149,25 +147,28 @@ impl FString {
             return Err(FStringCopyError::NullOrEmptyBuffer);
         }
         let mut units = Vec::new();
-        for index in 0..=max_code_units {
-            let address = (text as usize)
-                .checked_add(
-                    index
-                        .checked_mul(std::mem::size_of::<TCHAR>())
-                        .ok_or(FStringCopyError::LengthOverflow)?,
-                )
-                .ok_or(FStringCopyError::LengthOverflow)?;
-            let unit = crate::Chivalry2::Engine::FMemory::try_read(address as *const TCHAR)
-                .ok_or(FStringCopyError::MemoryReadFailed)?;
-            if unit == 0 {
+        let mut buffer = [0; 128];
+        let mut address = text as usize;
+        let page_size = region::page::size();
+        loop {
+            let remaining = max_code_units - units.len();
+            let page_units = (page_size - address % page_size) / size_of::<TCHAR>();
+            // An unaligned unit can itself straddle the boundary; read only that unit.
+            let count = buffer.len().min(remaining.saturating_add(1)).min(page_units.max(1));
+            let chunk = &mut buffer[..count];
+            let bytes = size_of_val(chunk);
+            address.checked_add(bytes - 1).ok_or(FStringCopyError::LengthOverflow)?;
+            Self::read_units(address as *const TCHAR, chunk).map_err(|_| FStringCopyError::MemoryReadFailed)?;
+            if let Some(end) = chunk.iter().position(|&unit| unit == 0) {
+                units.extend_from_slice(&chunk[..end]);
                 return String::from_utf16(&units).map_err(|_| FStringCopyError::Utf16DecodeFailed);
             }
-            if index == max_code_units {
+            if count > remaining {
                 return Err(FStringCopyError::LimitExceeded);
             }
-            units.push(unit);
+            units.extend_from_slice(chunk);
+            address = address.checked_add(bytes).ok_or(FStringCopyError::LengthOverflow)?;
         }
-        Err(FStringCopyError::LimitExceeded)
     }
 
     #[unchained_macros_core::bind_resolved_func(FString__Find)]
@@ -236,6 +237,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bounded_utf16_copy_stops_at_last_readable_unit() {
+        let page = region::page::size();
+        let mut pages = region::alloc(2 * page, region::Protection::READ_WRITE).unwrap();
+        unsafe {
+            let boundary = pages.as_mut_ptr::<u8>().add(page).cast::<TCHAR>();
+            region::protect(boundary, page, region::Protection::NONE).unwrap();
+            let start = boundary.sub(3);
+            start.copy_from_nonoverlapping([0xd83e, 0xdd80, 0].as_ptr(), 3);
+            for limit in [2, usize::MAX] {
+                assert_eq!(FString::copy_utf16_z_bounded(start, limit).unwrap(), "🦀");
+            }
+            assert!(matches!(
+                FString::copy_utf16_z_bounded(start, 1),
+                Err(FStringCopyError::LimitExceeded)
+            ));
+            boundary.sub(1).write(65);
+            assert!(matches!(
+                FString::copy_utf16_z_bounded(start, 3),
+                Err(FStringCopyError::MemoryReadFailed)
+            ));
+        }
+    }
+
+    #[test]
     fn empty_string_needs_no_allocator_and_drops_safely() {
         let string = FString::new();
         assert!(string.is_empty());
@@ -269,14 +294,6 @@ mod tests {
         assert_eq!(string.copy_to_string_bounded(buffer.len()).unwrap(), "A🦀");
         assert!(matches!(
             string.copy_to_string_bounded(buffer.len() - 1),
-            Err(FStringCopyError::LimitExceeded)
-        ));
-        assert_eq!(
-            unsafe { FString::copy_utf16_z_bounded(buffer.as_ptr(), buffer.len() - 1) }.unwrap(),
-            "A🦀"
-        );
-        assert!(matches!(
-            unsafe { FString::copy_utf16_z_bounded(buffer.as_ptr(), 1) },
             Err(FStringCopyError::LimitExceeded)
         ));
     }

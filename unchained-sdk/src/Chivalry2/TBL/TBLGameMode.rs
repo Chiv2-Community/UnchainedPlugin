@@ -9,6 +9,10 @@ use crate::Chivalry2::Engine::{AActor, AController, FUniqueNetIdRepl};
 use crate::Chivalry2::TBL::EChatType::EChatType;
 use std::ffi::c_void;
 
+unsafe impl crate::Chivalry2::Engine::UObjectType for ATBLGameMode {
+    const CLASS_NAME: &'static str = "TBLGameMode";
+}
+
 // Three borrowed fields copied by the native session-ban helper at 0x1419221d0.
 // Patch sites, not callable entries. Steam/EGS use the same instructions.
 define_pattern_resolver!(ATBLGameMode__SessionBanIdentity, [
@@ -23,24 +27,11 @@ define_pattern_resolver!(
     ["49 8D 96 A0 02 00 00 48 8D 4C 24 68 E8 ?? ?? ?? ?? 48 8D 4C 24 38 E8 ?? ?? ?? ??"]
 );
 define_pattern_resolver!(
-    ATBLGameMode__InitializePlayerIdentity,
-    ["48 89 54 24 10 48 89 4C 24 08 55 53 56 57 41 54 41 56 41 57 48 8D AC 24 60 FE FF FF 48 81 EC A0 02 00 00"]
-);
-
-define_pattern_resolver!(
     ATBLGameMode__PreLogin,
     ["4C 89 4C 24 ?? 48 89 54 24 ?? 48 89 4C 24 ?? 55 53 57 41 55"]
 );
 
 define_pattern_resolver!(ATBLGameMode__Logout, ["48 8B C4 55 56 41 54 41 57 48 8B EC"]);
-
-#[cfg(feature = "server_registration")]
-#[unchained_macros_core::runtime_bindings]
-impl ATBLGameMode {
-    /// Binary-recovered integration alias for server player identity initialization.
-    #[unchained_macros_core::bind_resolved_func(ATBLGameMode__InitializePlayerIdentity)]
-    pub unsafe fn InitializePlayerIdentity(self: *mut Self, controller: *const AController) {}
-}
 
 #[unchained_macros_core::runtime_bindings]
 #[repr(C)]

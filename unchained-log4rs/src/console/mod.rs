@@ -8,6 +8,17 @@ pub fn stdout_strips_emojis() -> bool {
 static ATTACH_STDIO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static NO_STD_OUTPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static OWN_CONSOLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FORCE_COLORED_STDOUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn force_colored_stdout() {
+    FORCE_COLORED_STDOUT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn use_ansi_stdout(target: Target) -> bool {
+    matches!(target, Target::Stdout)
+        && FORCE_COLORED_STDOUT.load(std::sync::atomic::Ordering::Relaxed)
+        && !is_console(target)
+}
 
 pub fn attach_stdio() {
     ATTACH_STDIO.store(true, std::sync::atomic::Ordering::Relaxed);

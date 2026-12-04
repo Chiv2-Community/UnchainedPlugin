@@ -9,6 +9,10 @@ define_pattern_resolver!(UEngine__SetClientTravel, [
     "40 57 48 83 EC 20 48 8B 81 58 0C 00 00 48 63 89 60 0C 00 00 48 89 6C 24 38 49 8B E8 48 89 74 24 40 4C 89 74 24 48 45 8B F1"
 ]);
 
+define_pattern_resolver!(UEngine__LastURLFromWorld, [
+    "48 83 EC 28 48 8B 81 58 0C 00 00 48 63 89 60 0C 00 00 48 8D 0C C8 48 3B C1 74 1A 0F 1F 44 00 00 4C 8B 00 49 39 90 78 02 00 00 74 22 48 83 C0 08 48 3B C1 75 EB 48 8B 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 48 05 D0 00 00 00"
+]);
+
 // Independent callers, outside the scrollback renderer. Resolve their CALL targets.
 define_custom_resolver!(UEngine__GetSmallFont, {
     BinaryMatcher::patterns(["E8 | ?? ?? ?? ?? 48 85 C0 74 ?? 49 3B 87 ?? ?? ?? ?? 74 ?? 48"])?
@@ -39,15 +43,29 @@ pub struct UEngine {
 
 #[unchained_macros_core::runtime_bindings]
 impl UEngine {
+    /// Borrows the world's last URL from its engine context.
+    /// # Safety
+    /// Call on the game thread with a live engine and a world registered with it.
+    /// Do not retain the pointer across travel or a call that can change the context.
+    #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(UEngine__LastURLFromWorld)]
+    pub unsafe fn LastURLFromWorld(
+        self: *mut Self,
+        world: *mut crate::Chivalry2::Engine::UWorld,
+    ) -> *const crate::Chivalry2::Engine::FURL {
+    }
+
     /// Borrowed NUL-terminated TCHAR URL. ETravelType is a 32-bit native enum.
-    /// Shared endpoint for native console open and non-seamless client travel.
+    /// Queues travel for the next engine tick. Both console `open` and ordinary
+    /// `APlayerController::ClientTravelInternal` reach this point, where the plugin
+    /// checks admission before travel. Seamless relative travel bypasses it.
     #[cfg(feature = "server_registration")]
     #[unchained_macros_core::bind_resolved_func(UEngine__SetClientTravel)]
     pub unsafe fn SetClientTravel(
         self: *mut Self,
         world: *mut crate::Chivalry2::Engine::UWorld,
-        url: *const u16,
-        travel_type: u32,
+        url: *const crate::Chivalry2::Engine::TCHAR,
+        travel_type: crate::Chivalry2::Engine::ETravelType,
     ) {
     }
     /// # Safety
