@@ -37,16 +37,19 @@ impl AdmissionProof {
             );
             receiver.await.ok().flatten()
         })
-        .await?;
-        if !attempt.cleanup_verified {
-            swarn!("PlayFab join-proof cleanup could not be confirmed; a public commitment may remain");
+        .await;
+        let ticket = attempt.and_then(|attempt| {
+            if !attempt.cleanup_verified {
+                swarn!("Could not confirm that temporary verification data was removed from your PlayFab account.");
+            }
+            attempt.ticket
+        });
+        if ticket.is_some() {
+            sinfo!("Received your ticket to join the server.");
+        } else {
+            swarn!("Could not get a ticket to join the server. Please try joining again.");
         }
-        sinfo!(
-            "SDK admission completed: grant={} cleanup_verified={}",
-            attempt.ticket.is_some(),
-            attempt.cleanup_verified
-        );
-        attempt.ticket
+        ticket
     }
 }
 
