@@ -3,7 +3,7 @@ use crate::unchained::{
     features::{auth::JoinRequest, server_browser::limits::JOIN_OPTIONS_STORAGE_LIMIT},
     tools::hook_globals::cli_args,
 };
-use crate::unchained::features::auth::identity::{OnlineIdentity, OnlinePlayerId};
+use crate::unchained::features::auth::identity::{OnlinePlayerId, create_player_id, playfab_identity};
 use unchained_sdk::Chivalry2::{
     Engine::{
         AActor, AController, AGameMode, AGameModeBase, APlayerController, FString, FUniqueNetIdRepl, FWeakObjectPtr,
@@ -155,8 +155,8 @@ unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result
         .map_err(|_| "Unable to read login options")?;
     let request = unsafe { JoinRequest::parse(&options) }.ok_or(crate::unchained::features::auth::UPDATE_PLUGIN)?;
     let claims = unsafe { request.consume() }?;
-    let identity = unsafe { OnlineIdentity::playfab() }.ok_or("PlayFab identity interface unavailable")?;
-    unsafe { identity.create_player_id(&claims.sub) }.ok_or("Unable to create verified PlayFab identity")
+    let identity = unsafe { playfab_identity() }.ok_or("PlayFab identity interface unavailable")?;
+    unsafe { create_player_id(&identity, &claims.sub) }.ok_or("Unable to create verified PlayFab identity")
 }
 
 unsafe fn assign_verified_identity(

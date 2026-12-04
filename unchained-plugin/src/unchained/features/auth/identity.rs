@@ -6,40 +6,45 @@ use unchained_sdk::Chivalry2::Engine::{FString, FUniqueNetId, ThreadSafeSharedPt
 const AUTH_TOKEN_CONTENT_LIMIT: usize = 8 * 1024;
 const AUTH_TOKEN_STORAGE_LIMIT: usize = AUTH_TOKEN_CONTENT_LIMIT + 1;
 
-/// Owned identity-interface handle, distinct from a unique-player-ID handle.
-/// Rust ownership wrapper; not a declaration of native object layout.
-pub(crate) struct OnlineIdentity(ThreadSafeSharedPtr<IOnlineIdentity>);
-
 /// Owned unique-player-ID handle. Keep on the game thread.
 pub(crate) type OnlinePlayerId = ThreadSafeSharedPtr<FUniqueNetId>;
 
-impl OnlineIdentity {
-    /// Get identity interface; callers must have initialized native bindings.
-    pub(crate) unsafe fn playfab() -> Option<Self> {
-        let subsystem = unsafe { playfab_subsystem() }?;
-        ThreadSafeSharedPtr::from_native_output(|out| unsafe {
-            subsystem.as_ptr().GetIdentityInterface(out);
-        }).map(Self)
+/// # Safety
+/// Call on the game thread with native bindings initialized.
+pub(crate) unsafe fn playfab_identity() -> Option<ThreadSafeSharedPtr<IOnlineIdentity>> {
+    let subsystem = unsafe { playfab_subsystem() }?;
+    ThreadSafeSharedPtr::from_native_output(|out| unsafe {
+        subsystem.as_ptr().GetIdentityInterface(out);
+    })
+}
+
+/// # Safety
+/// Call on the game thread with a live PlayFab identity interface.
+pub(super) unsafe fn auth_token(identity: &ThreadSafeSharedPtr<IOnlineIdentity>) -> Option<String> {
+    let mut text = FString::new();
+    unsafe {
+        identity.Get().GetAuthToken(&mut text, 0);
     }
-    pub(crate) unsafe fn auth_token(&self) -> Option<String> {
-        let mut text = FString::new();
-        unsafe {
-            self.0.Get().GetAuthToken(&mut text, 0);
-        }
-        text.copy_to_string_bounded(AUTH_TOKEN_STORAGE_LIMIT)
-            .ok()
-            .filter(|value| !value.is_empty())
+    text.copy_to_string_bounded(AUTH_TOKEN_STORAGE_LIMIT)
+        .ok()
+        .filter(|value| !value.is_empty())
+}
+
+/// Use the verified FString overload at +0x100 (not the byte-buffer overload).
+///
+/// # Safety
+/// Call on the game thread with a live PlayFab identity interface.
+pub(crate) unsafe fn create_player_id(
+    identity: &ThreadSafeSharedPtr<IOnlineIdentity>,
+    value: &str,
+) -> Option<OnlinePlayerId> {
+    let output = ThreadSafeSharedPtr::from_native_output(|out| unsafe {
+        identity.Get().CreateUniquePlayerId(out, &FString::from(value));
+    })?;
+    let id = output.Get();
+    if !unsafe { (*id).IsValid() } {
+        return None;
     }
-    /// Use the verified FString overload at +0x100 (not the byte-buffer overload).
-    pub(crate) unsafe fn create_player_id(&self, value: &str) -> Option<OnlinePlayerId> {
-        let output = ThreadSafeSharedPtr::from_native_output(|out| unsafe {
-            self.0.Get().CreateUniquePlayerId(out, &FString::from(value));
-        })?;
-        let id = output.Get();
-        if !unsafe { (*id).IsValid() } {
-            return None;
-        }
-        let actual = unsafe { (*id).to_native_string() };
-        (actual == value).then_some(output)
-    }
+    let actual = unsafe { (*id).to_native_string() };
+    (actual == value).then_some(output)
 }
