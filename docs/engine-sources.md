@@ -11,6 +11,10 @@
 
 ## Native ownership
 
+When reimplementing an inlined UE method, keep its native name if the behavior
+matches. Mark the Rust method `#[inline]` (`#[inline(always)]` for `FORCEINLINE`)
+and document which UE method is inlined and where it is defined.
+
 Organize native declarations by verified source/header paths.
 
 - `unchained-sdk/src/Chivalry2/Engine/`: UE **4.25-plus** headers and engine plugins.

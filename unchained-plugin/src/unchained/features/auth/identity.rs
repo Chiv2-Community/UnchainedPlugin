@@ -24,7 +24,7 @@ impl OnlineIdentity {
     pub(crate) unsafe fn auth_token(&self) -> Option<String> {
         let mut text = FString::new();
         unsafe {
-            self.0.as_ptr().GetAuthToken(&mut text, 0);
+            self.0.Get().GetAuthToken(&mut text, 0);
         }
         text.copy_to_string_bounded(AUTH_TOKEN_STORAGE_LIMIT)
             .ok()
@@ -33,9 +33,9 @@ impl OnlineIdentity {
     /// Use the verified FString overload at +0x100 (not the byte-buffer overload).
     pub(crate) unsafe fn create_player_id(&self, value: &str) -> Option<OnlinePlayerId> {
         let output = ThreadSafeSharedPtr::from_native_output(|out| unsafe {
-            self.0.as_ptr().CreateUniquePlayerId(out, &FString::from(value));
+            self.0.Get().CreateUniquePlayerId(out, &FString::from(value));
         })?;
-        let id = output.as_ptr();
+        let id = output.Get();
         if !unsafe { (*id).IsValid() } {
             return None;
         }

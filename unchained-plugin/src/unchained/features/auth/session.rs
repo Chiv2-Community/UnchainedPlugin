@@ -21,7 +21,7 @@ pub(super) unsafe fn game_session_ticket() -> Option<GameSessionTicket> {
         let interface = ThreadSafeSharedPtr::from_native_output(|out| {
             subsystem.as_ptr().GetSessionInterface(out);
         })?;
-        let session = interface.as_ptr().GetNamedSession(name).as_ref()?;
+        let session = interface.Get().GetNamedSession(name).as_ref()?;
         // PlayFab_OnMatchmakeSuccess sets InProgress before broadcasting completion.
         if session.state != EOnlineSessionState::InProgress {
             return None;

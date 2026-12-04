@@ -28,13 +28,15 @@ pub struct ThreadSafeSharedPtr<T> {
     reference: *mut ReferenceControllerView,
 }
 impl<T> ThreadSafeSharedPtr<T> {
-    /// UE `Get()`: the borrowed pointer is null for an empty handle.
-    pub fn as_ptr(&self) -> *const T {
+    /// Reimplemented because UE declares `TSharedPtr::Get` `FORCEINLINE` in `SharedPointer.h`.
+    #[inline(always)]
+    pub fn Get(&self) -> *const T {
         self.object
     }
 
-    /// UE `IsValid()` checks the object, not the reference controller.
-    pub fn is_valid(&self) -> bool {
+    /// Reimplemented because UE declares `TSharedPtr::IsValid` `FORCEINLINE` in `SharedPointer.h`.
+    #[inline(always)]
+    pub fn IsValid(&self) -> bool {
         !self.object.is_null()
     }
 
@@ -42,7 +44,7 @@ impl<T> ThreadSafeSharedPtr<T> {
     pub fn from_native_output(fill: impl FnOnce(&mut Self)) -> Option<Self> {
         let mut output = Self::default();
         fill(&mut output);
-        output.is_valid().then_some(output)
+        output.IsValid().then_some(output)
     }
 }
 impl<T> Default for ThreadSafeSharedPtr<T> {
