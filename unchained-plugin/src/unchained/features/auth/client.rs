@@ -27,7 +27,9 @@ impl AdmissionProof {
     }
 
     pub(crate) async fn request_join_ticket(self) -> Option<String> {
+        let mut used_account_proof = false;
         let attempt = playfab::issue_with_session(&self.backend, self.target, &self.account, || async {
+            used_account_proof = true;
             let (sender, receiver) = tokio::sync::oneshot::channel();
             crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread(
                 move || {
@@ -45,7 +47,11 @@ impl AdmissionProof {
             attempt.ticket
         });
         if ticket.is_some() {
-            sinfo!("Received your ticket to join the server.");
+            if used_account_proof {
+                sinfo!("PlayFab ID validated. Join token received.");
+            } else {
+                sinfo!("Join token received.");
+            }
         } else {
             swarn!("Could not get a ticket to join the server. Please try joining again.");
         }
