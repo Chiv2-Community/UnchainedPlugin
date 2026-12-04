@@ -4,7 +4,7 @@ use server_browser_client_sdk::{
     admission::AdmissionError, admission_lease::AdmissionLease, models::GameAdmissionClaims, playfab::admission_ticket,
 };
 use std::net::{IpAddr, SocketAddr};
-use unchained_sdk::Chivalry2::Engine::{FString, FURL, TCHAR};
+use unchained_sdk::Chivalry2::Engine::{ETravelType, FString, FURL, TCHAR};
 
 pub(crate) const UPDATE_PLUGIN: &str =
     "Server requires the latest security patches from the Unchained plugin. Update the plugin via the launcher.";
@@ -47,9 +47,9 @@ impl JoinRequest {
 
     /// # Safety
     /// `url` must be the live native travel string; the `parse` contract applies.
-    pub unsafe fn from_travel_url(url: *const TCHAR) -> Option<Self> {
+    pub unsafe fn read_travel_url(url: *const TCHAR) -> Option<String> {
         let raw = unsafe { FString::copy_utf16_z_bounded(url, JOIN_OPTIONS_CONTENT_LIMIT) }.ok()?;
-        unsafe { Self::parse(&raw) }
+        Self::within_budget(&raw).then_some(raw)
     }
 
     /// Parse the complete URL using native option and duplicate-key semantics.
@@ -57,33 +57,48 @@ impl JoinRequest {
     /// # Safety
     /// Native bindings and URL configuration must be ready; game-thread only.
     pub unsafe fn parse(raw: &str) -> Option<Self> {
+        unsafe { Self::resolve(raw, std::ptr::null(), ETravelType::TRAVEL_Absolute) }
+    }
+
+    /// # Safety
+    /// The parse contract applies. Relative and partial travel require a live base.
+    pub unsafe fn resolve(raw: &str, base: *const FURL, travel_type: ETravelType) -> Option<Self> {
         if !Self::within_budget(raw) {
             return None;
         }
-        let furl = unsafe { FURL::from_text(&FString::from(raw)) };
+        let furl = unsafe { FURL::resolve(base, &FString::from(raw), travel_type) };
         (furl.valid != 0).then_some(Self { furl })
     }
 
     /// Classify travel URLs; options-only host requests have no destination.
     pub fn is_local(&self) -> bool {
-        self.furl.host.is_empty()
-            || self
-                .furl
-                .host
-                .copy_to_string_bounded(HOST_STORAGE_LIMIT)
-                .ok()
-                .is_some_and(|host| host.is_empty())
+        Self::url_is_local(&self.furl)
+    }
+
+    pub fn url_is_local(url: &FURL) -> bool {
+        url.host.is_empty() || url.host.copy_to_string_bounded(HOST_STORAGE_LIMIT).is_ok_and(|host| host.is_empty())
     }
 
     pub fn target(&self) -> Option<SocketAddr> {
-        let protocol = self.furl.protocol.copy_to_string_bounded(SCHEME_STORAGE_LIMIT).ok()?;
+        Self::url_target(&self.furl)
+    }
+
+    pub fn url_target(url: &FURL) -> Option<SocketAddr> {
+        let protocol = url.protocol.copy_to_string_bounded(SCHEME_STORAGE_LIMIT).ok()?;
         if protocol != "unreal" {
             return None;
         }
-        let host = self.furl.host.copy_to_string_bounded(HOST_STORAGE_LIMIT).ok()?;
+        let host = url.host.copy_to_string_bounded(HOST_STORAGE_LIMIT).ok()?;
         let ip: IpAddr = host.parse().ok()?;
-        let port = u16::try_from(self.furl.port).ok().filter(|port| *port != 0)?;
+        let port = u16::try_from(url.port).ok().filter(|port| *port != 0)?;
         Some(SocketAddr::new(ip, port))
+    }
+
+    /// # Safety
+    /// Initialized native bindings; game-thread only.
+    pub unsafe fn has_option(&self, key: &str) -> bool {
+        let key = FString::from(key);
+        !unsafe { (&self.furl as *const FURL).GetOption(key.as_ptr(), std::ptr::null()) }.is_null()
     }
 
     /// # Safety

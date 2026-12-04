@@ -16,6 +16,8 @@ Existing ticket/name options are discarded unless they match the current native
 session's ticket and destination. Local map travel stays native.
 The engine `SetClientTravel(UWorld*, ...)` hook covers console `open` and browser
 branches without the replaced native acquisition.
+Relative and partial travel use the world's native `LastURL` to resolve the
+destination. An inherited ticket or password is not reused for fresh admission.
 Admission resumes through that binding's original trampoline. No bypass flag or
 controller-level admission interception remains. World invalidation occurs only
 when travel proceeds; seamless travel keeps its separate invalidation path.

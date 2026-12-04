@@ -121,10 +121,10 @@ impl PreparedTravel {
 unsafe fn prepare_travel(
     engine: *mut UEngine,
     world: *mut UWorld,
+    target: SocketAddr,
     request: &JoinRequest,
 ) -> Result<(PreparedTravel, AdmissionProof), &'static str> {
     let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
-    let target = request.target().ok_or("Invalid join destination")?;
     let claimed = match unsafe { request.playfab_id() }.map_err(|_| "Invalid PlayFab account")? {
         Some(account) => account.to_ascii_uppercase(),
         None => unsafe { controller_account(controller) }.ok_or("Local PlayFab account unavailable")?,
@@ -149,8 +149,13 @@ unsafe fn prepare_travel(
 }
 
 /// Suspend browser travel, never the engine thread. Credentials remain client-local.
-pub(crate) unsafe fn acquire_admission(engine: *mut UEngine, world: *mut UWorld, request: &JoinRequest) {
-    let (travel, proof) = match unsafe { prepare_travel(engine, world, request) } {
+pub(crate) unsafe fn acquire_admission(
+    engine: *mut UEngine,
+    world: *mut UWorld,
+    target: SocketAddr,
+    request: &JoinRequest,
+) {
+    let (travel, proof) = match unsafe { prepare_travel(engine, world, target, request) } {
         Ok(travel) => travel,
         Err(error) => {
             swarn!("Aborting: {error}");

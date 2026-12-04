@@ -61,7 +61,7 @@ impl FURL {
     /// `self` is uninitialized writable FURL storage. Text is terminated and
     /// readable; non-absolute travel requires a live base. Game-thread only.
     #[unchained_macros_core::bind_resolved_func(FURL__FURL)]
-    pub unsafe fn FURL(self: *mut Self, base: *mut Self, text: *const u16, travel_type: ETravelType) -> *mut Self {}
+    pub unsafe fn FURL(self: *mut Self, base: *const Self, text: *const u16, travel_type: ETravelType) -> *mut Self {}
 
     /// Replaces an existing case-insensitive option. It does not reject duplicates.
     /// # Safety
@@ -81,11 +81,15 @@ impl FURL {
     /// # Safety
     /// Native bindings and engine URL configuration must be ready; game-thread only.
     pub unsafe fn from_text(text: &FString) -> Self {
+        unsafe { Self::resolve(std::ptr::null(), text, ETravelType::TRAVEL_Absolute) }
+    }
+
+    /// # Safety
+    /// The native constructor's contract applies. The base is borrowed for this call.
+    pub unsafe fn resolve(base: *const Self, text: &FString, travel_type: ETravelType) -> Self {
         let mut output = std::mem::MaybeUninit::<Self>::uninit();
         unsafe {
-            output
-                .as_mut_ptr()
-                .FURL(std::ptr::null_mut(), text.as_ptr(), ETravelType::TRAVEL_Absolute);
+            output.as_mut_ptr().FURL(base, text.as_ptr(), travel_type);
             output.assume_init()
         }
     }
