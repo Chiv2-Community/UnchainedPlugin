@@ -4,7 +4,7 @@
 
 use crate::unchained::tools::hook_globals::globals;
 use std::ffi::c_void;
-use unchained_sdk::Chivalry2::Engine::{APlayerController, FGuid, FString};
+use unchained_sdk::Chivalry2::Engine::{APlayerController, ETravelType, FGuid, FString};
 
 #[unchained_macros_core::bind_func_detour(APlayerController::ClientTravelInternal)]
 pub(crate) unsafe fn client_travel_internal_detour(
@@ -18,7 +18,7 @@ pub(crate) unsafe fn client_travel_internal_detour(
     // Invalidate here only for the seamless path, which does not reach it.
     if cfg!(not(feature = "server_registration"))
         || crate::unchained::tools::hook_globals::cli_args().no_validate_players
-        || (seamless && travel_type == 2)
+        || (seamless && travel_type == ETravelType::TRAVEL_Relative as u8)
     {
         #[cfg(feature = "server_registration")]
         crate::unchained::features::auth::continuation::cancel_pending_admission();

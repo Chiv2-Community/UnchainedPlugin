@@ -29,9 +29,10 @@ define_pattern_resolver!(FURL__GetOption, [
 #[unchained_macros_core::runtime_bindings]
 #[repr(u32)]
 pub enum ETravelType {
-    TRAVEL_Absolute,
-    TRAVEL_Partial,
-    TRAVEL_Relative,
+    TRAVEL_Absolute = 0,
+    TRAVEL_Partial = 1,
+    TRAVEL_Relative = 2,
+    TRAVEL_MAX = 3,
 }
 
 #[unchained_macros_core::runtime_bindings]

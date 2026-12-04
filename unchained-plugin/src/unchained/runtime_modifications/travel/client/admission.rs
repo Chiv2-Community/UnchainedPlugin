@@ -7,7 +7,7 @@ use crate::unchained::{
     tools::hook_globals::{cli_args, globals},
 };
 use unchained_sdk::Chivalry2::{
-    Engine::{FString, UEngine, UWorld},
+    Engine::{ETravelType, FString, UEngine, UWorld},
     TBL::ATBLPlayerController,
 };
 
@@ -21,7 +21,7 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
     match unsafe { JoinRequest::from_travel_url(url) } {
         None => return,
         Some(request) if request.is_local() => {}
-        Some(_) if crate::NATIVE_READY.get() != Some(&true) || world.is_null() || travel_type > 2 => return,
+        Some(_) if crate::NATIVE_READY.get() != Some(&true) || world.is_null() || travel_type >= ETravelType::TRAVEL_MAX as u32 => return,
         Some(request) if unsafe { request.matches_native_session() } => {}
         Some(request) => {
             return unsafe { acquire_admission(engine, world, &request) };
