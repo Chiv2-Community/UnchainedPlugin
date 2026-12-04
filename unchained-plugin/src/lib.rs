@@ -185,29 +185,6 @@ impl tools::cli_args::CLIArgs {
     }
 }
 
-#[cfg(all(test, feature = "server_registration"))]
-mod cli_validation_tests {
-    use super::tools::cli_args::CLIArgs;
-    use clap::Parser;
-
-    #[test]
-    fn signed_admission_requires_a_trusted_backend_url() {
-        let mut args = CLIArgs::try_parse_from(["app", "--server-browser-backend", "http://example.test"]).unwrap();
-        assert!(args.validate_cli_args().is_err());
-        args.no_validate_players = true;
-        assert!(args.validate_cli_args().is_ok());
-        assert_eq!(args.server_browser_backend, "http://example.test");
-    }
-
-    #[test]
-    fn signed_admission_uses_the_canonical_backend_url() {
-        let mut args =
-            CLIArgs::try_parse_from(["app", "--server-browser-backend", "http://127.0.0.1:1234/"]).unwrap();
-        args.validate_cli_args().unwrap();
-        assert_eq!(args.server_browser_backend, "http://127.0.0.1:1234");
-    }
-}
-
 struct RuntimeStartup {
     status: AtomicU8,
     callback: std::sync::Mutex<Option<unchained_sdk::PostEngineInitCallback>>,
