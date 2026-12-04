@@ -3,7 +3,7 @@ use crate::unchained::{
     features::{auth::JoinRequest, server_browser::limits::JOIN_OPTIONS_STORAGE_LIMIT},
     tools::hook_globals::cli_args,
 };
-use unchained_sdk::interop::playfab::identity::{OnlineIdentity, OnlinePlayerId};
+use crate::unchained::features::auth::identity::{OnlineIdentity, OnlinePlayerId};
 use unchained_sdk::Chivalry2::{
     Engine::{
         AActor, AController, AGameMode, AGameModeBase, APlayerController, FString, FUniqueNetIdRepl, FWeakObjectPtr,

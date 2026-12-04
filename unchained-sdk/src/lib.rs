@@ -8,8 +8,6 @@ extern crate unchained_macros_patternsleuth;
 pub mod Chivalry2;
 mod blueprints;
 mod bootstrap;
-#[cfg(feature = "server_registration")]
-pub mod interop;
 pub use bootstrap::{initialize, PostEngineInitCallback};
 pub mod platform;
 pub use platform::{current_platform, PlatformType, PLATFORM};
