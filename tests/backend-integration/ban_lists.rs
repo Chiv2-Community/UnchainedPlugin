@@ -249,7 +249,7 @@ fn drop_drains_queued_writes_even_during_brief_lock_contention() {
     let dir = tempfile::tempdir().unwrap();
     let store = BanStore::start(dir.path().into(), "A").unwrap();
     store.flush(Duration::from_secs(3)).unwrap();
-    let lock = files::lock(dir.path()).unwrap();
+    let lock = files::lock(dir.path(), "A.ljson").unwrap();
     store.ban(ban("ABC")).unwrap();
     thread::scope(|scope| {
         let dropped = scope.spawn(move || drop(store));
@@ -258,6 +258,16 @@ fn drop_drains_queued_writes_even_during_brief_lock_contention() {
         dropped.join().unwrap();
     });
     assert_eq!(files::read(dir.path()).unwrap().files["A.ljson"].len(), 1);
+}
+
+#[test]
+fn a_locked_suffix_allows_refresh_and_other_writers() {
+    let dir = tempfile::tempdir().unwrap();
+    let change = files::Change::Ban(ban("ABC"));
+    let _lock = files::lock(dir.path(), "A.ljson").unwrap();
+    assert!(files::update(dir.path(), "A.ljson", std::slice::from_ref(&change)).is_err());
+    files::update(dir.path(), "B.ljson", &[change]).unwrap();
+    assert_eq!(files::update(dir.path(), "A.ljson", &[]).unwrap().entries.len(), 1);
 }
 
 #[test]

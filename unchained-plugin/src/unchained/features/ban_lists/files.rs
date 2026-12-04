@@ -1,7 +1,7 @@
-//! Atomic LJSON updates serialized across processes by one directory lock.
+//! Atomic LJSON replacements serialized per destination file.
 use super::model::{Ban, BanKey, ForcedExpiration};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     ops::Range,
@@ -62,17 +62,17 @@ pub fn filename(suffix: &str) -> Result<String, String> {
     Ok(format!("{suffix}.ljson"))
 }
 
-pub fn lock(directory: &Path) -> Result<File, String> {
-    fs::create_dir_all(directory).map_err(|_| "Cannot create ban-list directory")?;
+pub fn lock(directory: &Path, name: &str) -> Result<File, String> {
+    // Atomic replacement changes the data file's identity. Keep its lock at a stable path.
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(directory.join(".ban-lists.lock"))
+        .open(directory.join(format!("{name}.lock")))
         .map_err(|_| "Cannot open ban-list lock")?;
     file.try_lock()
-        .map_err(|_| "Ban-list directory is locked by another writer")?;
+        .map_err(|_| format!("Ban list {name} is locked by another writer"))?;
     Ok(file)
 }
 
@@ -270,26 +270,50 @@ fn write(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn update(directory: &Path, own_file: &str, changes: &[Change]) -> Result<Updated, String> {
-    let _lock = lock(directory)?;
+    let mut targets = BTreeSet::new();
+    if changes.iter().any(|change| matches!(change, Change::Ban(_))) {
+        targets.insert(own_file.to_owned());
+    }
+    if changes.iter().any(|change| matches!(change, Change::Unban { .. })) {
+        let snapshot = read(directory)?;
+        let mut proposed = snapshot.files.clone();
+        apply(&mut proposed, own_file, changes);
+        targets.extend(proposed.into_iter().filter_map(|(name, bans)| {
+            (snapshot.files.get(&name) != Some(&bans)).then_some(name)
+        }));
+    }
+    let _locks = targets.iter().map(|name| lock(directory, name)).collect::<Result<Vec<_>, _>>()?;
+    // Plan again under the locks so another writer's changes aren't overwritten.
     let original = read(directory)?;
+    if changes.is_empty() {
+        return Ok(Updated { entries: entries(&original.files), warnings: original.warnings });
+    }
     let mut next = original.files.clone();
     apply(&mut next, own_file, changes);
     if next.len() > MAX_FILES || next.values().map(Vec::len).sum::<usize>() > MAX_ENTRIES {
         return Err("Ban-list capacity exceeded".into());
     }
     // Validate every output before replacing any file.
-    let encoded: BTreeMap<_, _> = next
-        .iter()
-        .map(|(name, bans)| encode(bans, original.sources.get(name)).map(|bytes| (name, bytes)))
-        .collect::<Result<_, _>>()?;
-    let total_bytes: u64 = encoded.values().map(|bytes| bytes.len() as u64).sum();
+    let mut encoded = BTreeMap::new();
+    let mut total_bytes = 0u64;
+    for (name, bans) in &next {
+        let source = original.sources.get(name);
+        if original.files.get(name) == Some(bans) {
+            total_bytes += source.map_or(0, |s| s.bytes.len() as u64);
+        } else {
+            if !targets.contains(name) {
+                return Err("Ban-list targets changed; retry required".into());
+            }
+            let bytes = encode(bans, source)?;
+            total_bytes += bytes.len() as u64;
+            encoded.insert(name, bytes);
+        }
+    }
     if total_bytes > MAX_DIRECTORY_BYTES {
         return Err("Ban-list directory exceeds size limit".into());
     }
-    for (name, bans) in &next {
-        if original.files.get(name) != Some(bans) {
-            write(directory, name, &encoded[name])?;
-        }
+    for (name, bytes) in encoded {
+        write(directory, name, &bytes)?;
     }
     Ok(Updated {
         entries: entries(&next),
