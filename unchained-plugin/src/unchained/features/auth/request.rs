@@ -27,7 +27,9 @@ impl JoinRequest {
     /// # Safety
     /// The parse contract applies. Relative and partial travel require a live base.
     pub unsafe fn resolve(raw: &str, base: *const FURL, travel_type: ETravelType) -> Option<Self> {
-        if !Self::within_budget(raw) {
+        if !Self::within_budget(raw)
+            || (!matches!(travel_type, ETravelType::TRAVEL_Absolute) && base.is_null())
+        {
             return None;
         }
         let furl = unsafe { FURL::resolve(base, &FString::from(raw), travel_type) };
