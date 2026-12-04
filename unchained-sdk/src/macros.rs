@@ -1,20 +1,23 @@
 //! SDK macros.
 //!
 //! Use `#[unchained_sdk::macros::require_game_thread]` on functions that return
-//! `()`, or `unchained_sdk::require_game_thread!(fallback)` inline.
+//! `()`, or `unchained_sdk::macros::require_game_thread_or_return!(fallback)` inline.
 
 pub use unchained_sdk_proc_macros::require_game_thread;
 
 /// Log an error and return the supplied value if not on the game thread.
 ///
-/// `require_game_thread!(None, "Session lookup skipped.");`
+/// `require_game_thread_or_return!(None, "Session lookup skipped.");`
+pub use crate::__require_game_thread_or_return as require_game_thread_or_return;
+
+#[doc(hidden)]
 #[macro_export]
-macro_rules! require_game_thread {
+macro_rules! __require_game_thread_or_return {
     ($abort:expr $(,)?) => {
-        $crate::require_game_thread!($abort, "Aborting function call.");
+        $crate::macros::require_game_thread_or_return!($abort, "Aborting function call.");
     };
     ($abort:expr, $message:literal $(, $args:expr)* $(,)?) => {
-        $crate::require_game_thread!(@check $abort, concat!("must run on game thread. ", $message) $(, $args)*);
+        $crate::macros::require_game_thread_or_return!(@check $abort, concat!("must run on game thread. ", $message) $(, $args)*);
     };
     (@check $abort:expr, $message:expr $(, $args:expr)*) => {
         if !$crate::interop::engine::thread::is_game_thread() {

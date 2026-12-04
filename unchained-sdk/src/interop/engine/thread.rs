@@ -37,7 +37,7 @@ mod tests {
     }
 
     fn guarded_value() -> Option<u8> {
-        crate::require_game_thread!(None, "Lookup {} skipped.", 1);
+        crate::macros::require_game_thread_or_return!(None, "Lookup {} skipped.", 1);
         Some(42)
     }
 

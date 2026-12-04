@@ -6,7 +6,7 @@ pub fn require_game_thread(args: TokenStream, item: TokenStream) -> TokenStream 
     if !args.is_empty() {
         return syn::Error::new(
             proc_macro2::Span::call_site(),
-            "use require_game_thread! for a custom return value",
+            "use require_game_thread_or_return! for a custom return value",
         )
         .to_compile_error()
         .into();
@@ -15,7 +15,7 @@ pub fn require_game_thread(args: TokenStream, item: TokenStream) -> TokenStream 
     function.block.stmts.insert(
         0,
         syn::parse_quote! {
-            ::unchained_sdk::require_game_thread!(@check (), "this function must run on the game thread. Aborting function call.");
+            ::unchained_sdk::macros::require_game_thread_or_return!(@check (), "this function must run on the game thread. Aborting function call.");
         },
     );
     quote::quote!(#function).into()
