@@ -3,7 +3,7 @@
 //! Native source unavailable; these are sparse binary-recovered views.
 use super::IdentityInterop::{playfab_subsystem, OnlineSharedPtr};
 use super::OnlineSessionInterfacePlayFab::FOnlineSessionPlayFab;
-use crate::Chivalry2::Engine::{FName, FString, GMalloc};
+use crate::Chivalry2::Engine::{FName, FString};
 use crate::Chivalry2::Plugins::OnlineSubsystem::OnlineSubsystemTypes::EOnlineSessionState;
 
 // UTF-16 storage units, including the terminator.
@@ -63,30 +63,9 @@ pub struct GetJoinTicketPostResponse {
     _opaque: [u8; 0],
 }
 
-#[unchained_macros_core::runtime_bindings]
-#[rust_ctables::cpp_struct]
-pub struct JoinTicketDelegateInstance {
-    #[vtable(
-        offset(0x10);
-        GetBoundProgramCounterForTimerManager(self: *const Self) -> u64;
-        offset(0x38);
-        Destructor(self: *mut Self, deleting: u8) -> *mut Self;
-        CreateCopy(self: *const Self, output: *mut JoinTicketDelegate);
-        offset(0x50);
-        ExecuteIfSafe(self: *const Self, response: *const GetJoinTicketPostResponse) -> bool;
-    )]
-    vtable: *const (),
-}
-
-/// Native FDelegateBase storage for void(const GetJoinTicketPostResponse&).
-#[unchained_macros_core::runtime_bindings]
-#[repr(C)]
-#[derive(Default)]
-pub struct JoinTicketDelegate {
-    instance: *mut JoinTicketDelegateInstance,
-    allocation_units: i32,
-    _padding: i32,
-}
+/// UE unicast completion with signature `void(const GetJoinTicketPostResponse&)`.
+pub type JoinTicketDelegate =
+    crate::Chivalry2::Engine::Runtime::Core::Delegates::TDelegateOneRef<GetJoinTicketPostResponse>;
 
 // Payload of the session's thread-safe SP-method specialization, not arbitrary delegates.
 #[repr(C)]
@@ -114,24 +93,19 @@ impl JoinTicketDelegate {
     /// # Safety
     /// Live native delegate from GetPost_GetJoinTicket; game-thread only.
     pub unsafe fn copy_session_join(&self) -> Option<Self> {
-        if self.instance.is_null() {
-            return None;
-        }
         let expected = FOnlineSessionPlayFab::__UNCHAINED_TARGET_OnGetJoinTicket
             .binding()
             .entry_address()?;
-        if unsafe { self.instance.GetBoundProgramCounterForTimerManager() } != expected.get() as u64 {
+        if unsafe { self.bound_program_counter() }? != expected.get() as u64 {
             return None;
         }
-        let mut copy = Self::default();
-        unsafe { self.instance.CreateCopy(&mut copy) };
-        (!copy.instance.is_null()).then_some(copy)
+        unsafe { self.create_copy() }
     }
 
     /// # Safety
     /// A copy returned by copy_session_join; game-thread only.
     pub unsafe fn destination(&self) -> Option<(String, u16)> {
-        let capture = unsafe { self.instance.cast::<SessionJoinCapture>().as_ref() }?;
+        let capture = unsafe { self.instance_ptr().cast::<SessionJoinCapture>().as_ref() }?;
         if capture.local_user != 0 {
             return None;
         }
@@ -152,21 +126,7 @@ impl JoinTicketDelegate {
             _content: [0; 0x3c],
             ticket: ticket.map(FString::from).unwrap_or_default(),
         };
-        unsafe {
-            self.instance
-                .ExecuteIfSafe((&fields as *const JoinTicketResultFields).cast())
-        }
-    }
-}
-
-impl Drop for JoinTicketDelegate {
-    fn drop(&mut self) {
-        if !self.instance.is_null() {
-            unsafe {
-                self.instance.Destructor(0);
-                GMalloc.read().Free(self.instance.cast());
-            }
-        }
+        unsafe { self.execute_if_safe((&fields as *const JoinTicketResultFields).cast()) }
     }
 }
 
