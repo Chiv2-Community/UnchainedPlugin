@@ -1,9 +1,8 @@
 //! Acquire a signed ticket using the local PlayFab session.
-use super::JoinRequest;
+use super::{JoinRequest, PLAYFAB_SUBSYSTEM};
 use crate::unchained::tools::hook_globals::{cli_args, globals};
 use server_browser_client_sdk::playfab;
 use std::net::SocketAddr;
-use super::identity::PlayfabIdentity;
 use unchained_sdk::Chivalry2::{
     Engine::{AController, APlayerController, UGameplayStatics, UObjectType},
     TBL::ATBLPlayerState,
@@ -33,7 +32,9 @@ impl AdmissionProof {
             let (sender, receiver) = tokio::sync::oneshot::channel();
             crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread(
                 move || {
-                    let token = unsafe { PlayfabIdentity::get().and_then(|identity| identity.get_playfab_auth_token()) };
+                    let token = PLAYFAB_SUBSYSTEM.with(|playfab| unsafe {
+                        playfab.get_identity()?.get_playfab_auth_token()
+                    });
                     let _ = sender.send(token);
                 },
             );

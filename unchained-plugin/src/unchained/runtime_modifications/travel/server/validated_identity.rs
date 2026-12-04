@@ -1,12 +1,12 @@
 //! Synchronous login authority and account-scoped native reconnects.
 use crate::unchained::{
     features::{
-        auth::{JoinRequest, host::{self, AdmissionCheck, VerifiedAccount}},
+        auth::{JoinRequest, PLAYFAB_SUBSYSTEM, host::{self, AdmissionCheck, VerifiedAccount}},
         server_browser::{AUTH_UNAVAILABLE, limits::JOIN_OPTIONS_STORAGE_LIMIT},
     },
     tools::hook_globals::{cli_args, globals},
 };
-use crate::unchained::features::auth::identity::{OnlinePlayerId, PlayfabIdentity};
+use crate::unchained::features::auth::identity::OnlinePlayerId;
 use unchained_sdk::Chivalry2::{
     Engine::{
         AActor, AController, AGameMode, AGameModeBase, APlayerController, FString, FUniqueNetIdRepl, FWeakObjectPtr,
@@ -151,8 +151,10 @@ unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result
         .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
         .map_err(|_| "Unable to read login options")?;
     let account = unsafe { check_admission(&options, AdmissionCheck::Consume) }?;
-    let identity = unsafe { PlayfabIdentity::get() }.ok_or("PlayFab identity interface unavailable")?;
-    unsafe { identity.create_playfab_player_id(account.as_str()) }.ok_or("Unable to create verified PlayFab identity")
+    PLAYFAB_SUBSYSTEM.with(|playfab| unsafe {
+        let identity = playfab.get_identity().ok_or("PlayFab identity interface unavailable")?;
+        identity.create_playfab_player_id(account.as_str()).ok_or("Unable to create verified PlayFab identity")
+    })
 }
 
 pub(super) unsafe fn check_admission(options: &str, phase: AdmissionCheck) -> Result<VerifiedAccount, &'static str> {

@@ -1,5 +1,4 @@
-//! PlayFab selection and owned account handles for UE online interfaces.
-use super::playfab_subsystem;
+//! Owned PlayFab identity interface and player ID handles.
 use unchained_sdk::Chivalry2::Engine::Plugins::Online::OnlineSubsystem::Interfaces::OnlineIdentityInterface::IOnlineIdentity;
 use unchained_sdk::Chivalry2::Engine::{FString, FUniqueNetId, ThreadSafeSharedPtr};
 // UTF-16 units; native storage includes the terminator.
@@ -15,14 +14,8 @@ pub(crate) struct PlayfabIdentity {
 }
 
 impl PlayfabIdentity {
-    /// # Safety
-    /// Call on the game thread with native bindings initialized.
-    pub(crate) unsafe fn get() -> Option<Self> {
-        let subsystem = unsafe { playfab_subsystem() }?;
-        let interface = ThreadSafeSharedPtr::from_native_output(|out| unsafe {
-            subsystem.as_ptr().GetIdentityInterface(out);
-        })?;
-        Some(Self { interface })
+    pub(super) fn new(interface: ThreadSafeSharedPtr<IOnlineIdentity>) -> Self {
+        Self { interface }
     }
 
     /// # Safety
