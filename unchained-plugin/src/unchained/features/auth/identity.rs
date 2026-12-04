@@ -11,13 +11,7 @@ const AUTH_TOKEN_STORAGE_LIMIT: usize = AUTH_TOKEN_CONTENT_LIMIT + 1;
 pub(crate) struct OnlineIdentity(ThreadSafeSharedPtr<IOnlineIdentity>);
 
 /// Owned unique-player-ID handle. Keep on the game thread.
-pub(crate) struct OnlinePlayerId(ThreadSafeSharedPtr<FUniqueNetId>);
-
-impl OnlinePlayerId {
-    pub(crate) fn as_shared_ptr(&self) -> &ThreadSafeSharedPtr<FUniqueNetId> {
-        &self.0
-    }
-}
+pub(crate) type OnlinePlayerId = ThreadSafeSharedPtr<FUniqueNetId>;
 
 impl OnlineIdentity {
     /// Get identity interface; callers must have initialized native bindings.
@@ -51,6 +45,6 @@ impl OnlineIdentity {
             return None;
         }
         let actual = unsafe { id.to_native_string() };
-        (actual == value).then_some(OnlinePlayerId(output))
+        (actual == value).then_some(output)
     }
 }

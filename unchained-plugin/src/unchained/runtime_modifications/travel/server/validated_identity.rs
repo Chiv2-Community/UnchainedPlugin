@@ -169,7 +169,7 @@ unsafe fn assign_verified_identity(
     unsafe {
         state
             .cast::<ATBLPlayerState>()
-            .SetPlayFabOSSUniqueId(id.as_shared_ptr())
+            .SetPlayFabOSSUniqueId(id)
     };
     Ok(())
 }
