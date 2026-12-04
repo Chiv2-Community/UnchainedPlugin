@@ -1,6 +1,5 @@
 //! Native source: <https://github.com/EpicGames/UnrealEngine/blob/4.25-plus/Engine/Source/Runtime/Engine/Classes/GameFramework/GameModeBase.h>.
 
-#[cfg(feature = "server_registration")]
 use crate::Chivalry2::Engine::{APlayerController, FString, FUniqueNetIdRepl, UPlayer};
 
 define_pattern_resolver!(AGameModeBase__Login, [
@@ -14,7 +13,6 @@ pub struct AGameModeBase {
     _opaque: [u8; 0],
 }
 
-#[cfg(feature = "server_registration")]
 #[unchained_macros_core::runtime_bindings]
 impl AGameModeBase {
     /// Borrowed inputs and writable FString error output; game-thread only.

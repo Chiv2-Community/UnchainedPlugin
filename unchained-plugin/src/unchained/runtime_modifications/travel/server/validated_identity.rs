@@ -7,13 +7,12 @@ use crate::unchained::features::auth::identity::{OnlinePlayerId, PlayfabIdentity
 use unchained_sdk::Chivalry2::{
     Engine::{
         AActor, AController, AGameMode, AGameModeBase, APlayerController, FString, FUniqueNetIdRepl, FWeakObjectPtr,
-        GUObjectArray, TArray, ULocalPlayer, UNetConnection, UObject, UObjectType, UPlayer,
+        GUObjectArray, TArray, UNetConnection, UObject, UObjectType, UPlayer,
     },
     TBL::{ATBLPlayerController, ATBLPlayerState},
 };
 
-#[unchained_macros_core::bind_func_detour(AGameModeBase::Login, || !cli_args().no_validate_players)]
-unsafe fn authorize_login(
+pub(super) unsafe fn authorize_login(
     mode: *mut AGameModeBase,
     player: *mut UPlayer,
     remote_role: u32,
@@ -26,10 +25,6 @@ unsafe fn authorize_login(
         .and_then(|o| o.copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT).ok())
         .map(|s| super::connections::trace_account(&s))
         .unwrap_or_else(|| "<unavailable>".into()));
-    // Local players/bots do not cross the network admission boundary.
-    if player.is_null() || unsafe { ULocalPlayer::from_ptr(player) }.is_some() {
-        return unsafe { mode.Login(player, remote_role, portal, options, unique_id, error) };
-    }
     let id = match unsafe { prepare_login(player, options) } {
         Ok(id) => id,
         Err(reason) => {
@@ -52,7 +47,6 @@ unsafe fn authorize_login(
         unsafe { controller.cast::<AActor>().Destroy(false, true) };
         return std::ptr::null_mut();
     }
-    sinfo!("Player connected with a validated admission token");
     controller
 }
 

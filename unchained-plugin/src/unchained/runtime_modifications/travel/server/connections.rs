@@ -12,6 +12,9 @@ use unchained_sdk::Chivalry2::Engine::FStringCopyError;
 use unchained_sdk::Chivalry2::Engine::FUniqueNetIdRepl;
 use unchained_sdk::Chivalry2::Engine::PlayerFlags;
 use unchained_sdk::Chivalry2::Engine::Runtime::Engine::Engine::GameEngine::AllowAlternateBackend;
+use unchained_sdk::Chivalry2::Engine::{AGameModeBase, APlayerController, UNetConnection, UObjectType, UPlayer};
+#[cfg(feature = "server_registration")]
+use unchained_sdk::Chivalry2::Engine::ULocalPlayer;
 use unchained_sdk::Chivalry2::TBL::ATBLGameMode;
 
 #[register_patch(AllowAlternateBackend)]
@@ -41,15 +44,45 @@ pub(crate) unsafe fn pre_login_detour(
     }
 
     unsafe { this.PreLogin(options, address, unique_id, error_message) };
-    if unsafe { error_message.as_ref() }.is_some_and(|error| !error.is_empty()) {
-        return;
-    }
+}
 
-    let display_name = resolve_player_display_name(&options_string);
-    sinfo!("Player '{}' joined", display_name);
-    EVENT_SYSTEM
-        .game_event_publisher
-        .publish(GameEvent::JoinEvent(Join { name: display_name }));
+#[unchained_macros_core::bind_func_detour(AGameModeBase::Login)]
+unsafe fn login_detour(
+    mode: *mut AGameModeBase,
+    player: *mut UPlayer,
+    remote_role: u32,
+    portal: *const FString,
+    options: *const FString,
+    unique_id: *const FUniqueNetIdRepl,
+    error: *mut FString,
+) -> *mut APlayerController {
+    let network_player = unsafe { UNetConnection::from_ptr(player) }.is_some();
+    #[cfg(feature = "server_registration")]
+    let controller = if !cli_args().no_validate_players
+        && !player.is_null()
+        && unsafe { ULocalPlayer::from_ptr(player) }.is_none()
+    {
+        unsafe { super::validated_identity::authorize_login(mode, player, remote_role, portal, options, unique_id, error) }
+    } else {
+        unsafe { mode.Login(player, remote_role, portal, options, unique_id, error) }
+    };
+    #[cfg(not(feature = "server_registration"))]
+    let controller = unsafe { mode.Login(player, remote_role, portal, options, unique_id, error) };
+
+    if !controller.is_null()
+        && !unsafe { error.as_ref() }.is_some_and(|value| !value.is_empty())
+        && network_player
+    {
+        let display_name = resolve_player_name_from_controller(controller.cast())
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "Unknown (login name unavailable)".to_string());
+        sinfo!("Player '{}' joined", display_name);
+        EVENT_SYSTEM
+            .game_event_publisher
+            .publish(GameEvent::JoinEvent(Join { name: display_name }));
+    }
+    controller
 }
 
 #[unchained_macros_core::bind_func_detour(ATBLGameMode::Logout)]
@@ -66,7 +99,7 @@ pub(crate) unsafe fn logout_detour(this: *mut ATBLGameMode, exiting_player: *mut
         return unsafe { this_ptr.Logout(exiting_player) };
     }
 
-    let leave_name = match resolve_leave_name_from_controller(exiting_player) {
+    let leave_name = match resolve_player_name_from_controller(exiting_player) {
         Ok(None) => {
             swarn!("Player is a bot; skipping leave event");
             return unsafe { this_ptr.Logout(exiting_player) };
@@ -114,44 +147,31 @@ pub(super) fn trace_account(options: &str) -> String {
         .unwrap_or_else(|| "<unavailable>".into())
 }
 
-fn resolve_player_display_name(options: &str) -> String {
-    use unchained_sdk::Chivalry2::Engine::UGameplayStatics;
-    let lookup = |key: &str| {
-        unsafe { UGameplayStatics::parse_option(FString::from(options), &FString::from(key)) }
-            .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
-            .ok()
-            .filter(|value| !value.is_empty())
-    };
-    lookup("Name")
-        .or_else(|| lookup("PlayFabId"))
-        .unwrap_or_else(|| "Error: Player name and identifier unknown".to_string())
-}
-
 #[derive(Debug, Clone, Copy)]
-enum LeaveNameResolutionError {
+enum PlayerNameResolutionError {
     NullController,
     NullPlayerState,
     PlayerNameCopyFailed(FStringCopyError),
     EmptyPlayerName,
 }
 
-impl LeaveNameResolutionError {
+impl PlayerNameResolutionError {
     fn as_str(self) -> &'static str {
         match self {
-            LeaveNameResolutionError::NullController => "Logout received null AController pointer",
-            LeaveNameResolutionError::NullPlayerState => "Logout controller had null PlayerState pointer",
-            LeaveNameResolutionError::PlayerNameCopyFailed(error) => error.as_str(),
-            LeaveNameResolutionError::EmptyPlayerName => "Logout PlayerState name was empty",
+            Self::NullController => "Missing AController",
+            Self::NullPlayerState => "Controller has no PlayerState",
+            Self::PlayerNameCopyFailed(error) => error.as_str(),
+            Self::EmptyPlayerName => "PlayerState name was empty",
         }
     }
 }
 
-fn resolve_leave_name_from_controller(
-    exiting_player: *mut AController,
-) -> Result<Option<String>, LeaveNameResolutionError> {
-    let controller = unsafe { exiting_player.as_ref() }.ok_or(LeaveNameResolutionError::NullController)?;
+fn resolve_player_name_from_controller(
+    player: *mut AController,
+) -> Result<Option<String>, PlayerNameResolutionError> {
+    let controller = unsafe { player.as_ref() }.ok_or(PlayerNameResolutionError::NullController)?;
 
-    let player_state = unsafe { controller.player_state.as_ref() }.ok_or(LeaveNameResolutionError::NullPlayerState)?;
+    let player_state = unsafe { controller.player_state.as_ref() }.ok_or(PlayerNameResolutionError::NullPlayerState)?;
 
     if player_state.player_flags.contains(PlayerFlags::IS_A_BOT) {
         return Ok(None);
@@ -160,10 +180,10 @@ fn resolve_leave_name_from_controller(
     let display_name = player_state
         .player_name_private
         .copy_to_string()
-        .map_err(LeaveNameResolutionError::PlayerNameCopyFailed)?;
+        .map_err(PlayerNameResolutionError::PlayerNameCopyFailed)?;
 
     if display_name.trim().is_empty() {
-        Err(LeaveNameResolutionError::EmptyPlayerName)
+        Err(PlayerNameResolutionError::EmptyPlayerName)
     } else {
         Ok(Some(display_name))
     }
