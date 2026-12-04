@@ -25,7 +25,7 @@ unsafe fn get_join_ticket_detour(
         return result;
     }
     // Native caller checks for an empty request and reports join failure itself.
-    unsafe { result.cast::<[usize; 2]>().write([0; 2]) };
+    unsafe { result.write(TSharedPtrIHttpRequest::empty()) };
     if let Err(error) = unsafe { start_join(api, result, request, delegate) } {
         swarn!("Aborting: {error}");
     }
@@ -54,7 +54,7 @@ unsafe fn start_join(
         continuation::start_native(proof, delegate, || {
             // The caller requires a request handle; never submit this request.
             api.CreateHttpRequest(result, request);
-            *result.cast::<usize>() != 0
+            (*result).IsValid()
         });
     }
     Ok(())
@@ -67,26 +67,26 @@ mod tests {
     #[test]
     fn rejected_native_join_cancels_travel_until_cleanup() {
         continuation::tests::assert_travel_cancelled_until_cleanup(|| {
-            let mut result = [usize::MAX; 2];
+            let mut result = std::mem::MaybeUninit::<TSharedPtrIHttpRequest>::uninit();
             unsafe {
                 get_join_ticket_detour(
                     std::ptr::null_mut(),
-                    result.as_mut_ptr().cast(),
+                    result.as_mut_ptr(),
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                 );
             }
-            assert_eq!(result, [0; 2]);
+            assert!(!unsafe { result.assume_init() }.IsValid());
         });
     }
 
     #[test]
     fn preparation_rejects_null_inputs_before_native_access() {
-        let mut output = [0usize; 2];
+        let mut output = TSharedPtrIHttpRequest::empty();
         let result = unsafe {
             start_join(
                 std::ptr::null_mut(),
-                output.as_mut_ptr().cast(),
+                &mut output,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
             )

@@ -6,7 +6,30 @@ use std::ffi::c_void;
 pub type TSharedRefIHttpRequest = c_void; // TSharedRef<IHttpRequest, 0>
 
 #[unchained_macros_core::runtime_bindings]
-pub type TSharedPtrIHttpRequest = c_void; // TSharedPtr<IHttpRequest, 0>
+#[repr(C)]
+pub struct TSharedPtrIHttpRequest {
+    object: *mut c_void,
+    reference: *mut c_void,
+}
+
+impl TSharedPtrIHttpRequest {
+    /// Empty return storage for `TSharedPtr<IHttpRequest, 0>`. The native caller
+    /// owns the result and destroys it if populated.
+    pub const fn empty() -> Self {
+        Self {
+            object: std::ptr::null_mut(),
+            reference: std::ptr::null_mut(),
+        }
+    }
+
+    /// Reimplemented because UE declares `TSharedPtr::IsValid` `FORCEINLINE`.
+    #[inline(always)]
+    pub fn IsValid(&self) -> bool {
+        !self.object.is_null()
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<TSharedPtrIHttpRequest>() == 0x10);
 
 use std::sync::atomic::{AtomicI32, Ordering};
 

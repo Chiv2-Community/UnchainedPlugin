@@ -7,7 +7,7 @@ use crate::unchained::{
 use std::{cell::RefCell, net::SocketAddr};
 use unchained_sdk::Chivalry2::{
     Engine::{ETravelType, FWeakObjectPtr, GUObjectArray, UEngine, UGameplayStatics, UObjectBase, UWorld},
-    Plugins::OnlineSubsystemPlayFab::OpenAPIMerged::OpenAPIClientApi::JoinTicketDelegate,
+    Plugins::OnlineSubsystemPlayFab::OnlineSessionInterfacePlayFab::SessionJoinDelegate,
 };
 
 thread_local! {
@@ -29,7 +29,7 @@ enum Pending {
     #[default]
     Idle,
     Travel(PreparedTravel),
-    Native(JoinTicketDelegate),
+    Native(SessionJoinDelegate),
     // The SDK still needs to finish cleaning up this account's proof.
     Cancelled,
 }
@@ -49,7 +49,7 @@ impl Pending {
 
 pub(crate) unsafe fn start_native(
     proof: AdmissionProof,
-    delegate: JoinTicketDelegate,
+    delegate: SessionJoinDelegate,
     create_request: impl FnOnce() -> bool,
 ) {
     if !Pending::Native(delegate).reserve() {

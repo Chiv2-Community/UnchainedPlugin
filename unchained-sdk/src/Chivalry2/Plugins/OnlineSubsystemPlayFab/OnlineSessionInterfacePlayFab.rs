@@ -56,6 +56,9 @@ use super::OpenAPIMerged::{
 };
 
 #[cfg(feature = "server_registration")]
+pub use session_join::SessionJoinDelegate;
+
+#[cfg(feature = "server_registration")]
 mod session_join {
     use super::*;
 
@@ -72,24 +75,29 @@ mod session_join {
         port: i32,
     }
 
+    /// Owned native weak delegate checked against the session-join consumer.
+    pub struct SessionJoinDelegate(JoinTicketDelegate);
+
     impl JoinTicketDelegate {
         /// Clone only the verified session-join specialization through native CreateCopy.
         /// # Safety
         /// Live native delegate from GetPost_GetJoinTicket; game-thread only.
-        pub unsafe fn copy_session_join(&self) -> Option<Self> {
+        pub unsafe fn copy_session_join(&self) -> Option<SessionJoinDelegate> {
             let expected = FOnlineSessionPlayFab::__UNCHAINED_TARGET_OnGetJoinTicket
                 .binding()
                 .entry_address()?;
             if unsafe { self.bound_program_counter() }? != expected.get() as u64 {
                 return None;
             }
-            unsafe { self.create_copy() }
+            unsafe { self.create_copy() }.map(SessionJoinDelegate)
         }
+    }
 
+    impl SessionJoinDelegate {
         /// # Safety
         /// A copy returned by copy_session_join; game-thread only.
         pub unsafe fn destination(&self) -> Option<(String, u16)> {
-            let capture = unsafe { self.instance_ptr().cast::<SessionJoinCapture>().as_ref() }?;
+            let capture = unsafe { self.0.instance_ptr().cast::<SessionJoinCapture>().as_ref() }?;
             if capture.local_user != 0 {
                 return None;
             }
@@ -104,7 +112,7 @@ mod session_join {
         /// A copy returned by copy_session_join; game-thread only. Never pass the
         /// borrowed field adapter to any other consumer or native destructor.
         pub unsafe fn complete(&self, ticket: Option<&str>) -> bool {
-            GetJoinTicketPostResponse::with_ticket(ticket, |response| unsafe { self.execute_if_safe(response) })
+            GetJoinTicketPostResponse::with_ticket(ticket, |response| unsafe { self.0.execute_if_safe(response) })
         }
     }
     const _: () = {
