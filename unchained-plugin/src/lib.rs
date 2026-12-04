@@ -153,21 +153,27 @@ fn preinit_rustlib() -> BuildInfo {
 // Initialize plugin globals on the worker thread.
 fn init_rustlib() {
     unchained::banner::print_banner();
-    if cli_args().legacy_backend_banlist {
-        swarn!("--use-backend-banlist is obsolete and has no effect. Update your Unchained Launcher.");
-    }
-    if cli_args().is_server() && cli_args().no_validate_players {
-        const BORDER: &str = "************************************************************";
-        swarn!(
-            palette("warn_body"), "\r\n{BORDER}\r\n",
-            palette("error"),
-            "  WARNING: PLAYER VALIDATION IS DISABLED\r\n",
-            "  Kick and ban systems will not function as intended.\r\n",
-            "  Remove --no-validate-players to enable validation.\r\n",
-            palette("warn_body"), "{BORDER}"
-        );
-    }
+    cli_args().validate_cli_args();
     init_globals();
+}
+
+impl tools::cli_args::CLIArgs {
+    fn validate_cli_args(&self) {
+        if self.legacy_backend_banlist {
+            swarn!("--use-backend-banlist is obsolete and has no effect. Update your Unchained Launcher.");
+        }
+        if self.is_server() && self.no_validate_players {
+            const BORDER: &str = "************************************************************";
+            swarn!(
+                palette("warn_body"), "\r\n{BORDER}\r\n",
+                palette("error"),
+                "  WARNING: PLAYER VALIDATION IS DISABLED\r\n",
+                "  Kick and ban systems will not function as intended.\r\n",
+                "  Remove --no-validate-players to enable validation.\r\n",
+                palette("warn_body"), "{BORDER}"
+            );
+        }
+    }
 }
 
 struct RuntimeStartup {
