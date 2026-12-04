@@ -33,12 +33,11 @@ pub(crate) unsafe fn find_detour(
     search_direction: i32,
     start_position: i32,
 ) -> i32 {
-    let in_browser = IN_ON_GET_CURRENT_GAMES.with(|state| state.get());
-    let in_ping = IN_PING_SOME_SERVERS.with(|state| state.get());
-    if (in_browser || in_ping) && !this.is_null() && unsafe { is_colon(needle) } {
+    let scope = EndpointSearch::current();
+    if (scope.browser || scope.ping) && !this.is_null() && unsafe { is_colon(needle) } {
         let endpoint = unsafe { (*this).as_slice() };
         if let Some(index) = ipv6_separator(endpoint) {
-            if in_browser {
+            if scope.browser {
                 return -1;
             }
             return index as i32;
@@ -80,30 +79,51 @@ pub(crate) unsafe fn on_get_current_games_detour(
     response: *mut GetCurrentGamesPostResponse,
     extra: i32,
 ) {
-    let already = IN_ON_GET_CURRENT_GAMES.with(|state| state.replace(true));
-    unsafe {
+    EndpointSearch::within(|scope| scope.browser = true, || unsafe {
         this.OnGetCurrentGames(response, extra);
-    }
-    if !already {
-        IN_ON_GET_CURRENT_GAMES.with(|state| state.set(false));
-    }
+    });
 }
 
 #[unchained_macros_core::bind_func_detour(FOnlineSessionPlayFab::PingSomeServers, || !cli_args().is_server())]
 pub(crate) unsafe fn ping_some_servers_detour(this: *mut FOnlineSessionPlayFab, max_servers: i32) {
-    let already = IN_PING_SOME_SERVERS.with(|state| state.replace(true));
-    strace!("PingSomeServers called");
-    unsafe {
-        this.PingSomeServers(max_servers);
-    }
-    if !already {
-        IN_PING_SOME_SERVERS.with(|state| state.set(false));
-    }
+    EndpointSearch::within(|scope| scope.ping = true, || {
+        strace!("PingSomeServers called");
+        unsafe { this.PingSomeServers(max_servers) };
+    });
 }
 
-thread_local! {
-    pub(crate) static IN_PING_SOME_SERVERS: Cell<bool> = const { Cell::new(false) };
-    pub(crate) static IN_ON_GET_CURRENT_GAMES: Cell<bool> = const { Cell::new(false) };
+#[derive(Clone, Copy)]
+struct EndpointSearch {
+    browser: bool,
+    ping: bool,
+}
+
+impl EndpointSearch {
+    fn with_state<T>(f: impl FnOnce(&Cell<Self>) -> T) -> T {
+        thread_local! {
+            static SCOPE: Cell<EndpointSearch> = const { Cell::new(EndpointSearch { browser: false, ping: false }) };
+        }
+        SCOPE.with(f)
+    }
+
+    fn current() -> Self {
+        Self::with_state(Cell::get)
+    }
+
+    fn within(enter: impl FnOnce(&mut Self), f: impl FnOnce()) {
+        struct Restore<'a>(&'a Cell<EndpointSearch>, EndpointSearch);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        Self::with_state(|scope| {
+            let mut next = scope.get();
+            enter(&mut next);
+            let _restore = Restore(scope, scope.replace(next));
+            f();
+        });
+    }
 }
 
 fn split_ipv6_udp_endpoint(endpoint: &str) -> Option<(&str, &str)> {
@@ -145,6 +165,20 @@ fn bracket_ipv6_udp_endpoint(endpoint: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_endpoint_search_restores_outer_scope() {
+        EndpointSearch::within(|scope| scope.browser = true, || {
+            EndpointSearch::within(|scope| scope.ping = true, || {
+                let scope = EndpointSearch::current();
+                assert!(scope.browser && scope.ping);
+            });
+            let scope = EndpointSearch::current();
+            assert!(scope.browser && !scope.ping);
+        });
+        let scope = EndpointSearch::current();
+        assert!(!scope.browser && !scope.ping);
+    }
 
     #[test_case::test_case("[::1]:80", Some(("::1", "80")); "loopback")]
     #[test_case::test_case("[fe80::1%3]:7777", Some(("fe80::1%3", "7777")); "scope index")]
