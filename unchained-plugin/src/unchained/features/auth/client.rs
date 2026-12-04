@@ -3,9 +3,9 @@ use super::JoinRequest;
 use crate::unchained::tools::hook_globals::{cli_args, globals};
 use server_browser_client_sdk::playfab;
 use std::net::SocketAddr;
+use unchained_sdk::interop::playfab::identity::OnlineIdentity;
 use unchained_sdk::Chivalry2::{
     Engine::{AController, APlayerController, UGameplayStatics, UObjectType},
-    Plugins::OnlineSubsystemPlayFab::IdentityInterop::OnlineIdentity,
     TBL::ATBLPlayerState,
 };
 

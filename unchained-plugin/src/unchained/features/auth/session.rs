@@ -1,11 +1,10 @@
 use crate::unchained::features::server_browser::limits::HOST_STORAGE_LIMIT;
 use unchained_sdk::Chivalry2::{
-    Engine::{FName, FString},
     Engine::Plugins::Online::OnlineSubsystem::OnlineSubsystemTypes::EOnlineSessionState,
-    Plugins::OnlineSubsystemPlayFab::{
-        OnlineSessionInterfacePlayFab::with_named_session, OnlineSubsystemPlayFabTypes::FOnlineSessionInfoPlayFab,
-    },
+    Engine::{FName, FString},
+    Plugins::OnlineSubsystemPlayFab::OnlineSubsystemPlayFabTypes::FOnlineSessionInfoPlayFab,
 };
+use unchained_sdk::interop::playfab::session::with_named_session;
 
 pub(super) struct GameSessionTicket {
     pub server_address: String,

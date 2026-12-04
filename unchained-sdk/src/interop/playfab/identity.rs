@@ -1,16 +1,10 @@
 //! PlayFab selection and owned account handles for UE online interfaces.
-use crate::Chivalry2::Engine::Plugins::Online::OnlineSubsystem::{
-    IOnlineSubsystem, Interfaces::OnlineIdentityInterface::IOnlineIdentity,
-};
-use crate::Chivalry2::Engine::{FName, FString, FUniqueNetId, ThreadSafeSharedPtr};
+use super::playfab_subsystem;
+use crate::Chivalry2::Engine::Plugins::Online::OnlineSubsystem::Interfaces::OnlineIdentityInterface::IOnlineIdentity;
+use crate::Chivalry2::Engine::{FString, FUniqueNetId, ThreadSafeSharedPtr};
 // UTF-16 units; native storage includes the terminator.
 const AUTH_TOKEN_CONTENT_LIMIT: usize = 8 * 1024;
 const AUTH_TOKEN_STORAGE_LIMIT: usize = AUTH_TOKEN_CONTENT_LIMIT + 1;
-
-pub(super) unsafe fn playfab_subsystem() -> Option<std::ptr::NonNull<IOnlineSubsystem>> {
-    let name = unsafe { FName::new(&FString::from("PlayFab")) };
-    std::ptr::NonNull::new(unsafe { IOnlineSubsystem::Get(&name) }.cast_mut())
-}
 
 /// Owned identity-interface handle, distinct from a unique-player-ID handle.
 /// Rust ownership wrapper; not a declaration of native object layout.
