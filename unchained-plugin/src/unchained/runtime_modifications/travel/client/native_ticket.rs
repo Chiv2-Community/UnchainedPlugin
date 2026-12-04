@@ -19,13 +19,16 @@ unsafe fn get_join_ticket_detour(
     request: *mut GenericRequest,
     delegate: *mut JoinTicketDelegate,
 ) -> *mut TSharedPtrIHttpRequest {
+    // Wrong-thread calls still have to return initialized native output storage.
+    if !result.is_null() {
+        unsafe { result.write(TSharedPtrIHttpRequest::empty()) };
+    }
+    unchained_sdk::macros::require_game_thread!(result);
     // Even a rejected join supersedes the previous completion.
     continuation::cancel_pending_admission();
     if result.is_null() {
         return result;
     }
-    // Native caller checks for an empty request and reports join failure itself.
-    unsafe { result.write(TSharedPtrIHttpRequest::empty()) };
     if let Err(error) = unsafe { start_join(api, result, request, delegate) } {
         swarn!("Aborting: {error}");
     }
@@ -65,19 +68,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejected_native_join_cancels_travel_until_cleanup() {
-        continuation::tests::assert_travel_cancelled_until_cleanup(|| {
-            let mut result = std::mem::MaybeUninit::<TSharedPtrIHttpRequest>::uninit();
-            unsafe {
-                get_join_ticket_detour(
-                    std::ptr::null_mut(),
-                    result.as_mut_ptr(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                );
-            }
-            assert!(!unsafe { result.assume_init() }.IsValid());
-        });
+    fn native_join_outside_the_game_thread_returns_an_empty_request() {
+        let mut result = std::mem::MaybeUninit::<TSharedPtrIHttpRequest>::uninit();
+        let returned = unsafe {
+            get_join_ticket_detour(
+                std::ptr::null_mut(),
+                result.as_mut_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(returned, result.as_mut_ptr());
+        assert!(!unsafe { result.assume_init() }.IsValid());
     }
 
     #[test]
