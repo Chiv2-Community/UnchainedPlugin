@@ -8,19 +8,15 @@ use unchained_sdk::Chivalry2::Engine::{APlayerController, ETravelType, FGuid, FS
 pub(crate) unsafe fn client_travel_internal_detour(
     this: *mut APlayerController,
     url: *mut FString,
-    travel_type: u8,
+    travel_type: ETravelType,
     seamless: bool,
     guid: *mut FGuid,
 ) {
-    // Native ClientTravelInternal widens this byte to ETravelType for SetClientTravel.
-    if travel_type > ETravelType::TRAVEL_MAX as u8 {
-        return;
-    }
     // Ordinary validated travel is suspended and resumed at SetClientTravel.
     // Invalidate here only for the seamless path, which does not reach it.
     if cfg!(not(feature = "server_registration"))
         || crate::unchained::tools::hook_globals::cli_args().no_validate_players
-        || (seamless && travel_type == ETravelType::TRAVEL_Relative as u8)
+        || (seamless && matches!(travel_type, ETravelType::TRAVEL_Relative))
     {
         #[cfg(feature = "server_registration")]
         crate::unchained::features::auth::continuation::cancel_pending_admission();

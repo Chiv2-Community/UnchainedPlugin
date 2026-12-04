@@ -44,7 +44,7 @@ impl APlayerController {
     pub unsafe fn ClientTravelInternal(
         self: *mut Self,
         url: *mut FString,
-        travel_type: u8,
+        travel_type: crate::Chivalry2::Engine::ETravelType,
         seamless: bool,
         guid: *mut FGuid,
     ) {
