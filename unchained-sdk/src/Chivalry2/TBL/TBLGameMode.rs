@@ -1,7 +1,6 @@
 //! Native source: <https://github.com/Chiv2-Community/ArgonSDK/blob/main/Source/TBL/Public/TBLGameMode.h>.
 //! Native owner: TBL/Source/TBL/TBLGameMode.h.
 
-use super::SessionBannedPlayer::FSessionBannedPlayer;
 use crate::Chivalry2::Engine::FString;
 use crate::Chivalry2::Engine::FText;
 use crate::Chivalry2::Engine::TArray;
@@ -9,23 +8,6 @@ use crate::Chivalry2::Engine::{AActor, AController, FUniqueNetIdRepl};
 use crate::Chivalry2::TBL::EChatType::EChatType;
 use std::ffi::c_void;
 
-unsafe impl crate::Chivalry2::Engine::UObjectType for ATBLGameMode {
-    const CLASS_NAME: &'static str = "TBLGameMode";
-}
-
-// Three borrowed fields copied by the native session-ban helper at 0x1419221d0.
-// Patch sites, not callable entries. Steam/EGS use the same instructions.
-define_pattern_resolver!(ATBLGameMode__SessionBanIdentity, [
-    "49 8B 86 90 02 00 00 48 89 BC 24 30 01 00 00 4C 89 A4 24 28 01 00 00 45 33 E4 48 89 44 24 38 49 8B 86 98 02 00 00"
-]);
-define_pattern_resolver!(
-    ATBLGameMode__SessionBanReferenceController,
-    ["49 8B 86 98 02 00 00 4C 89 BC 24 20 01 00 00 4C 89 64 24 68 4C 89 64 24 70 48 89 44 24 40 48 85 C0"]
-);
-define_pattern_resolver!(
-    ATBLGameMode__SessionBanReplicationBytes,
-    ["49 8D 96 A0 02 00 00 48 8D 4C 24 68 E8 ?? ?? ?? ?? 48 8D 4C 24 38 E8 ?? ?? ?? ??"]
-);
 define_pattern_resolver!(
     ATBLGameMode__PreLogin,
     ["4C 89 4C 24 ?? 48 89 54 24 ?? 48 89 4C 24 ?? 55 53 57 41 55"]
@@ -131,7 +113,7 @@ pub struct ATBLGameMode {
     // 0x04B9 (size: 0x7)
     pub padding_6: [u8; 0x7],
     // 0x04C0 (size: 0x10)
-    pub session_banned_players: TArray<FSessionBannedPlayer>,
+    pub session_banned_players_padding: [u8; 0x10],
     // 0x04D0 (size: 0x10)
     pub community_server_banned_players_padding: [u8; 0x10],
     // 0x04E0 (size: 0x1)

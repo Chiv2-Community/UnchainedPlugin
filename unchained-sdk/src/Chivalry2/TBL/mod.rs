@@ -20,7 +20,6 @@ pub mod EChatType;
 pub mod EFaction;
 pub mod EKillReason;
 pub mod OwnershipResponse;
-pub mod SessionBannedPlayer;
 pub mod TBLCharacter;
 #[cfg(feature = "move-autonomous-desync")]
 pub mod TBLCharacterAnimInstance;

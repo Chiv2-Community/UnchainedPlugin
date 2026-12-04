@@ -30,7 +30,11 @@ pub(crate) unsafe fn pre_login_detour(
     error_message: *mut FString,
 ) {
     strace!("Entering PreLogin admission check");
-    if let Err(reason) = unsafe { super::validated_identity::check_admission(this.cast(), options, AdmissionCheck::Verify) } {
+    use crate::unchained::runtime_modifications::hosting::bans;
+    let peer = unsafe { address.as_ref() }
+        .and_then(|addr| addr.copy_to_string_bounded(128).ok())
+        .and_then(|addr| bans::peer_ip(&addr));
+    if let Err(reason) = unsafe { super::validated_identity::check_admission(options, AdmissionCheck::Verify, peer) } {
         swarn!("PreLogin admission rejected: {reason}");
         if let Some(error) = unsafe { error_message.as_mut() } {
             *error = FString::from(reason);

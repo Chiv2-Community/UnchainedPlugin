@@ -159,11 +159,10 @@ must use fresh registration UUIDs.
 The host verifies signed admissions locally. Backend ban policy belongs to the
 challenge issuer; the host does not query the backend banlist during login.
 
-`PreLogin` and `Login` check native session bans against the verified PlayFab
-subject. A banned subject is refused; unavailable ban state also rejects the
-login. Native session bans use the PlayFab ID without changing the player's
-network identity. `--no-validate-players` retains native session-ban behavior.
-See [shared ban lists](ban-lists.md) for persistent storage and command definitions.
+`PreLogin` and `Login` check the [shared `.ljson` ban lists](ban-lists.md)
+against the verified PlayFab subject and server-observed peer IP. An active
+ban or unavailable ban state rejects the login. `--no-validate-players`
+skips this admission path.
 
 There is no separate gate-only mode. `PreLogin` verifies without consuming;
 `Login` revalidates and consumes atomically.

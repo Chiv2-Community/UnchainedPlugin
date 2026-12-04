@@ -326,6 +326,9 @@ fn postinit_rustlib() {
     let _ = *crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
     #[cfg(feature = "server_registration")]
     if cli_args().is_server() && !cli_args().no_validate_players {
+        if let Err(error) = unchained::runtime_modifications::hosting::bans::start() {
+            swarn!("Cannot start shared ban lists: {error}. Remote admission is closed.");
+        }
         features::tokio_runtime::TOKIO_RUNTIME.spawn(features::auth::keys::maintain());
     }
     unsafe { seh::install() };

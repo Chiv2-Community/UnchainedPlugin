@@ -1,8 +1,9 @@
 # Shared ban lists
 
-The store, CLI parsing, and moderation command handlers are implemented. Native command
-dispatch, host startup, peer-address capture, and login enforcement are not yet
-connected to this store.
+Validating hosts load and watch the shared store at startup. `PreLogin` and
+`Login` reject active bans on the verified PlayFab ID or server-observed IP.
+If the store or peer address is unavailable, admission stays closed. Native
+moderation command dispatch is not yet connected to the store.
 
 ## Folder
 
@@ -121,12 +122,7 @@ server list when community mode is enabled.
   hosts. Preserve the native remote-admin permission boundary.
 - Capture the verified invoking moderator, or the console identity for local
   console/RCON. Pass that snapshot and the optional reason to `BanStore::unban`.
-- Wire startup to `files::directory(args.ban_list_folder.as_deref())`; watch and
-  write only that selected directory.
-- Replace native-only ban lookup with the store's effective-expiration checks.
-- Capture IP snapshots from live native connection endpoints, without ports.
-  At login and completion, check the verified PlayFab ID **and** server-observed
-  peer IP with `is_connection_banned`.
+- Capture IP snapshots from live native connection endpoints for moderation records.
 - Dispatch `modules::commands::bans::{BanByIp, UnbanByIp}` after permission validation for local
   console/RCON and remote administrators. Capture the actor before queuing;
   never expose unauthenticated command execution or public moderation output.

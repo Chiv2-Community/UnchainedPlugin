@@ -12,9 +12,9 @@ use std::{cell::RefCell, time::{Duration, Instant}};
 use unchained_sdk::Chivalry2::{
     Engine::{
         AActor, AController, AGameMode, AGameModeBase, APlayerController, FString, FUniqueNetIdRepl, FWeakObjectPtr,
-        GUObjectArray, TArray, UNetConnection, UObject, UObjectType, UPlayer,
+        GUObjectArray, TArray, UIpConnection, UObject, UObjectType, UPlayer,
     },
-    TBL::{ATBLGameMode, ATBLPlayerController, ATBLPlayerState},
+    TBL::{ATBLPlayerController, ATBLPlayerState},
 };
 
 pub(super) unsafe fn authorize_login(
@@ -27,7 +27,7 @@ pub(super) unsafe fn authorize_login(
     error: *mut FString,
 ) -> *mut APlayerController {
     strace!("Entering Login admission check");
-    let id = match unsafe { prepare_login(mode, player, options) } {
+    let id = match unsafe { prepare_login(player, options) } {
         Ok(id) => id,
         Err(reason) => {
             swarn!("Login admission rejected: {reason}");
@@ -152,16 +152,19 @@ impl IdentityRpcAudit {
     }
 }
 
-unsafe fn prepare_login(mode: *mut AGameModeBase, player: *mut UPlayer, options: *const FString) -> Result<OnlinePlayerId, &'static str> {
-    unsafe { UNetConnection::from_ptr(player) }.ok_or("Missing network connection")?;
-    let account = unsafe { check_admission(mode, options, AdmissionCheck::Consume) }?;
+unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result<OnlinePlayerId, &'static str> {
+    use crate::unchained::runtime_modifications::hosting::bans;
+    let connection = unsafe { UIpConnection::from_ptr(player) }.ok_or("Missing network connection")?;
+    let peer = unsafe { connection.remote_addr.as_ref() }
+        .and_then(|addr| bans::peer_ip(&unsafe { addr.to_native_string(false) }));
+    let account = unsafe { check_admission(options, AdmissionCheck::Consume, peer) }?;
     let identity = Playfab::with(|playfab| unsafe { playfab.get_identity() })
         .ok_or("PlayFab identity interface unavailable")?;
     unsafe { identity.create_playfab_player_id(account.as_str()) }.ok_or("Unable to create verified PlayFab identity")
 }
 
-pub(super) unsafe fn check_admission(mode: *const AGameModeBase, options: *const FString, phase: AdmissionCheck) -> Result<VerifiedAccount, &'static str> {
-    use crate::unchained::runtime_modifications::hosting::session_bans;
+pub(super) unsafe fn check_admission(options: *const FString, phase: AdmissionCheck, peer: Option<std::net::IpAddr>) -> Result<VerifiedAccount, &'static str> {
+    use crate::unchained::runtime_modifications::hosting::bans;
     use server_browser_client_sdk::admission::AdmissionError;
     let options = unsafe { options.as_ref() }
         .ok_or("Missing login options")?
@@ -180,11 +183,8 @@ pub(super) unsafe fn check_admission(mode: *const AGameModeBase, options: *const
         .map_err(|_| AUTH_UNAVAILABLE)?;
     let account = server::check(fields, lease, phase)?;
     drop(registration);
-    unsafe { ATBLGameMode::from_ptr(mode) }
-        .and_then(|mode| unsafe { session_bans::is_banned(mode, account.as_str()) })
-        .ok_or(AUTH_UNAVAILABLE)?
-        .then_some("You are banned from this server.")
-        .map_or(Ok(account), Err)
+    bans::check(account.as_str(), peer.ok_or("Missing network peer address")?)?;
+    Ok(account)
 }
 
 unsafe fn assign_verified_identity(
@@ -219,7 +219,7 @@ mod tests {
 
     #[test]
     fn login_preparation_rejects_missing_connection() {
-        let result = unsafe { prepare_login(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
+        let result = unsafe { prepare_login(std::ptr::null_mut(), std::ptr::null()) };
         assert_eq!(result.err(), Some("Missing network connection"));
     }
 }
