@@ -1,5 +1,19 @@
 #[path = "../../unchained-plugin/src/unchained/features/ban_lists/mod.rs"]
-mod ban_lists;
+pub mod ban_lists;
+
+mod unchained {
+    pub mod features {
+        pub use crate::ban_lists;
+    }
+}
+#[path = "../../unchained-plugin/src/unchained/modules/commands/bans.rs"]
+mod commands;
+use clap::Parser;
+use commands::{BanByIp, BanHistory, UnbanByIp};
+
+fn parse<T: Parser>(line: &str) -> Result<T, String> {
+    T::try_parse_from(shlex::split(line).ok_or("Invalid quoting")?).map_err(|e| e.to_string())
+}
 
 use ban_lists::{
     files,
@@ -674,7 +688,6 @@ fn ip_snapshots_are_audit_only_unless_the_ban_explicitly_targets_ip() {
 
 #[test]
 fn ip_commands_share_audited_updates_and_survive_restart() {
-    use ban_lists::commands::IpCommand;
     for (ban_command, unban_command, address) in [
         (
             "BanByIp 192.0.2.1 12 repeated abuse",
@@ -694,8 +707,7 @@ fn ip_commands_share_audited_updates_and_survive_restart() {
         b.flush(Duration::from_secs(3)).unwrap();
         let actor = ban("ABC").banned_by;
         let ip = address.parse().unwrap();
-        IpCommand::parse(ban_command)
-            .unwrap()
+        parse::<BanByIp>(ban_command)
             .unwrap()
             .execute(&a, actor.clone())
             .unwrap();
@@ -715,8 +727,7 @@ fn ip_commands_share_audited_updates_and_survive_restart() {
         let details = ban_lists::render::details(&b.snapshot().unwrap().entries, address, Utc::now());
         assert!(details.contains(address));
         assert!(details.contains("Admin IP address"));
-        IpCommand::parse(unban_command)
-            .unwrap()
+        parse::<UnbanByIp>(unban_command)
             .unwrap()
             .execute(&b, actor.clone())
             .unwrap();
@@ -874,7 +885,6 @@ fn history_limits_output_and_reports_truncation() {
 
 #[test]
 fn history_command_parses_names_ids_and_ips_and_reads_the_store() {
-    use ban_lists::commands::HistoryCommand;
     let dir = tempfile::tempdir().unwrap();
     let store = BanStore::start(dir.path().into(), "A").unwrap();
     store.flush(Duration::from_secs(3)).unwrap();
@@ -888,8 +898,7 @@ fn history_command_parses_names_ids_and_ips_and_reads_the_store() {
         " banhistory   \"Player One\"  ",
         "banhistory ::ffff:c000:201",
     ] {
-        let output = HistoryCommand::parse(command)
-            .unwrap()
+        let output = parse::<BanHistory>(command)
             .unwrap()
             .execute(&store)
             .unwrap();
@@ -902,13 +911,11 @@ fn history_command_parses_names_ids_and_ips_and_reads_the_store() {
         "banhistory \"\"",
         "banhistory \"Player One",
     ] {
-        assert!(HistoryCommand::parse(command).is_err(), "{command}");
+        assert!(parse::<BanHistory>(command).and_then(|args| args.execute(&store)).is_err(), "{command}");
     }
-    assert!(HistoryCommand::parse(&format!("banhistory {}", "x".repeat(513))).is_err());
-    assert!(HistoryCommand::parse("ListPlayers").unwrap().is_none());
+    assert!(parse::<BanHistory>(&format!("banhistory {}", "x".repeat(513))).unwrap().execute(&store).is_err());
     assert_eq!(
-        HistoryCommand::parse("banhistory unknown")
-            .unwrap()
+        parse::<BanHistory>("banhistory unknown")
             .unwrap()
             .execute(&store)
             .unwrap(),
@@ -991,7 +998,6 @@ fn recent_dates_and_unban_dates_are_human_readable_and_durations_remain_original
 
 #[test]
 fn ip_commands_reject_ambiguous_targets_and_bad_durations_before_mutation() {
-    use ban_lists::commands::IpCommand;
     for command in [
         "BanByIp",
         "BanByIp 192.0.2.1",
@@ -1005,15 +1011,18 @@ fn ip_commands_reject_ambiguous_targets_and_bad_durations_before_mutation() {
         "BanByIp 192.0.2.1 forever",
         "UnbanByIp 192.0.2.1 \"unterminated",
     ] {
-        assert!(IpCommand::parse(command).is_err(), "{command}");
+        let invalid = if command.starts_with("UnbanByIp") {
+            parse::<UnbanByIp>(command).is_err()
+        } else {
+            parse::<BanByIp>(command).is_err()
+        };
+        assert!(invalid, "{command}");
     }
-    assert!(IpCommand::parse(&format!("UnbanByIp 192.0.2.1 {}", "x".repeat(4097))).is_err());
-    assert!(IpCommand::parse("ListPlayers").unwrap().is_none());
     let dir = tempfile::tempdir().unwrap();
     let store = BanStore::start(dir.path().into(), "A").unwrap();
     store.flush(Duration::from_secs(3)).unwrap();
-    IpCommand::parse(" \t BanByIp  192.0.2.1   permanent ")
-        .unwrap()
+    assert!(parse::<UnbanByIp>(&format!("UnbanByIp 192.0.2.1 {}", "x".repeat(4097))).unwrap().execute(&store, Identity::console()).is_err());
+    parse::<BanByIp>(" \t BanByIp  192.0.2.1   permanent ")
         .unwrap()
         .execute(&store, Identity::console())
         .unwrap();

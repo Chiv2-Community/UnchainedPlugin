@@ -2519,6 +2519,7 @@ dependencies = [
  "serde_json",
  "server-browser-client",
  "server-browser-client-sdk",
+ "shlex",
  "tabled",
  "tempfile",
  "test-case",

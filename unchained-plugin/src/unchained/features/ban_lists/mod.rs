@@ -1,5 +1,4 @@
 //! Shared host-local account and IP bans. Game-thread calls perform no filesystem I/O.
-pub mod commands;
 pub mod files;
 pub mod model;
 pub mod render;

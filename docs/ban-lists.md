@@ -127,10 +127,10 @@ server list when community mode is enabled.
 - Capture IP snapshots from live native connection endpoints, without ports.
   At login and completion, check the verified PlayFab ID **and** server-observed
   peer IP with `is_connection_banned`.
-- Attach `IpCommand::parse`/`execute` after permission validation for local
+- Dispatch `modules::commands::bans::{BanByIp, UnbanByIp}` after permission validation for local
   console/RCON and remote administrators. Capture the actor before queuing;
   never expose unauthenticated command execution or public moderation output.
-- Attach `HistoryCommand::parse`/`execute` at the same authorized dispatch boundary.
+- Dispatch `BanHistory` at the same authorized boundary.
 - Verify native kick behavior for `BanByIp` and disconnect all matching live
   connections when the command succeeds.
 - Live-test console and authorized/unauthorized remote commands, offline targets,
