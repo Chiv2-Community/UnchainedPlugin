@@ -85,8 +85,8 @@ impl Playfab {
 
     /// # Safety
     /// Call on the game thread; drop the returned interface there.
+    #[unchained_sdk::macros::require_game_thread(None)]
     pub(crate) unsafe fn get_identity(&self) -> Option<PlayfabIdentity> {
-        unchained_sdk::macros::require_game_thread_or_return!(None);
         let subsystem = self.subsystem()?;
         let interface = ThreadSafeSharedPtr::from_native_output(|out| unsafe {
             subsystem.as_ptr().GetIdentityInterface(out);
@@ -97,8 +97,8 @@ impl Playfab {
     /// Copy an active named session without retaining a pointer into the session list.
     /// # Safety
     /// Call on the game thread.
+    #[unchained_sdk::macros::require_game_thread(None)]
     pub(super) unsafe fn get_session(&self, name: &str) -> Option<PlayfabSession> {
-        unchained_sdk::macros::require_game_thread_or_return!(None);
         const TICKET_STORAGE_LIMIT: usize = 32 * 1024 + 1;
         let subsystem = self.subsystem()?;
         let interface = ThreadSafeSharedPtr::from_native_output(|out| unsafe {

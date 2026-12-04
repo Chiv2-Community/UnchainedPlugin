@@ -1,7 +1,8 @@
 //! SDK macros.
 //!
-//! Use `#[unchained_sdk::macros::require_game_thread]` on functions that return
-//! `()`, or `unchained_sdk::macros::require_game_thread_or_return!(fallback)` inline.
+//! Use `#[unchained_sdk::macros::require_game_thread]` for unit returns or pass a
+//! fallback expression, e.g. `#[unchained_sdk::macros::require_game_thread(None)]`.
+//! Use `unchained_sdk::macros::require_game_thread_or_return!(fallback)` inline.
 
 pub use unchained_sdk_proc_macros::require_game_thread;
 

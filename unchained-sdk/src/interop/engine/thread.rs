@@ -41,24 +41,36 @@ mod tests {
         Some(42)
     }
 
+    struct Fixture(&'static str);
+
+    impl Fixture {
+        #[crate::macros::require_game_thread(Err(self.0))]
+        fn guarded_method(&self) -> Result<u8, &'static str> {
+            Ok(42)
+        }
+    }
+
     #[test]
     fn guards_allow_only_the_recorded_thread() {
         let called = Cell::new(false);
         guarded_unit(&called);
         assert!(!called.get());
         assert_eq!(guarded_value(), None);
+        assert_eq!(Fixture("not initialized").guarded_method(), Err("not initialized"));
 
         record_game_thread().unwrap();
         record_game_thread().unwrap();
         guarded_unit(&called);
         assert!(called.get());
         assert_eq!(guarded_value(), Some(42));
+        assert_eq!(Fixture("unused").guarded_method(), Ok(42));
 
         thread::spawn(|| {
             let called = Cell::new(false);
             guarded_unit(&called);
             assert!(!called.get());
             assert_eq!(guarded_value(), None);
+            assert_eq!(Fixture("wrong thread").guarded_method(), Err("wrong thread"));
             assert!(record_game_thread().is_err());
         })
         .join()
