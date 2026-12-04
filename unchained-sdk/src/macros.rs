@@ -16,7 +16,7 @@ macro_rules! __require_game_thread {
         $crate::macros::require_game_thread!($abort, "Aborting function call.");
     };
     ($abort:expr, $message:literal $(, $args:expr)* $(,)?) => {
-        if !$crate::interop::engine::thread::is_game_thread() {
+        if !$crate::interop::engine::thread::GameThread::is_current() {
             fn __unchained_function_marker() {}
             $crate::interop::engine::thread::log_requirement_error(
                 module_path!(),

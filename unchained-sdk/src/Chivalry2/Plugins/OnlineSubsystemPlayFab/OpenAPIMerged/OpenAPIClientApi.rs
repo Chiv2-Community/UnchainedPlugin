@@ -7,8 +7,7 @@ use binary_bloodhound::{BinaryMatcher, ExactlyOne, HasAddress, Matcher};
 use patternsleuth::MemoryTrait;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::LazyLock;
-use std::sync::RwLock;
+use std::sync::{LazyLock, RwLock};
 
 // Request factory used to map endpoint strings to GetPost_* caller entries.
 define_custom_resolver!(CreateHttpRequest, {
@@ -18,7 +17,7 @@ define_custom_resolver!(CreateHttpRequest, {
         for (name, offset) in offsets {
             unchained_log4rs::sinfo!("  '{}' => 0x{:x}", name, offset);
         }
-        *STRING_TO_ROOT_FN.write().expect("STRING_TO_ROOT_FN poisoned") = offsets.clone();
+        RequestOffsets::replace(offsets.clone());
         *address
     })
 });
@@ -151,10 +150,25 @@ impl OpenAPIClientAPI {
     }
 }
 
-pub static STRING_TO_ROOT_FN: LazyLock<RwLock<HashMap<String, u64>>> = LazyLock::new(|| RwLock::new(HashMap::new()));
+struct RequestOffsets(RwLock<HashMap<String, u64>>);
+
+impl RequestOffsets {
+    fn global() -> &'static Self {
+        static OFFSETS: LazyLock<RequestOffsets> = LazyLock::new(|| RequestOffsets(RwLock::default()));
+        &OFFSETS
+    }
+
+    fn replace(offsets: HashMap<String, u64>) {
+        *Self::global().0.write().expect("request offsets") = offsets;
+    }
+
+    fn snapshot() -> HashMap<String, u64> {
+        Self::global().0.read().expect("request offsets").clone()
+    }
+}
 
 inventory::submit! {
-    unchained_macros_patternsleuth::OffsetProvider::new::<crate::BindingSelector>("CreateHttpRequest Get*Post hooks", || STRING_TO_ROOT_FN.read().unwrap().clone())
+    unchained_macros_patternsleuth::OffsetProvider::new::<crate::BindingSelector>("CreateHttpRequest Get*Post hooks", RequestOffsets::snapshot)
 }
 
 type RequestFunctions = (u64, HashMap<String, u64>);

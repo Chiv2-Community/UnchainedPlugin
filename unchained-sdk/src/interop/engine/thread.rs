@@ -4,20 +4,29 @@ use std::{
     thread::{self, ThreadId},
 };
 
-static GAME_THREAD: OnceLock<ThreadId> = OnceLock::new();
-
-pub(crate) fn record_game_thread() -> Result<(), String> {
-    let current = thread::current().id();
-    if *GAME_THREAD.get_or_init(|| current) == current {
-        Ok(())
-    } else {
-        Err("SDK post-engine initialization ran on a different thread".into())
-    }
+pub struct GameThread {
+    id: OnceLock<ThreadId>,
 }
 
-/// Returns false until the SDK has recorded the game thread.
-pub fn is_game_thread() -> bool {
-    GAME_THREAD.get().is_some_and(|id| *id == thread::current().id())
+impl GameThread {
+    fn global() -> &'static Self {
+        static GAME_THREAD: GameThread = GameThread { id: OnceLock::new() };
+        &GAME_THREAD
+    }
+
+    pub(crate) fn record() -> Result<(), String> {
+        let current = thread::current().id();
+        if *Self::global().id.get_or_init(|| current) == current {
+            Ok(())
+        } else {
+            Err("SDK post-engine initialization ran on a different thread".into())
+        }
+    }
+
+    /// Returns false until the SDK has recorded the game thread.
+    pub fn is_current() -> bool {
+        Self::global().id.get().is_some_and(|id| *id == thread::current().id())
+    }
 }
 
 #[doc(hidden)]
@@ -58,8 +67,8 @@ mod tests {
         assert_eq!(guarded_value(), None);
         assert_eq!(Fixture("not initialized").guarded_method(), Err("not initialized"));
 
-        record_game_thread().unwrap();
-        record_game_thread().unwrap();
+        GameThread::record().unwrap();
+        GameThread::record().unwrap();
         guarded_unit(&called);
         assert!(called.get());
         assert_eq!(guarded_value(), Some(42));
@@ -71,10 +80,10 @@ mod tests {
             assert!(!called.get());
             assert_eq!(guarded_value(), None);
             assert_eq!(Fixture("wrong thread").guarded_method(), Err("wrong thread"));
-            assert!(record_game_thread().is_err());
+            assert!(GameThread::record().is_err());
         })
         .join()
         .unwrap();
-        assert!(is_game_thread());
+        assert!(GameThread::is_current());
     }
 }
