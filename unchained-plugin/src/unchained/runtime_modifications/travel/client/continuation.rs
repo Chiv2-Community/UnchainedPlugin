@@ -13,25 +13,20 @@ use unchained_sdk::Chivalry2::{
 
 pub(super) fn cancel_pending_admission() {
     unchained_sdk::macros::require_game_thread!();
-    if let Some(Continuation::Native(delegate)) = PENDING.with_borrow_mut(PendingAdmission::cancel) {
+    if let Some(Continuation::Native(delegate)) = PendingAdmission::with_current(PendingAdmission::cancel) {
         unsafe { delegate.complete(None) };
     }
 }
 
 pub(crate) fn shutdown() {
     unchained_sdk::macros::require_game_thread!();
-    drop(PENDING.replace(PendingAdmission::Closed));
+    drop(PendingAdmission::with_current(|slot| std::mem::replace(slot, PendingAdmission::Closed)));
 }
 
 /// A second remote join must not cancel the join whose proof owns this slot.
 pub(super) fn can_start() -> bool {
     unchained_sdk::macros::require_game_thread!(false);
-    PENDING.with_borrow(PendingAdmission::can_start)
-}
-
-// The native delegate belongs to the game thread. Release borrows before calling UE.
-thread_local! {
-    static PENDING: RefCell<PendingAdmission<Continuation>> = const { RefCell::new(PendingAdmission::Idle) };
+    PendingAdmission::with_current(|slot| slot.can_start())
 }
 
 enum PendingAdmission<T> {
@@ -44,6 +39,16 @@ enum PendingAdmission<T> {
 enum Continuation {
     Travel(PreparedTravel),
     Native(SessionJoinDelegate),
+}
+
+impl PendingAdmission<Continuation> {
+    fn with_current<R>(f: impl FnOnce(&mut Self) -> R) -> R {
+        // Release the slot borrow before invoking or dropping native callbacks.
+        thread_local! {
+            static PENDING: RefCell<PendingAdmission<Continuation>> = const { RefCell::new(PendingAdmission::Idle) };
+        }
+        PENDING.with_borrow_mut(f)
+    }
 }
 
 impl<T> PendingAdmission<T> {
@@ -90,12 +95,12 @@ pub(super) unsafe fn start_native(
     create_request: impl FnOnce() -> bool,
 ) {
     unchained_sdk::macros::require_game_thread!();
-    if !PENDING.with_borrow_mut(|pending| pending.reserve(Continuation::Native(delegate))) {
+    if !PendingAdmission::with_current(|pending| pending.reserve(Continuation::Native(delegate))) {
         return;
     }
     if !create_request() {
         // Native request creation failed; no worker will release this slot.
-        drop(PENDING.with_borrow_mut(PendingAdmission::finish));
+        drop(PendingAdmission::with_current(PendingAdmission::finish));
         return;
     }
     spawn_proof(proof);
@@ -110,7 +115,7 @@ fn spawn_proof(proof: AdmissionProof) {
 
 fn finish_proof(ticket: Option<&str>) {
     unchained_sdk::macros::require_game_thread!();
-    match PENDING.with_borrow_mut(PendingAdmission::finish) {
+    match PendingAdmission::with_current(PendingAdmission::finish) {
         Some(Continuation::Travel(travel)) => {
             let Some(ticket) = ticket else { return };
             if let Err(error) = unsafe { travel.resume(ticket) } {
@@ -201,7 +206,7 @@ pub(super) unsafe fn acquire_admission(
             return;
         }
     };
-    if PENDING.with_borrow_mut(|pending| pending.reserve(Continuation::Travel(travel))) {
+    if PendingAdmission::with_current(|pending| pending.reserve(Continuation::Travel(travel))) {
         spawn_proof(proof);
     }
 }
