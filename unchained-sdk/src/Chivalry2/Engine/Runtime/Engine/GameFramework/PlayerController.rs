@@ -1,12 +1,10 @@
 //! Native source: <https://github.com/EpicGames/UnrealEngine/blob/4.25-plus/Engine/Source/Runtime/Engine/Classes/GameFramework/PlayerController.h>.
 
-#![allow(c_void_returns)]
 use crate::Chivalry2::Engine::FGuid;
 use crate::Chivalry2::Engine::FName;
 use crate::Chivalry2::Engine::FString;
 use crate::Chivalry2::Engine::UObjectType;
 use crate::Chivalry2::Engine::*;
-use std::ffi::c_void;
 
 define_pattern_resolver!(
     AuthenticateConsoleCommandCaller,
@@ -49,7 +47,7 @@ impl APlayerController {
         travel_type: u8,
         seamless: bool,
         guid: *mut FGuid,
-    ) -> c_void {
+    ) {
     }
 }
 

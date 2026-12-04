@@ -47,7 +47,7 @@ impl UEngine {
         self: *mut Self,
         world: *mut crate::Chivalry2::Engine::UWorld,
         url: *const u16,
-        travel_type: u32,
+        travel_type: crate::Chivalry2::Engine::ETravelType,
     ) {
     }
     /// # Safety

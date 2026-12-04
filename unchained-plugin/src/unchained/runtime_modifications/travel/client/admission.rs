@@ -13,7 +13,7 @@ use unchained_sdk::Chivalry2::{
 
 // Browser travel and native console open meet here, after controller callbacks.
 #[unchained_macros_core::bind_func_detour(UEngine::SetClientTravel, || !cli_args().no_validate_players)]
-unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *const u16, travel_type: u32) {
+unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *const u16, travel_type: ETravelType) {
     cancel_pending_admission();
     if url.is_null() {
         return unsafe { engine.SetClientTravel(world, url, travel_type) };
@@ -21,7 +21,7 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
     match unsafe { JoinRequest::from_travel_url(url) } {
         None => return,
         Some(request) if request.is_local() => {}
-        Some(_) if crate::NATIVE_READY.get() != Some(&true) || world.is_null() || travel_type >= ETravelType::TRAVEL_MAX as u32 => return,
+        Some(_) if crate::NATIVE_READY.get() != Some(&true) || world.is_null() || matches!(travel_type, ETravelType::TRAVEL_MAX) => return,
         Some(request) if unsafe { request.matches_native_session() } => {}
         Some(request) => {
             return unsafe { acquire_admission(engine, world, &request) };

@@ -112,7 +112,7 @@ impl PreparedTravel {
         unsafe {
             engine
                 .cast::<UEngine>()
-                .SetClientTravel(world.cast(), url.as_ptr(), ETravelType::TRAVEL_Absolute as u32);
+                .SetClientTravel(world.cast(), url.as_ptr(), ETravelType::TRAVEL_Absolute);
         }
         Ok(())
     }
