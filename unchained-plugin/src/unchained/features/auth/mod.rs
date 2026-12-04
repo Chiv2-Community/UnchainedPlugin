@@ -4,7 +4,7 @@ pub(crate) mod host;
 pub(crate) mod identity;
 mod playfab;
 
-pub(crate) use client::{AdmissionProof, controller_account, local_account};
+pub(crate) use client::{controller_account, local_account, request_join_ticket};
 pub(crate) use playfab::Playfab;
 
 pub(crate) fn valid_account(id: &str) -> bool {

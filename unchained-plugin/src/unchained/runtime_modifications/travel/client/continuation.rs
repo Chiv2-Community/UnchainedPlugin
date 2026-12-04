@@ -1,7 +1,7 @@
 //! Complete SDK admission on the game thread for direct travel or a native join.
 use super::super::url::TravelUrl;
 use crate::unchained::{
-    features::auth::{AdmissionProof, controller_account},
+    features::auth::{controller_account, request_join_ticket},
     features::tokio_runtime::TOKIO_RUNTIME,
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread, tools::hook_globals::globals,
 };
@@ -90,7 +90,8 @@ impl<T> PendingAdmission<T> {
 /// # Safety
 /// The delegate must be owned by the game thread and dropped there.
 pub(super) unsafe fn start_native(
-    proof: AdmissionProof,
+    target: SocketAddr,
+    account: String,
     delegate: SessionJoinDelegate,
     create_request: impl FnOnce() -> bool,
 ) {
@@ -103,12 +104,12 @@ pub(super) unsafe fn start_native(
         drop(PendingAdmission::with_current(PendingAdmission::finish));
         return;
     }
-    spawn_proof(proof);
+    spawn_proof(target, account);
 }
 
-fn spawn_proof(proof: AdmissionProof) {
+fn spawn_proof(target: SocketAddr, account: String) {
     drop(TOKIO_RUNTIME.spawn(async move {
-        let ticket = proof.request_join_ticket().await;
+        let ticket = request_join_ticket(target, &account).await;
         run_on_game_thread(move || finish_proof(ticket.as_deref()));
     }));
 }
@@ -167,7 +168,7 @@ unsafe fn prepare_travel(
     world: *mut UWorld,
     target: SocketAddr,
     request: TravelUrl,
-) -> Result<(PreparedTravel, AdmissionProof), &'static str> {
+) -> Result<PreparedTravel, &'static str> {
     let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
     let claimed = match unsafe { request.playfab_id() }.map_err(|_| "Invalid PlayFab account")? {
         Some(account) => account.to_ascii_uppercase(),
@@ -177,18 +178,7 @@ unsafe fn prepare_travel(
         FWeakObjectPtr::new(unsafe { controller.cast::<UObjectBase>().as_ref() }.ok_or("Missing local controller")?);
     let engine = FWeakObjectPtr::new(unsafe { engine.cast::<UObjectBase>().as_ref() }.ok_or("Missing engine")?);
     let world = FWeakObjectPtr::new(unsafe { world.cast::<UObjectBase>().as_ref() }.ok_or("Missing world")?);
-    let proof = AdmissionProof::new(target, &claimed);
-    Ok((
-        PreparedTravel {
-            target,
-            account: claimed,
-            explicit: request,
-            controller,
-            engine,
-            world,
-        },
-        proof,
-    ))
+    Ok(PreparedTravel { target, account: claimed, explicit: request, controller, engine, world })
 }
 
 /// Suspend browser travel, never the engine thread. Credentials remain client-local.
@@ -199,15 +189,16 @@ pub(super) unsafe fn acquire_admission(
     request: TravelUrl,
 ) {
     unchained_sdk::macros::require_game_thread!();
-    let (travel, proof) = match unsafe { prepare_travel(engine, world, target, request) } {
+    let travel = match unsafe { prepare_travel(engine, world, target, request) } {
         Ok(travel) => travel,
         Err(error) => {
             swarn!("Aborting: {error}");
             return;
         }
     };
+    let account = travel.account.clone();
     if PendingAdmission::with_current(|pending| pending.reserve(Continuation::Travel(travel))) {
-        spawn_proof(proof);
+        spawn_proof(target, account);
     }
 }
 

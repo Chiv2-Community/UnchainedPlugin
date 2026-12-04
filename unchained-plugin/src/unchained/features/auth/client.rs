@@ -8,52 +8,36 @@ use unchained_sdk::Chivalry2::{
     TBL::ATBLPlayerState,
 };
 
-pub(crate) struct AdmissionProof {
-    target: SocketAddr,
-    account: String,
-    backend: &'static str,
-}
-
-impl AdmissionProof {
-    pub(crate) fn new(target: SocketAddr, account: &str) -> Self {
-        Self {
-            target,
-            account: account.to_owned(),
-            backend: &cli_args().server_browser_backend,
+pub(crate) async fn request_join_ticket(target: SocketAddr, account: &str) -> Option<String> {
+    let mut used_account_proof = false;
+    let attempt = playfab::issue_with_session(&cli_args().server_browser_backend, target, account, || async {
+        used_account_proof = true;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread(
+            move || {
+                let token = Playfab::with(|playfab| unsafe { playfab.get_identity()?.get_playfab_auth_token() });
+                let _ = sender.send(token);
+            },
+        );
+        receiver.await.ok().flatten()
+    })
+    .await;
+    let ticket = attempt.and_then(|attempt| {
+        if !attempt.cleanup_verified {
+            swarn!("Could not confirm that temporary verification data was removed from your PlayFab account.");
         }
-    }
-
-    pub(crate) async fn request_join_ticket(self) -> Option<String> {
-        let mut used_account_proof = false;
-        let attempt = playfab::issue_with_session(self.backend, self.target, &self.account, || async {
-            used_account_proof = true;
-            let (sender, receiver) = tokio::sync::oneshot::channel();
-            crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread(
-                move || {
-                    let token = Playfab::with(|playfab| unsafe { playfab.get_identity()?.get_playfab_auth_token() });
-                    let _ = sender.send(token);
-                },
-            );
-            receiver.await.ok().flatten()
-        })
-        .await;
-        let ticket = attempt.and_then(|attempt| {
-            if !attempt.cleanup_verified {
-                swarn!("Could not confirm that temporary verification data was removed from your PlayFab account.");
-            }
-            attempt.ticket
-        });
-        if ticket.is_some() {
-            if used_account_proof {
-                sinfo!("PlayFab ID validated. Join token received.");
-            } else {
-                sinfo!("Join token received.");
-            }
+        attempt.ticket
+    });
+    if ticket.is_some() {
+        if used_account_proof {
+            sinfo!("PlayFab ID validated. Join token received.");
         } else {
-            swarn!("Could not get a ticket to join the server. Please try joining again.");
+            sinfo!("Join token received.");
         }
-        ticket
+    } else {
+        swarn!("Could not get a ticket to join the server. Please try joining again.");
     }
+    ticket
 }
 
 pub(crate) unsafe fn local_account() -> Option<String> {

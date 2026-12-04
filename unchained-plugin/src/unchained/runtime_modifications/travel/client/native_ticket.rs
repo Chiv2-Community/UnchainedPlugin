@@ -1,7 +1,7 @@
 //! Replace native ticket acquisition; retain the native weak completion and travel lifecycle.
 use super::{super::url::TravelUrl, continuation};
 use crate::unchained::{
-    features::auth::{self, AdmissionProof},
+    features::auth,
     tools::hook_globals::cli_args,
 };
 use server_browser_client_sdk::playfab::admission_ticket;
@@ -68,9 +68,8 @@ unsafe fn start_join(
         .parse::<IpAddr>()
         .map_err(|_| "Native join destination is not an IP address")?;
     let account = unsafe { auth::local_account() }.ok_or("Local PlayFab account unavailable")?;
-    let proof = AdmissionProof::new(SocketAddr::new(ip, port), &account);
     unsafe {
-        continuation::start_native(proof, delegate, || {
+        continuation::start_native(SocketAddr::new(ip, port), account, delegate, || {
             // The caller requires a request handle; never submit this request.
             api.CreateHttpRequest(result, request);
             (*result).IsValid()
