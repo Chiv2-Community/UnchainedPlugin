@@ -32,9 +32,9 @@ impl AdmissionProof {
             let (sender, receiver) = tokio::sync::oneshot::channel();
             crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread(
                 move || {
-                    let token = PLAYFAB_SUBSYSTEM.with(|playfab| unsafe {
-                        playfab.get_identity()?.get_playfab_auth_token()
-                    });
+                    let token = unsafe {
+                        PLAYFAB_SUBSYSTEM.get_identity().and_then(|identity| identity.get_playfab_auth_token())
+                    };
                     let _ = sender.send(token);
                 },
             );

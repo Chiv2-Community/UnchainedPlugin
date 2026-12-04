@@ -12,10 +12,8 @@ pub(crate) unsafe fn matches_native_session(request: &JoinRequest, target: Socke
         return false;
     };
     admission_ticket(&ticket)
-        && PLAYFAB_SUBSYSTEM.with(|playfab| unsafe {
-            playfab.get_session("GameSession").is_some_and(|session| {
-                ticket == session.join_ticket
-                    && JoinRequest::parse(&session.server_address).and_then(|url| url.target()) == Some(target)
-            })
+        && unsafe { PLAYFAB_SUBSYSTEM.get_session("GameSession") }.is_some_and(|session| {
+            ticket == session.join_ticket
+                && unsafe { JoinRequest::parse(&session.server_address) }.and_then(|url| url.target()) == Some(target)
         })
 }

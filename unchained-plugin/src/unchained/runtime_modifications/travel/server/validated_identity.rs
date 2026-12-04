@@ -151,10 +151,8 @@ unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result
         .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
         .map_err(|_| "Unable to read login options")?;
     let account = unsafe { check_admission(&options, AdmissionCheck::Consume) }?;
-    PLAYFAB_SUBSYSTEM.with(|playfab| unsafe {
-        let identity = playfab.get_identity().ok_or("PlayFab identity interface unavailable")?;
-        identity.create_playfab_player_id(account.as_str()).ok_or("Unable to create verified PlayFab identity")
-    })
+    let identity = unsafe { PLAYFAB_SUBSYSTEM.get_identity() }.ok_or("PlayFab identity interface unavailable")?;
+    unsafe { identity.create_playfab_player_id(account.as_str()) }.ok_or("Unable to create verified PlayFab identity")
 }
 
 pub(super) unsafe fn check_admission(options: &str, phase: AdmissionCheck) -> Result<VerifiedAccount, &'static str> {

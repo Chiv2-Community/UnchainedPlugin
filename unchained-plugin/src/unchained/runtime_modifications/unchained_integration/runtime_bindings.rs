@@ -9,7 +9,7 @@ unsafe fn engine_loop_init_detour(engine: *mut FEngineLoop) -> i32 {
         let ready = unsafe { callback.run() };
         #[cfg(feature = "server_registration")]
         if ready.is_ok() && result == 0 && !crate::unchained::tools::hook_globals::cli_args().no_validate_players {
-            crate::unchained::features::auth::PLAYFAB_SUBSYSTEM.with(|playfab| unsafe { playfab.initialize() });
+            unsafe { crate::unchained::features::auth::PLAYFAB_SUBSYSTEM.initialize() };
         }
         let _ = crate::NATIVE_READY.set(ready.is_ok());
         match ready {
