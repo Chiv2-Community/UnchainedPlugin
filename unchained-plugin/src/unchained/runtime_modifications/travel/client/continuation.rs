@@ -155,7 +155,7 @@ fn finish_proof(ticket: Option<&str>) {
 struct PreparedTravel {
     target: SocketAddr,
     account: String,
-    explicit: TravelUrl,
+    explicit: Option<TravelUrl>,
     controller: FWeakObjectPtr,
     engine: FWeakObjectPtr,
     world: FWeakObjectPtr,
@@ -170,10 +170,11 @@ impl PreparedTravel {
         if globals().world() != Some(world.cast()) {
             return Err("Travel world is no longer current");
         }
-        let url = unsafe {
-            self.explicit.with_admission(self.target, &self.account, ticket)
-        }
-        .ok_or("Unable to construct validated travel URL")?;
+        let url = match self.explicit {
+            Some(explicit) => unsafe { explicit.with_admission(self.target, &self.account, ticket) },
+            None => restart_url(self.target, &self.account, ticket)
+                .map(|s| unchained_sdk::Chivalry2::Engine::FString::from(s.as_str())),
+        }.ok_or("Unable to construct validated travel URL")?;
         sinfo!("Resuming validated client travel");
         globals().invalidate_world();
         // This fresh signed URL must not inherit options from LastURL.
@@ -186,14 +187,25 @@ impl PreparedTravel {
     }
 }
 
+// Browse discards the supplied URL on restart. Carry no options from either URL.
+fn restart_url(target: SocketAddr, account: &str, ticket: &str) -> Option<String> {
+    use crate::unchained::features::{auth::valid_account, server_browser::limits::JOIN_OPTIONS_CONTENT_LIMIT};
+    if !valid_account(account) || !server_browser_client_sdk::playfab::admission_ticket(ticket) {
+        return None;
+    }
+    let url = format!("{target}?PlayFabId={}?UnofficialTicket={ticket}", account.to_ascii_uppercase());
+    (url.len() <= JOIN_OPTIONS_CONTENT_LIMIT).then_some(url)
+}
+
 unsafe fn prepare_travel(
     engine: *mut UEngine,
     world: *mut UWorld,
     target: SocketAddr,
-    request: TravelUrl,
+    request: Option<TravelUrl>,
 ) -> Result<(PreparedTravel, AdmissionProof), &'static str> {
     let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
-    let claimed = match unsafe { request.playfab_id() }.map_err(|_| "Invalid PlayFab account")? {
+    let claimed = match request.as_ref().map(|url| unsafe { url.playfab_id() })
+        .transpose().map_err(|_| "Invalid PlayFab account")?.flatten() {
         Some(account) => account.to_ascii_uppercase(),
         None => unsafe { controller_account(controller) }.ok_or("Local PlayFab account unavailable")?,
     };
@@ -220,7 +232,7 @@ pub(super) unsafe fn acquire_admission(
     engine: *mut UEngine,
     world: *mut UWorld,
     target: SocketAddr,
-    request: TravelUrl,
+    request: Option<TravelUrl>,
 ) {
     unchained_sdk::macros::require_game_thread!();
     let (travel, proof) = match unsafe { prepare_travel(engine, world, target, request) } {
@@ -238,6 +250,14 @@ pub(super) unsafe fn acquire_admission(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_url_contains_only_the_selected_endpoint_and_new_admission() {
+        let target = "[::1]:7778".parse().unwrap();
+        assert_eq!(restart_url(target, "abc", "a.b.c").as_deref(),
+            Some("[::1]:7778?PlayFabId=ABC?UnofficialTicket=a.b.c"));
+        assert!(restart_url(target, "abc", "bad?Password=private").is_none());
+    }
 
     #[test]
     fn a_second_join_leaves_the_waiting_continuation_in_place() {

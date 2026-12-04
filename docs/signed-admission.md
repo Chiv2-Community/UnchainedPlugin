@@ -22,6 +22,11 @@ Relative and partial travel use the world's native `LastURL` to resolve the
 effective destination and recovery/restart flags. Fresh admission carries only
 explicit map, portal and native options, replacing admission fields and dropping
 travel-control flags already handled by the hook. Nothing is inherited from `LastURL`.
+On a remote restart, only the endpoint comes from `LastURL`. The client uses its
+local account and sends a fresh ticket; the discarded URL supplies no password,
+map, portal, or options. For ordinary joins, option preservation describes the
+outgoing travel URL. UE can still replace `Name` when constructing the login message.
+Before native admission is ready, only unambiguous absolute local map travel is allowed.
 Admission resumes through that binding's original trampoline. No bypass flag or
 controller-level admission interception remains. World invalidation occurs only
 when travel proceeds; seamless travel keeps its separate invalidation path.
