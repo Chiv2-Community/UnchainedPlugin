@@ -77,6 +77,9 @@ pub struct CLIArgs {
     #[arg(long)]
     pub no_validate_players: bool,
 
+    #[arg(long = "use-backend-banlist", hide = true)]
+    pub legacy_backend_banlist: bool,
+
     #[arg(
         long = "server-browser-backend",
         default_value = "https://servers.polehammer.net"
@@ -206,7 +209,7 @@ impl std::fmt::Debug for CLIArgs {
             server_mods, ini_overrides, is_unchained, rcon_port, apply_desync_patch,
             #[cfg(feature = "move-autonomous-desync")]
             tick_actor_patch,
-            is_headless, next_map, launched_profile,
+            legacy_backend_banlist, is_headless, next_map, launched_profile,
             unchained_profile_location, playable_listen, register, no_validate_players, server_browser_backend: _,
             local_ip, server_password, platform, saved_dir_suffix, log4rs_yaml, attach_stdio, force_colored_stdout, no_spawn_console,
             game_server_ping_port, game_server_query_port, game_port, mod_map_batch, mod_asset_registry_only,
@@ -216,6 +219,7 @@ impl std::fmt::Debug for CLIArgs {
         } = self;
         let mut debug = f.debug_struct("CLIArgs");
         debug
+            .field("legacy_backend_banlist", legacy_backend_banlist)
             .field("server_mods", server_mods)
             .field("ini_overrides", &format_args!("[REDACTED; {} files]", ini_overrides.len()))
             .field("is_unchained", is_unchained)
@@ -377,6 +381,18 @@ pub fn load_cli() -> Result<CLIArgs, clap::error::Error> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn accepts_retired_launcher_banlist_flag() {
+        use clap::Parser;
+        let args = super::normalize_and_filter_args(
+            ["app", "-rcon", "9001", "--use-backend-banlist", "--register"].map(String::from),
+        );
+        let args = super::CLIArgs::try_parse_from(args).unwrap();
+        assert!(args.legacy_backend_banlist);
+        assert!(args.register);
+        assert!(!args.no_validate_players);
+    }
+
     #[test]
     fn player_validation_defaults_on_with_a_single_opt_out() {
         use clap::Parser;

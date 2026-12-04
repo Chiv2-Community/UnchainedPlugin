@@ -153,6 +153,9 @@ fn preinit_rustlib() -> BuildInfo {
 // Initialize plugin globals on the worker thread.
 fn init_rustlib() {
     unchained::banner::print_banner();
+    if cli_args().legacy_backend_banlist {
+        swarn!("--use-backend-banlist is obsolete and has no effect. Update your Unchained Launcher.");
+    }
     if cli_args().is_server() && cli_args().no_validate_players {
         const BORDER: &str = "************************************************************";
         swarn!(
