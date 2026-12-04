@@ -3,7 +3,7 @@ use super::JoinRequest;
 use crate::unchained::tools::hook_globals::{cli_args, globals};
 use server_browser_client_sdk::playfab;
 use std::net::SocketAddr;
-use super::identity::{auth_token, playfab_identity};
+use super::identity::{get_playfab_auth_token, get_playfab_identity};
 use unchained_sdk::Chivalry2::{
     Engine::{AController, APlayerController, UGameplayStatics, UObjectType},
     TBL::ATBLPlayerState,
@@ -33,7 +33,8 @@ impl AdmissionProof {
             let (sender, receiver) = tokio::sync::oneshot::channel();
             crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread(
                 move || {
-                    let _ = sender.send(unsafe { playfab_identity().and_then(|identity| auth_token(&identity)) });
+                    let token = unsafe { get_playfab_identity().and_then(|identity| get_playfab_auth_token(&identity)) };
+                    let _ = sender.send(token);
                 },
             );
             receiver.await.ok().flatten()

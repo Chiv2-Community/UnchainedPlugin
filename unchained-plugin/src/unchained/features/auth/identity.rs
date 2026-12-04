@@ -11,7 +11,7 @@ pub(crate) type OnlinePlayerId = ThreadSafeSharedPtr<FUniqueNetId>;
 
 /// # Safety
 /// Call on the game thread with native bindings initialized.
-pub(crate) unsafe fn playfab_identity() -> Option<ThreadSafeSharedPtr<IOnlineIdentity>> {
+pub(crate) unsafe fn get_playfab_identity() -> Option<ThreadSafeSharedPtr<IOnlineIdentity>> {
     let subsystem = unsafe { playfab_subsystem() }?;
     ThreadSafeSharedPtr::from_native_output(|out| unsafe {
         subsystem.as_ptr().GetIdentityInterface(out);
@@ -20,7 +20,7 @@ pub(crate) unsafe fn playfab_identity() -> Option<ThreadSafeSharedPtr<IOnlineIde
 
 /// # Safety
 /// Call on the game thread with a live PlayFab identity interface.
-pub(super) unsafe fn auth_token(identity: &ThreadSafeSharedPtr<IOnlineIdentity>) -> Option<String> {
+pub(super) unsafe fn get_playfab_auth_token(identity: &ThreadSafeSharedPtr<IOnlineIdentity>) -> Option<String> {
     let mut text = FString::new();
     unsafe {
         identity.Get().GetAuthToken(&mut text, 0);
@@ -34,7 +34,7 @@ pub(super) unsafe fn auth_token(identity: &ThreadSafeSharedPtr<IOnlineIdentity>)
 ///
 /// # Safety
 /// Call on the game thread with a live PlayFab identity interface.
-pub(crate) unsafe fn create_player_id(
+pub(crate) unsafe fn create_playfab_player_id(
     identity: &ThreadSafeSharedPtr<IOnlineIdentity>,
     value: &str,
 ) -> Option<OnlinePlayerId> {
