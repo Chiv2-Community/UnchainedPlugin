@@ -4,7 +4,7 @@ use server_browser_client_sdk::{
     admission::AdmissionError, admission_lease::AdmissionLease, models::GameAdmissionClaims, playfab::admission_ticket,
 };
 use std::net::{IpAddr, SocketAddr};
-use unchained_sdk::Chivalry2::Engine::{FString, FURL};
+use unchained_sdk::Chivalry2::Engine::{FString, FURL, TCHAR};
 
 pub(crate) const UPDATE_PLUGIN: &str =
     "Server requires the latest security patches from the Unchained plugin. Update the plugin via the launcher.";
@@ -47,7 +47,7 @@ impl JoinRequest {
 
     /// # Safety
     /// `url` must be the live native travel string; the `parse` contract applies.
-    pub unsafe fn from_travel_url(url: *const u16) -> Option<Self> {
+    pub unsafe fn from_travel_url(url: *const TCHAR) -> Option<Self> {
         let raw = unsafe { FString::copy_utf16_z_bounded(url, JOIN_OPTIONS_CONTENT_LIMIT) }.ok()?;
         unsafe { Self::parse(&raw) }
     }

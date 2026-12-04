@@ -7,13 +7,13 @@ use crate::unchained::{
     tools::hook_globals::{cli_args, globals},
 };
 use unchained_sdk::Chivalry2::{
-    Engine::{ETravelType, FString, UEngine, UWorld},
+    Engine::{ETravelType, FString, TCHAR, UEngine, UWorld},
     TBL::ATBLPlayerController,
 };
 
 // Browser travel and native console open meet here, after controller callbacks.
 #[unchained_macros_core::bind_func_detour(UEngine::SetClientTravel, || !cli_args().no_validate_players)]
-unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *const u16, travel_type: ETravelType) {
+unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *const TCHAR, travel_type: ETravelType) {
     cancel_pending_admission();
     if url.is_null() {
         return unsafe { engine.SetClientTravel(world, url, travel_type) };

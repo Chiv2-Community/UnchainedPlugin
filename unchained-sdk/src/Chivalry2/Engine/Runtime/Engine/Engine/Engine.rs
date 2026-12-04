@@ -48,7 +48,7 @@ impl UEngine {
     pub unsafe fn SetClientTravel(
         self: *mut Self,
         world: *mut crate::Chivalry2::Engine::UWorld,
-        url: *const u16,
+        url: *const crate::Chivalry2::Engine::TCHAR,
         travel_type: crate::Chivalry2::Engine::ETravelType,
     ) {
     }
