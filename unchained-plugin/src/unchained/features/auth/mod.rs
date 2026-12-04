@@ -1,10 +1,9 @@
 //! PlayFab ticket acquisition and host admission policy.
-mod client;
-pub(crate) mod host;
+pub(crate) mod client;
 pub(crate) mod identity;
 mod playfab;
+pub(crate) mod server;
 
-pub(crate) use client::{controller_account, local_account, request_join_ticket};
 pub(crate) use playfab::Playfab;
 
 pub(crate) fn valid_account(id: &str) -> bool {

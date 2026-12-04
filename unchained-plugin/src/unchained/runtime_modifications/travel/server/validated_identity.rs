@@ -2,7 +2,7 @@
 use super::super::url::TravelUrl;
 use crate::unchained::{
     features::{
-        auth::{Playfab, valid_account, host::{self, AdmissionCheck, AdmissionFields, VerifiedAccount}},
+        auth::{Playfab, valid_account, server::{self, AdmissionCheck, AdmissionFields, VerifiedAccount}},
         server_browser::{AUTH_UNAVAILABLE, limits::JOIN_OPTIONS_STORAGE_LIMIT},
     },
     tools::hook_globals::{cli_args, globals},
@@ -166,10 +166,10 @@ pub(super) unsafe fn check_admission(options: *const FString, phase: AdmissionCh
         .ok_or("Missing login options")?
         .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
         .map_err(|_| "Unable to read login options")?;
-    let url = unsafe { TravelUrl::parse(&options) }.ok_or_else(|| host::rejection(AdmissionError::Rejected))?;
+    let url = unsafe { TravelUrl::parse(&options) }.ok_or_else(|| server::rejection(AdmissionError::Rejected))?;
     let fields = AdmissionFields {
-        account: unsafe { url.playfab_id() }.map_err(host::rejection)?,
-        ticket: unsafe { url.ticket() }.map_err(host::rejection)?,
+        account: unsafe { url.playfab_id() }.map_err(server::rejection)?,
+        ticket: unsafe { url.ticket() }.map_err(server::rejection)?,
     };
     let registration = globals().registration.lock().map_err(|_| AUTH_UNAVAILABLE)?;
     let lease = registration
@@ -177,7 +177,7 @@ pub(super) unsafe fn check_admission(options: *const FString, phase: AdmissionCh
         .ok_or(AUTH_UNAVAILABLE)?
         .admissions()
         .map_err(|_| AUTH_UNAVAILABLE)?;
-    host::check(fields, lease, phase)
+    server::check(fields, lease, phase)
 }
 
 unsafe fn assign_verified_identity(

@@ -87,7 +87,7 @@ credentials, parses travel options, and compares their account with verified
 
 Registration/admission coordination and periodic JWKS refresh run inside the SDK
 driver. No plugin-owned response observer or duplicate lease calculation remains.
-Registration exposes its live SDK lease; `features/auth/host.rs` verifies and
+Registration exposes its live SDK lease; `features/auth/server.rs` verifies and
 consumes admissions using that lease. A stopped or cancelled registration exposes no lease.
 `travel/client/native_ticket.rs` replaces native unofficial-ticket acquisition.
 `features/auth/client.rs` reads the local PlayFab credential and obtains the
