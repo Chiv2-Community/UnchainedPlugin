@@ -59,7 +59,6 @@ pub(crate) unsafe fn start_native(
         PENDING.take();
         return;
     }
-    sinfo!("Native join-ticket acquisition replaced with SDK account-control proof");
     spawn_proof(proof);
 }
 
