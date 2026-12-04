@@ -11,7 +11,7 @@ pub(crate) unsafe fn tick_detour(this: *mut UGameEngine, delta: f32, state: u8) 
     unsafe {
         this.Tick(delta, state);
     }
-    if crate::NATIVE_READY.get() != Some(&true) {
+    if !crate::RuntimeStartup::native_ready() {
         return;
     }
     ENABLE_IPV6.call_once(|| {

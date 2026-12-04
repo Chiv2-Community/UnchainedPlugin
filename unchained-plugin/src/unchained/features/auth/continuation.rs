@@ -10,21 +10,16 @@ use unchained_sdk::Chivalry2::{
     Plugins::OnlineSubsystemPlayFab::OnlineSessionInterfacePlayFab::SessionJoinDelegate,
 };
 
-thread_local! {
-    // Native delegate copies must be used and dropped on the game thread.
-    static PENDING: PendingAdmission = const { PendingAdmission::new() };
-}
-
 pub(crate) fn cancel_pending_admission() {
     unchained_sdk::macros::require_game_thread!();
-    if let Some(Continuation::Native(delegate)) = PENDING.with(PendingAdmission::cancel) {
+    if let Some(Continuation::Native(delegate)) = PendingAdmission::with_current(PendingAdmission::cancel) {
         unsafe { delegate.complete(None) };
     }
 }
 
 pub(crate) fn shutdown() {
     unchained_sdk::macros::require_game_thread!();
-    PENDING.with(PendingAdmission::close);
+    PendingAdmission::with_current(PendingAdmission::close);
 }
 
 #[derive(Default)]
@@ -48,6 +43,14 @@ struct PendingAdmission {
 impl PendingAdmission {
     const fn new() -> Self {
         Self { state: RefCell::new(AdmissionState::Idle) }
+    }
+
+    fn with_current<T>(f: impl FnOnce(&Self) -> T) -> T {
+        // Callers guard the game thread; the native delegate is not Send.
+        thread_local! {
+            static PENDING: PendingAdmission = const { PendingAdmission::new() };
+        }
+        PENDING.with(f)
     }
 
     fn reserve(&self, continuation: Continuation) -> bool {
@@ -104,12 +107,12 @@ pub(crate) unsafe fn start_native(
     create_request: impl FnOnce() -> bool,
 ) {
     unchained_sdk::macros::require_game_thread!();
-    if !PENDING.with(|pending| pending.reserve(Continuation::Native(delegate))) {
+    if !PendingAdmission::with_current(|pending| pending.reserve(Continuation::Native(delegate))) {
         return;
     }
     if !create_request() {
         // Native request creation failed; no worker will release this slot.
-        drop(PENDING.with(PendingAdmission::finish));
+        drop(PendingAdmission::with_current(PendingAdmission::finish));
         return;
     }
     spawn_proof(proof);
@@ -124,7 +127,7 @@ fn spawn_proof(proof: AdmissionProof) {
 
 fn finish_proof(ticket: Option<&str>) {
     unchained_sdk::macros::require_game_thread!();
-    match PENDING.with(PendingAdmission::finish) {
+    match PendingAdmission::with_current(PendingAdmission::finish) {
         Some(Continuation::Travel(travel)) => {
             let Some(ticket) = ticket else { return };
             if let Err(error) = unsafe { travel.resume(ticket) } {
@@ -218,7 +221,7 @@ pub(crate) unsafe fn acquire_admission(
             return;
         }
     };
-    if PENDING.with(|pending| pending.reserve(Continuation::Travel(travel))) {
+    if PendingAdmission::with_current(|pending| pending.reserve(Continuation::Travel(travel))) {
         spawn_proof(proof);
     }
 }

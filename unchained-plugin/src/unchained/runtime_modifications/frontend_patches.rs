@@ -5,7 +5,16 @@ use crate::unchained::tools::hook_globals::cli_args;
 use std::sync::atomic::{AtomicBool, Ordering};
 use unchained_macros_core::{register_patch, Patch};
 
-static INITIALIZED: AtomicBool = AtomicBool::new(false);
+struct FrontendStartup {
+    initialized: AtomicBool,
+}
+
+impl FrontendStartup {
+    fn claim_first_load() -> bool {
+        static STARTUP: FrontendStartup = FrontendStartup { initialized: AtomicBool::new(false) };
+        !STARTUP.initialized.swap(true, Ordering::SeqCst)
+    }
+}
 
 // Startup anti-cheat-message patch in UTBLGameInstance::Init.
 #[register_patch(EACAntiCheatMesssage)]
@@ -27,9 +36,7 @@ pub(crate) unsafe fn load_front_end_map_detour(
     } else {
         ""
     };
-    let first_load = INITIALIZED
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok();
+    let first_load = FrontendStartup::claim_first_load();
     let startup = if first_load { "?startup" } else { "" };
     if first_load {
         // Mounting precedes frontend loading; registration must not unwind

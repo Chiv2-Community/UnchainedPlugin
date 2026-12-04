@@ -1,5 +1,5 @@
 //! Acquire a signed ticket using the local PlayFab session.
-use super::{JoinRequest, PLAYFAB_SUBSYSTEM};
+use super::{JoinRequest, Playfab};
 use crate::unchained::tools::hook_globals::{cli_args, globals};
 use server_browser_client_sdk::playfab;
 use std::net::SocketAddr;
@@ -32,9 +32,7 @@ impl AdmissionProof {
             let (sender, receiver) = tokio::sync::oneshot::channel();
             crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread(
                 move || {
-                    let token = unsafe {
-                        PLAYFAB_SUBSYSTEM.get_identity().and_then(|identity| identity.get_playfab_auth_token())
-                    };
+                    let token = Playfab::with(|playfab| unsafe { playfab.get_identity()?.get_playfab_auth_token() });
                     let _ = sender.send(token);
                 },
             );

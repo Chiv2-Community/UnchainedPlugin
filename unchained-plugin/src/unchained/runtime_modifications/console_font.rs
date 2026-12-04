@@ -15,7 +15,7 @@ unsafe fn post_render_console_open_detour(console: *mut UConsole, canvas: *mut U
     if canvas.is_null() || console.is_null() {
         return;
     }
-    if crate::NATIVE_READY.get() != Some(&true) {
+    if !crate::RuntimeStartup::native_ready() {
         return console.PostRender_Console_Open(canvas);
     }
     let font = console_font();
@@ -106,7 +106,7 @@ unsafe fn post_render_console_open_detour(console: *mut UConsole, canvas: *mut U
 
 #[unchained_macros_core::bind_func_detour(UConsole::PostRender_InputLine)]
 unsafe fn post_render_input_line_detour(console: *mut UConsole, canvas: *mut UCanvas, position: FIntPoint) {
-    let font = if crate::NATIVE_READY.get() == Some(&true) {
+    let font = if crate::RuntimeStartup::native_ready() {
         console_font()
     } else {
         ptr::null_mut()

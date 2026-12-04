@@ -8,6 +8,6 @@ mod request;
 mod session;
 
 pub(crate) use client::{AdmissionProof, local_account};
-pub(crate) use playfab::PLAYFAB_SUBSYSTEM;
+pub(crate) use playfab::Playfab;
 pub(crate) use request::JoinRequest;
 pub(crate) use session::matches_native_session;

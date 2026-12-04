@@ -5,9 +5,8 @@ use crate::{
     unchained::events::models::{GameEvent, MapChange},
     unchained::features::events::EVENT_SYSTEM,
     unchained::tools::hook_globals::globals,
-    ENGINE_READY,
+    RuntimeStartup,
 };
-use std::sync::atomic::Ordering;
 
 #[unchained_macros_core::bind_func_detour(UTBLGameInstance::OnPreLoadMap)]
 pub(crate) unsafe fn on_pre_load_map_detour(
@@ -23,8 +22,7 @@ pub(crate) unsafe fn on_pre_load_map_detour(
     sinfo!("{}", name);
     globals().set_world(std::ptr::null_mut());
     sdebug!("Reset globals.world to nullptr; world-dependent actions are skipped until post-load");
-    if !ENGINE_READY.load(Ordering::SeqCst) {
-        ENGINE_READY.store(true, Ordering::SeqCst);
+    if RuntimeStartup::mark_map_seen() {
         sinfo!("Engine signaled for initialization");
     }
     unsafe {

@@ -109,7 +109,7 @@ fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
         serror!("Player validation requires the server_registration feature; use --no-validate-players to disable it");
         std::process::exit(-67);
     }
-    *POST_ENGINE_INIT.lock().expect("post-init callback") = Some(callback);
+    RuntimeStartup::install_callback(callback);
     sinfo!("Applied patches and hooks in preinit");
 }
 
@@ -170,10 +170,51 @@ fn init_rustlib() {
     init_globals();
 }
 
-static ENGINE_READY: AtomicBool = AtomicBool::new(false);
-static POST_ENGINE_INIT: std::sync::Mutex<Option<unchained_sdk::PostEngineInitCallback>> = std::sync::Mutex::new(None);
-// Published once the game thread has finished SDK initialization.
-static NATIVE_READY: OnceLock<bool> = OnceLock::new();
+struct RuntimeStartup {
+    map_seen: AtomicBool,
+    callback: std::sync::Mutex<Option<unchained_sdk::PostEngineInitCallback>>,
+    native_status: OnceLock<bool>,
+}
+
+impl RuntimeStartup {
+    fn global() -> &'static Self {
+        static STARTUP: RuntimeStartup = RuntimeStartup {
+            map_seen: AtomicBool::new(false),
+            callback: std::sync::Mutex::new(None),
+            native_status: OnceLock::new(),
+        };
+        &STARTUP
+    }
+
+    fn install_callback(callback: unchained_sdk::PostEngineInitCallback) {
+        *Self::global().callback.lock().expect("post-init callback") = Some(callback);
+    }
+
+    fn take_callback() -> Option<unchained_sdk::PostEngineInitCallback> {
+        Self::global().callback.lock().expect("post-init callback").take()
+    }
+
+    fn finish_native_init(ready: bool) {
+        let _ = Self::global().native_status.set(ready);
+    }
+
+    fn native_ready() -> bool {
+        Self::global().native_status.get() == Some(&true)
+    }
+
+    fn mark_map_seen() -> bool {
+        !Self::global().map_seen.swap(true, Ordering::SeqCst)
+    }
+
+    #[cfg(feature = "cli_commands")]
+    fn console_ready() -> Option<bool> {
+        match Self::global().native_status.get() {
+            Some(false) => Some(false),
+            Some(true) if Self::global().map_seen.load(Ordering::Acquire) => Some(true),
+            _ => None,
+        }
+    }
+}
 
 fn postinit_rustlib() {
     let _ = *crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
@@ -186,10 +227,10 @@ fn postinit_rustlib() {
             sinfo!("waiting for engine to start..");
 
             loop {
-                match NATIVE_READY.get() {
+                match RuntimeStartup::console_ready() {
                     Some(false) => return,
-                    Some(true) if ENGINE_READY.load(Ordering::Acquire) => break,
-                    _ => {}
+                    Some(true) => break,
+                    None => {}
                 }
                 thread::sleep(Duration::from_millis(500));
             }

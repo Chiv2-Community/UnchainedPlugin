@@ -1,4 +1,4 @@
-use super::{JoinRequest, PLAYFAB_SUBSYSTEM};
+use super::{JoinRequest, Playfab};
 use server_browser_client_sdk::playfab::admission_ticket;
 use std::net::SocketAddr;
 
@@ -12,7 +12,7 @@ pub(crate) unsafe fn matches_native_session(request: &JoinRequest, target: Socke
         return false;
     };
     admission_ticket(&ticket)
-        && unsafe { PLAYFAB_SUBSYSTEM.get_session("GameSession") }.is_some_and(|session| {
+        && Playfab::with(|playfab| unsafe { playfab.get_session("GameSession") }).is_some_and(|session| {
             ticket == session.join_ticket
                 && unsafe { JoinRequest::parse(&session.server_address) }.and_then(|url| url.target()) == Some(target)
         })

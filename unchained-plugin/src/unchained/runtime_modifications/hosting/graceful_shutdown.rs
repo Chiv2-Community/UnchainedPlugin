@@ -7,7 +7,7 @@ use unchained_sdk::Chivalry2::TBL::TBLEngine::UTBLEngine;
 #[unchained_macros_core::bind_func_detour(UTBLEngine::PreExit)]
 pub(crate) unsafe fn pre_exit_detour(this: *mut UTBLEngine) {
     crate::unchained::features::auth::continuation::shutdown();
-    crate::unchained::features::auth::PLAYFAB_SUBSYSTEM.shutdown();
+    crate::unchained::features::auth::Playfab::shutdown();
     let result = std::panic::catch_unwind(|| {
         crate::unchained::features::tokio_runtime::TOKIO_RUNTIME
             .block_on(crate::unchained::features::server_browser::registration::shutdown());

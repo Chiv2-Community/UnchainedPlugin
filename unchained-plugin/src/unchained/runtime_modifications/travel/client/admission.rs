@@ -42,7 +42,7 @@ unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *c
     let restart = unsafe { explicit.has_option("restart") };
     let recovering = unsafe { explicit.has_option("failed") || explicit.has_option("closed") };
     let source = destination_source(travel_type, restart, recovering);
-    let ready = crate::NATIVE_READY.get() == Some(&true) && !world.is_null();
+    let ready = crate::RuntimeStartup::native_ready() && !world.is_null();
     let (local, target) = match source {
         DestinationSource::Recover => (true, None),
         DestinationSource::Explicit => (explicit.is_local(), explicit.target()),

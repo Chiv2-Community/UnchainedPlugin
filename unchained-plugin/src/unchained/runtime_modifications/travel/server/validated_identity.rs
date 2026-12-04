@@ -1,12 +1,13 @@
 //! Synchronous login authority and account-scoped native reconnects.
 use crate::unchained::{
     features::{
-        auth::{JoinRequest, PLAYFAB_SUBSYSTEM, host::{self, AdmissionCheck, VerifiedAccount}},
+        auth::{JoinRequest, Playfab, host::{self, AdmissionCheck, VerifiedAccount}},
         server_browser::{AUTH_UNAVAILABLE, limits::JOIN_OPTIONS_STORAGE_LIMIT},
     },
     tools::hook_globals::{cli_args, globals},
 };
 use crate::unchained::features::auth::identity::OnlinePlayerId;
+use std::{cell::RefCell, time::{Duration, Instant}};
 use unchained_sdk::Chivalry2::{
     Engine::{
         AActor, AController, AGameMode, AGameModeBase, APlayerController, FString, FUniqueNetIdRepl, FWeakObjectPtr,
@@ -116,32 +117,41 @@ unsafe fn protect_platform_identity_detour(controller: *mut ATBLPlayerController
     if !unsafe { controller.cast::<AActor>().GetNetConnection() }.is_null() {
         let player_id =
             unsafe { (*controller.cast::<AController>()).player_state.as_ref() }.map(|state| state.player_id);
-        audit_blocked_identity_rpc(player_id);
+        IdentityRpcAudit::record(player_id);
         return;
     }
     unsafe { controller.ServerSetPlatformOSSUniqueId_Implementation(id) };
 }
 
-fn audit_blocked_identity_rpc(player_id: Option<i32>) {
-    use std::{
-        cell::RefCell,
-        time::{Duration, Instant},
-    };
-    // Fixed buckets bound memory and log volume even as players reconnect.
-    thread_local! {
-        static BUCKETS: RefCell<[(Option<Instant>, u32); 64]> = const { RefCell::new([(None, 0); 64]) };
+struct IdentityRpcAudit {
+    buckets: [(Option<Instant>, u32); 64],
+}
+
+impl IdentityRpcAudit {
+    const fn new() -> Self {
+        Self { buckets: [(None, 0); 64] }
     }
-    BUCKETS.with_borrow_mut(|buckets| {
-        let index = player_id.unwrap_or_default() as usize % buckets.len();
-        let (last, suppressed) = &mut buckets[index];
-        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
-            *suppressed = suppressed.saturating_add(1);
-            return;
+
+    fn record(player_id: Option<i32>) {
+        // Fixed buckets bound memory and log volume even as players reconnect.
+        thread_local! {
+            static AUDIT: RefCell<IdentityRpcAudit> = const { RefCell::new(IdentityRpcAudit::new()) };
         }
-        sinfo!("Blocked client platform identity RPC: player_id={player_id:?} suppressed_in_bucket={suppressed}");
-        *last = Some(Instant::now());
-        *suppressed = 0;
-    });
+        if let Some(suppressed) = AUDIT.with_borrow_mut(|audit| audit.observe(player_id, Instant::now())) {
+            sinfo!("Blocked client platform identity RPC: player_id={player_id:?} suppressed_in_bucket={suppressed}");
+        }
+    }
+
+    fn observe(&mut self, player_id: Option<i32>, now: Instant) -> Option<u32> {
+        let index = player_id.unwrap_or_default() as usize % self.buckets.len();
+        let (last, suppressed) = &mut self.buckets[index];
+        if last.is_some_and(|t| now.duration_since(t) < Duration::from_secs(30)) {
+            *suppressed = suppressed.saturating_add(1);
+            return None;
+        }
+        *last = Some(now);
+        Some(std::mem::take(suppressed))
+    }
 }
 
 unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result<OnlinePlayerId, &'static str> {
@@ -151,7 +161,8 @@ unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result
         .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
         .map_err(|_| "Unable to read login options")?;
     let account = unsafe { check_admission(&options, AdmissionCheck::Consume) }?;
-    let identity = unsafe { PLAYFAB_SUBSYSTEM.get_identity() }.ok_or("PlayFab identity interface unavailable")?;
+    let identity = Playfab::with(|playfab| unsafe { playfab.get_identity() })
+        .ok_or("PlayFab identity interface unavailable")?;
     unsafe { identity.create_playfab_player_id(account.as_str()) }.ok_or("Unable to create verified PlayFab identity")
 }
 
@@ -183,6 +194,17 @@ unsafe fn assign_verified_identity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_reports_suppression_per_bucket_when_interval_expires() {
+        let mut audit = IdentityRpcAudit::new();
+        let now = Instant::now();
+        assert_eq!(audit.observe(Some(1), now), Some(0));
+        assert_eq!(audit.observe(Some(65), now), None);
+        assert_eq!(audit.observe(Some(2), now), Some(0));
+        assert_eq!(audit.observe(Some(1), now + Duration::from_secs(30)), Some(1));
+        assert_eq!(audit.observe(Some(1), now + Duration::from_secs(60)), Some(0));
+    }
 
     #[test]
     fn login_preparation_rejects_missing_connection() {
