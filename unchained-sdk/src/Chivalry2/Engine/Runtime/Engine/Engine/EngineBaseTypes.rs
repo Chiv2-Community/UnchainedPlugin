@@ -28,6 +28,7 @@ define_pattern_resolver!(FURL__GetOption, [
 
 #[unchained_macros_core::runtime_bindings]
 #[repr(u32)]
+#[derive(Clone, Copy)]
 pub enum ETravelType {
     TRAVEL_Absolute = 0,
     TRAVEL_Partial = 1,
