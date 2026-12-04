@@ -12,65 +12,87 @@ use unchained_sdk::Chivalry2::{
 
 thread_local! {
     // Native delegate copies must be used and dropped on the game thread.
-    static PENDING: RefCell<Pending> = const { RefCell::new(Pending::Idle) };
+    static PENDING: PendingAdmission = const { PendingAdmission::new() };
 }
 
 pub(crate) fn cancel_pending_admission() {
     unchained_sdk::macros::require_game_thread!();
-    if let Some(Pending::Native(delegate)) = cancel_pending() {
+    if let Some(Continuation::Native(delegate)) = PENDING.with(PendingAdmission::cancel) {
         unsafe { delegate.complete(None) };
     }
 }
 
-fn cancel_pending() -> Option<Pending> {
-    PENDING.with_borrow_mut(|pending| match pending {
-        Pending::Travel(_) | Pending::Native(_) => Some(std::mem::replace(pending, Pending::Cancelled)),
-        _ => None,
-    })
-}
-
 pub(crate) fn shutdown() {
     unchained_sdk::macros::require_game_thread!();
-    close_pending();
-}
-
-fn close_pending() {
-    let previous = PENDING.replace(Pending::Closed);
-    // Drop the owned delegate before Unreal teardown, without invoking its callback.
-    drop(previous);
-}
-
-fn take_pending() -> Option<Pending> {
-    PENDING.with_borrow_mut(|pending| {
-        if matches!(pending, Pending::Closed) {
-            None
-        } else {
-            Some(std::mem::take(pending))
-        }
-    })
+    PENDING.with(PendingAdmission::close);
 }
 
 #[derive(Default)]
-enum Pending {
+enum AdmissionState {
     #[default]
     Idle,
-    Travel(PreparedTravel),
-    Native(SessionJoinDelegate),
-    // The SDK still needs to finish cleaning up this account's proof.
-    Cancelled,
+    Waiting(Continuation),
+    CleaningUp,
     Closed,
 }
 
-impl Pending {
-    fn reserve(self) -> bool {
-        PENDING.with_borrow_mut(|slot| {
-            if !matches!(slot, Pending::Idle) {
-                swarn!("Admission acquisition already pending");
-                return false;
+enum Continuation {
+    Travel(PreparedTravel),
+    Native(SessionJoinDelegate),
+}
+
+struct PendingAdmission {
+    state: RefCell<AdmissionState>,
+}
+
+impl PendingAdmission {
+    const fn new() -> Self {
+        Self { state: RefCell::new(AdmissionState::Idle) }
+    }
+
+    fn reserve(&self, continuation: Continuation) -> bool {
+        let mut state = self.state.borrow_mut();
+        match *state {
+            AdmissionState::Idle => {
+                *state = AdmissionState::Waiting(continuation);
+                true
             }
-            *slot = self;
-            true
-        })
+            AdmissionState::Closed => false,
+            _ => {
+                drop(state);
+                swarn!("Admission acquisition already pending");
+                false
+            }
+        }
+    }
+
+    // The worker still has to clean up the proof even though we cancelled the join.
+    fn cancel(&self) -> Option<Continuation> {
+        let mut state = self.state.borrow_mut();
+        match &mut *state {
+            waiting @ AdmissionState::Waiting(_) => {
+                let AdmissionState::Waiting(continuation) = std::mem::replace(waiting, AdmissionState::CleaningUp)
+                else { unreachable!() };
+                Some(continuation)
+            }
+            _ => None,
+        }
+    }
+
+    fn finish(&self) -> Option<Continuation> {
+        let mut state = self.state.borrow_mut();
+        if matches!(*state, AdmissionState::Closed) {
+            return None;
+        }
+        match std::mem::take(&mut *state) {
+            AdmissionState::Waiting(continuation) => Some(continuation),
+            _ => None,
+        }
+    }
+
+    fn close(&self) {
+        // Drop the delegate before Unreal teardown, without invoking its callback.
+        drop(self.state.replace(AdmissionState::Closed));
     }
 }
 
@@ -82,11 +104,12 @@ pub(crate) unsafe fn start_native(
     create_request: impl FnOnce() -> bool,
 ) {
     unchained_sdk::macros::require_game_thread!();
-    if !Pending::Native(delegate).reserve() {
+    if !PENDING.with(|pending| pending.reserve(Continuation::Native(delegate))) {
         return;
     }
     if !create_request() {
-        drop(take_pending());
+        // Native request creation failed; no worker will release this slot.
+        drop(PENDING.with(PendingAdmission::finish));
         return;
     }
     spawn_proof(proof);
@@ -101,18 +124,18 @@ fn spawn_proof(proof: AdmissionProof) {
 
 fn finish_proof(ticket: Option<&str>) {
     unchained_sdk::macros::require_game_thread!();
-    match take_pending() {
-        Some(Pending::Travel(travel)) => {
+    match PENDING.with(PendingAdmission::finish) {
+        Some(Continuation::Travel(travel)) => {
             let Some(ticket) = ticket else { return };
             if let Err(error) = unsafe { travel.resume(ticket) } {
                 swarn!("Aborting: {error}");
             }
         }
-        Some(Pending::Native(delegate)) => {
+        Some(Continuation::Native(delegate)) => {
             strace!("Completing native join-ticket acquisition: granted={}", ticket.is_some());
             unsafe { delegate.complete(ticket) };
         }
-        _ => {}
+        None => {}
     }
 }
 
@@ -195,7 +218,7 @@ pub(crate) unsafe fn acquire_admission(
             return;
         }
     };
-    if Pending::Travel(travel).reserve() {
+    if PENDING.with(|pending| pending.reserve(Continuation::Travel(travel))) {
         spawn_proof(proof);
     }
 }
@@ -204,10 +227,10 @@ pub(crate) unsafe fn acquire_admission(
 mod tests {
     use super::*;
 
-    fn travel() -> Pending {
+    fn travel() -> Continuation {
         // Inert weak handles (integer fields only); the travel must never resume.
         let weak = unsafe { std::mem::zeroed() };
-        Pending::Travel(PreparedTravel {
+        Continuation::Travel(PreparedTravel {
             target: ([127, 0, 0, 1], 7777).into(),
             account: "ABC".into(),
             destination_password: Some("fixture".into()),
@@ -219,21 +242,25 @@ mod tests {
 
     #[test]
     fn cancellation_reserves_the_slot_until_proof_cleanup() {
-        assert!(travel().reserve());
-        assert!(matches!(cancel_pending(), Some(Pending::Travel(_))));
-        assert!(!travel().reserve());
+        let pending = PendingAdmission::new();
+        assert!(pending.reserve(travel()));
+        assert!(matches!(pending.cancel(), Some(Continuation::Travel(_))));
+        assert!(pending.cancel().is_none());
+        assert!(!pending.reserve(travel()));
         // The old SDK task takes the slot after cleanup, discarding its grant.
-        assert!(matches!(take_pending(), Some(Pending::Cancelled)));
-        assert!(travel().reserve());
-        drop(take_pending());
+        assert!(pending.finish().is_none());
+        assert!(pending.reserve(travel()));
+        assert!(matches!(pending.finish(), Some(Continuation::Travel(_))));
+        assert!(pending.finish().is_none());
     }
 
     #[test]
     fn shutdown_discards_travel_and_a_late_completion_cannot_reopen_the_slot() {
-        assert!(travel().reserve());
-        close_pending();
-        assert!(cancel_pending().is_none());
-        assert!(take_pending().is_none());
-        assert!(!travel().reserve());
+        let pending = PendingAdmission::new();
+        assert!(pending.reserve(travel()));
+        pending.close();
+        assert!(pending.cancel().is_none());
+        assert!(pending.finish().is_none());
+        assert!(!pending.reserve(travel()));
     }
 }

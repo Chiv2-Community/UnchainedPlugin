@@ -76,6 +76,9 @@ mod session_join {
     }
 
     /// Owned native weak delegate checked against the session-join consumer.
+    /// UE's `CreateThreadSafeSP` uses thread-safe receiver reference counts;
+    /// it does not make the callback or its payload thread-safe. Keep this copy
+    /// on the game thread through destruction.
     pub struct SessionJoinDelegate(JoinTicketDelegate);
 
     impl JoinTicketDelegate {
