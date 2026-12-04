@@ -5,6 +5,8 @@ default. `--no-validate-players` disables the entire validation path and restore
 native identity behavior. Validation requires `server_registration` (default).
 Hosts also need `--register`. Both sides use `--server-browser-backend` as the
 sole issuer URL.
+Unlisted admission and `refresh-auth-keys` are tracked in
+[#61](https://github.com/Chiv2-Community/UnchainedPlugin/issues/61).
 
 The protocol diagrams live in the backend's
 [authentication documentation](https://github.com/Chiv2-Community/C2ServerBrowserBackend/blob/investigate/session-validation/docs/unchained-authentication.md).
