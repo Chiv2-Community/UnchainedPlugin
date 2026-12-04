@@ -2,7 +2,7 @@
 
 pub use unchained_macros_core_impl::{
     bind_func_detour, bind_func_entry_listener, bind_func_exit_listener, bind_resolved_func, bind_resolved_value,
-    register_patch, resolver_selection_key, runtime_bindings,
+    register_patch, require_game_thread, resolver_selection_key, runtime_bindings,
 };
 
 mod binding;

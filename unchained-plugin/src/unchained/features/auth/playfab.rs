@@ -1,7 +1,7 @@
 //! Game-thread access to the default PlayFab online subsystem.
 use super::identity::PlayfabIdentity;
 use crate::unchained::features::server_browser::limits::HOST_STORAGE_LIMIT;
-use std::{ptr::NonNull, sync::Mutex, thread::{self, ThreadId}};
+use std::{ptr::NonNull, sync::Mutex};
 use unchained_sdk::Chivalry2::{
     Engine::{
         FName, FString, ThreadSafeSharedPtr,
@@ -16,13 +16,13 @@ pub(crate) static PLAYFAB_SUBSYSTEM: Playfab = Playfab { state: Mutex::new(State
 struct CachedSubsystem(NonNull<IOnlineSubsystem>);
 
 // SAFETY: Sharing the pointer storage does not grant native access. Playfab
-// only returns the pointer on the game thread recorded at engine init.
+// uses the pointer only in methods guarded by the SDK game-thread check.
 unsafe impl Send for CachedSubsystem {}
 
 #[derive(Clone, Copy)]
 enum State {
     BeforeInit,
-    Active { game_thread: ThreadId, subsystem: Option<CachedSubsystem> },
+    Active(Option<CachedSubsystem>),
     ShuttingDown,
 }
 
@@ -38,6 +38,7 @@ pub(super) struct PlayfabSession {
 impl Playfab {
     /// # Safety
     /// Call after native bindings initialize, on the game thread.
+    #[unchained_sdk::game_thread::require_game_thread]
     pub(crate) unsafe fn initialize(&self) {
         self.initialize_with(|| {
             let name = unsafe { FName::new(&FString::from("PlayFab")) };
@@ -50,13 +51,13 @@ impl Playfab {
         if !matches!(*state, State::BeforeInit) {
             return;
         }
-        *state = State::Active { game_thread: thread::current().id(), subsystem: None };
+        *state = State::Active(None);
         drop(state);
 
         // Claim the only lookup before calling native code, without holding the lock.
         let found = lookup();
         let mut state = self.state.lock().expect("PlayFab cache");
-        if let State::Active { subsystem, .. } = &mut *state {
+        if let State::Active(subsystem) = &mut *state {
             *subsystem = found.map(CachedSubsystem);
         }
         drop(state);
@@ -65,30 +66,27 @@ impl Playfab {
         }
     }
 
-    pub(crate) fn shutdown(&self) {
-        let mut state = self.state.lock().expect("PlayFab cache");
-        if matches!(*state, State::Active { game_thread, .. } if game_thread != thread::current().id()) {
-            drop(state);
-            swarn!("PlayFab cache shutdown must run on the game thread");
-            return;
+    // UE owns this instance. Cache it until PreExit in the shipping runtime.
+    fn subsystem(&self) -> Option<NonNull<IOnlineSubsystem>> {
+        match *self.state.lock().expect("PlayFab cache") {
+            State::Active(Some(CachedSubsystem(pointer))) => Some(pointer),
+            _ => None,
         }
-        *state = State::ShuttingDown;
     }
 
-    // UE owns this instance. Cache it until PreExit in the shipping runtime, which does not use editor subsystem reloads.
-    fn subsystem(&self) -> Option<NonNull<IOnlineSubsystem>> {
-        let state = *self.state.lock().expect("PlayFab cache");
-        let State::Active { game_thread, subsystem } = state else { return None };
-        if game_thread != thread::current().id() {
-            swarn!("PlayFab subsystem access must run on the game thread");
-            return None;
-        }
-        subsystem.map(|CachedSubsystem(pointer)| pointer)
+    #[unchained_sdk::game_thread::require_game_thread]
+    pub(crate) fn shutdown(&self) {
+        self.close();
+    }
+
+    fn close(&self) {
+        *self.state.lock().expect("PlayFab cache") = State::ShuttingDown;
     }
 
     /// # Safety
     /// Call on the game thread; drop the returned interface there.
     pub(crate) unsafe fn get_identity(&self) -> Option<PlayfabIdentity> {
+        unchained_sdk::require_game_thread!(None);
         let subsystem = self.subsystem()?;
         let interface = ThreadSafeSharedPtr::from_native_output(|out| unsafe {
             subsystem.as_ptr().GetIdentityInterface(out);
@@ -100,6 +98,7 @@ impl Playfab {
     /// # Safety
     /// Call on the game thread.
     pub(super) unsafe fn get_session(&self, name: &str) -> Option<PlayfabSession> {
+        unchained_sdk::require_game_thread!(None);
         const TICKET_STORAGE_LIMIT: usize = 32 * 1024 + 1;
         let subsystem = self.subsystem()?;
         let interface = ThreadSafeSharedPtr::from_native_output(|out| unsafe {
@@ -128,23 +127,18 @@ mod tests {
         let playfab = Playfab { state: Mutex::new(State::BeforeInit) };
         assert!(unsafe { playfab.get_identity() }.is_none());
         assert!(unsafe { playfab.get_session("GameSession") }.is_none());
-        *playfab.state.lock().unwrap() = cached_on_this_thread();
-        playfab.shutdown();
-        unsafe { playfab.initialize() };
+        playfab.initialize_with(|| Some(NonNull::dangling()));
+        playfab.close();
+        playfab.initialize_with(|| panic!("lookup after shutdown"));
         assert!(unsafe { playfab.get_identity() }.is_none());
         assert!(unsafe { playfab.get_session("GameSession") }.is_none());
     }
 
     #[test]
-    fn only_the_game_thread_can_use_or_clear_the_cached_pointer() {
-        let playfab = Playfab { state: Mutex::new(cached_on_this_thread()) };
-        thread::scope(|scope| {
-            scope.spawn(|| {
-                assert!(unsafe { playfab.get_identity() }.is_none());
-                assert!(unsafe { playfab.get_session("GameSession") }.is_none());
-                playfab.shutdown();
-            });
-        });
+    fn guarded_shutdown_does_not_clear_the_cache_before_the_sdk_is_ready() {
+        let playfab = Playfab { state: Mutex::new(State::BeforeInit) };
+        playfab.initialize_with(|| Some(NonNull::dangling()));
+        playfab.shutdown();
         assert_eq!(playfab.subsystem(), Some(NonNull::dangling()));
     }
 
@@ -160,16 +154,9 @@ mod tests {
             assert_eq!(playfab.subsystem(), result);
             playfab.initialize_with(|| panic!("duplicate lookup"));
             assert_eq!(playfab.subsystem(), result);
-            playfab.shutdown();
+            playfab.close();
             playfab.initialize_with(|| panic!("lookup after shutdown"));
             assert!(playfab.subsystem().is_none());
-        }
-    }
-
-    fn cached_on_this_thread() -> State {
-        State::Active {
-            game_thread: thread::current().id(),
-            subsystem: Some(CachedSubsystem(NonNull::dangling())),
         }
     }
 }
