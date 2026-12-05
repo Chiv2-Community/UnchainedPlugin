@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, RwLock},
 };
 use unchained_sdk::Chivalry2::{
-    Engine::{FString, FWeakObjectPtr, GUObjectArray, TArray, UObject, UObjectType},
+    Engine::{FString, FWeakObjectPtr, GUObjectArray, TArray, UObject},
     TBL::{ATBLPlayerState, TBLOnlineAccount::FTBLOnlineAccount},
 };
 
