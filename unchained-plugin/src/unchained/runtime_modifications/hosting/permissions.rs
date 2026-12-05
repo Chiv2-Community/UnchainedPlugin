@@ -20,33 +20,7 @@ use unchained_sdk::Chivalry2::{
 
 type Grants = BTreeMap<String, BTreeSet<String>>;
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(untagged)]
-enum InheritedRoles {
-    One(String),
-    Many(BTreeSet<String>),
-}
-
-impl InheritedRoles {
-    fn iter(&self) -> impl Iterator<Item = &String> {
-        let (one, many) = match self {
-            Self::One(role) => (Some(role), None),
-            Self::Many(roles) => (None, Some(roles)),
-        };
-        one.into_iter().chain(many.into_iter().flatten())
-    }
-
-    fn normalize(self) -> Result<Self, &'static str> {
-        match self {
-            Self::One(name) => Ok(Self::One(role(&name)?)),
-            Self::Many(names) => Ok(Self::Many(
-                names.iter().map(|name| role(name)).collect::<Result<_, _>>()?,
-            )),
-        }
-    }
-}
-
-type Inheritance = BTreeMap<String, InheritedRoles>;
+type Inheritance = BTreeMap<String, BTreeSet<String>>;
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
 struct Permissions {
@@ -59,15 +33,9 @@ impl Default for Permissions {
         Self {
             user_roles: Grants::new(),
             role_inheritence: BTreeMap::from([
-                (
-                    "superadmin".into(),
-                    InheritedRoles::Many(BTreeSet::from(["admin".into()])),
-                ),
-                (
-                    "admin".into(),
-                    InheritedRoles::Many(BTreeSet::from(["limitedadmin".into()])),
-                ),
-                ("dev".into(), InheritedRoles::One("superadmin".into())),
+                ("superadmin".into(), BTreeSet::from(["admin".into()])),
+                ("admin".into(), BTreeSet::from(["limitedadmin".into()])),
+                ("dev".into(), BTreeSet::from(["superadmin".into()])),
             ]),
         }
     }
@@ -79,7 +47,7 @@ impl Permissions {
         let mut pending: Vec<_> = roles.iter().cloned().collect();
         while let Some(name) = pending.pop() {
             if let Some(inherited) = self.role_inheritence.get(&name) {
-                for name in inherited.iter() {
+                for name in inherited {
                     if roles.insert(name.clone()) {
                         pending.push(name.clone());
                     }
@@ -162,7 +130,8 @@ fn read(path: &Path) -> Result<(Permissions, bool), String> {
         Some(input) => {
             let mut normalized = Inheritance::new();
             for (name, inherited) in input {
-                if normalized.insert(role(&name)?, inherited.normalize()?).is_some() {
+                let inherited = inherited.iter().map(|name| role(name)).collect::<Result<_, _>>()?;
+                if normalized.insert(role(&name)?, inherited).is_some() {
                     return Err("Duplicate inheritance role".into());
                 }
             }
@@ -518,7 +487,7 @@ fn missing_inheritance_is_written_and_legacy_assignments_migrate() {
         assert_eq!(stored.role_inheritence, Permissions::default().role_inheritence);
         assert_eq!(stored.user_roles["ABC"], BTreeSet::from(["dev".into()]));
         let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(json["role_inheritence"]["dev"], "superadmin");
+        assert_eq!(json["role_inheritence"]["dev"], serde_json::json!(["superadmin"]));
     }
 }
 
@@ -531,7 +500,7 @@ fn custom_inheritance_follows_chains_and_stops_at_cycles() {
         &path,
         r#"{
         "user_roles":{"ABC":["OWNER"]},
-        "role_inheritence":{"Owner":["senior","audit"],"senior":"owner","audit":"superadmin"}
+        "role_inheritence":{"Owner":["senior","audit"],"senior":["owner"],"audit":["superadmin"]}
     }"#,
     )
     .unwrap();
@@ -547,6 +516,19 @@ fn custom_inheritance_follows_chains_and_stops_at_cycles() {
         &RoleActor::VerifiedPlayer("ABC".into()),
         &command
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn rejects_scalar_inheritance_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("permissions.json");
+    fs::write(
+        &path,
+        r#"{"user_roles":{"ABC":["dev"]},"role_inheritence":{"dev":"superadmin"}}"#,
+    )
+    .unwrap();
+    assert!(read(&path).is_err());
 }
 
 #[cfg(test)]

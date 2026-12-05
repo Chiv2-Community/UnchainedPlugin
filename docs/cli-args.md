@@ -59,7 +59,7 @@ role attributes. Seed the first privileged account by editing `permissions.json`
   "role_inheritence": {
     "superadmin": ["admin"],
     "admin": ["limitedadmin"],
-    "dev": "superadmin"
+    "dev": ["superadmin"]
   }
 }
 ```
@@ -69,7 +69,7 @@ Keys are verified PlayFab IDs. A missing entry grants no roles. With
 
 The plugin writes the default `role_inheritence` map above when it is missing.
 An explicit map replaces the defaults; `{}` disables inheritance. Each entry
-accepts a role name or an array of names. Inheritance is transitive, and cycles
+requires an array of role names. Inheritance is transitive, and cycles
 stop once no new roles can be added. The plugin applies the map at login, on
 reload, and when checking role commands.
 
