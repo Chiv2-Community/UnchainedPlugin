@@ -16,6 +16,14 @@ use binary_bloodhound::BinaryMatcher;
 use patternsleuth::MemoryTrait;
 use std::os::raw::c_void;
 
+define_pattern_resolver!(ATBLPlayerController__ServerAdminCmd_Implementation, [
+    "40 55 53 41 54 41 57 48 8D AC 24 18 FF FF FF 48 81 EC E8 01 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 C0 00 00 00"
+]);
+// The reflected RPC thunk calls a vtable validator that tail-jumps here.
+define_pattern_resolver!(ATBLPlayerController__ServerAdminCmd_Validate, [
+    "48 8B C4 48 89 58 10 48 89 68 18 48 89 70 20 57 48 83 EC 40 48 8B EA 4C 8D 40 08 33 F6 48 8D 50 E8"
+]);
+
 // The client RPC wrapper dispatches through the controller's ProcessEvent
 // override; intercepting UObject::ProcessEvent is too late to prevent sending.
 // Resolve its FName cache from the registered name, then the wrapper reference.
@@ -110,6 +118,12 @@ impl ATBLPlayerController {
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSubmitIdToken)]
     pub unsafe fn ServerSubmitIdToken(self: *mut Self, token: *const FString) {}
     #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerAdminCmd_Implementation)]
+    pub unsafe fn ServerAdminCmd_Implementation(self: *mut Self, command: *const FString) {}
+
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerAdminCmd_Validate)]
+    pub unsafe fn ServerAdminCmd_Validate(self: *mut Self, command: *const FString) -> bool {}
+
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSetPlatformOSSUniqueId_Implementation)]
     pub unsafe fn ServerSetPlatformOSSUniqueId_Implementation(self: *mut Self, id: *const FUniqueNetIdRepl) {}
     /// # Safety

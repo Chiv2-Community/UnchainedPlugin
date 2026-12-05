@@ -6,6 +6,12 @@ use unchained_sdk::Chivalry2::Engine::{UIpConnection, UObjectType, UPlayer};
 static STORE: Mutex<Option<BanStore>> = Mutex::new(None);
 const UNAVAILABLE: &str = "Server ban list unavailable. Please try again.";
 
+#[cfg(feature = "server_registration")]
+pub(super) fn with_store<T>(action: impl FnOnce(&BanStore) -> Result<T, String>) -> Result<T, String> {
+    let store = STORE.lock().map_err(|_| UNAVAILABLE)?;
+    action(store.as_ref().ok_or(UNAVAILABLE)?)
+}
+
 pub(crate) fn start() -> Result<(), String> {
     let args = cli_args();
     let directory = files::directory(args.ban_list_folder.as_deref()).ok_or("Missing ban-list directory")?;

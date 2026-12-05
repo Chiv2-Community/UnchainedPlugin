@@ -10,10 +10,35 @@ mod unchained {
 mod commands;
 use clap::Parser;
 use test_case::test_case;
-use commands::{BanByIp, BanHistory, UnbanByIp};
+use commands::{AccountBanCommand, BanByIp, BanHistory, UnbanByIp};
 
 fn parse<T: Parser>(line: &str) -> Result<T, String> {
     T::try_parse_from(shlex::split(line).ok_or("Invalid quoting")?).map_err(|e| e.to_string())
+}
+
+#[test]
+fn account_commands_store_actor_and_target_and_unban_by_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BanStore::start(dir.path().into(), "Host").unwrap();
+    let actor = Identity { playfab_id: Some("ABC".into()), ..Identity::console() };
+    let command = parse::<AccountBanCommand>("admin BanByName \"Player One\" 12 repeat abuse").unwrap();
+    let kick = command.execute(&store, actor.clone(), |target, by_name| {
+        assert!(by_name);
+        assert_eq!(target, "Player One");
+        Ok((Identity { playfab_id: Some("DEF".into()), ..Identity::default() }, Some(42)))
+    }).unwrap();
+    assert_eq!(kick, Some((42, "repeat abuse".into())));
+    store.flush(Duration::from_secs(3)).unwrap();
+    let record = &files::read(dir.path()).unwrap().files["Host.ljson"][0];
+    assert_eq!(record.banned_by, actor);
+    assert!(record.is_active(Utc::now()));
+    parse::<AccountBanCommand>("admin UnbanById DEF appeal accepted").unwrap()
+        .execute::<()>(&store, actor, |_, _| panic!("unban should not require a connected player"))
+        .unwrap();
+    store.flush(Duration::from_secs(3)).unwrap();
+    assert!(!store.is_banned("DEF", Utc::now()).unwrap());
+    assert_eq!(AccountBanCommand::name("bAnById"), Some("BanById"));
+    assert_eq!(AccountBanCommand::name("ListPlayers"), None);
 }
 
 use ban_lists::{

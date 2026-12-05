@@ -1,16 +1,18 @@
 //! Native source: <https://github.com/EpicGames/UnrealEngine/blob/4.25-plus/Engine/Source/Runtime/Engine/Classes/GameFramework/GameModeBase.h>.
 
 use crate::Chivalry2::Engine::{APlayerController, FString, FUniqueNetIdRepl, UPlayer};
+use super::GameSession::AGameSession;
 
 define_pattern_resolver!(AGameModeBase__Login, [
     "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 56 41 57 48 83 EC 40 48 8B F1 4D 8B F9 48 8B 89 B0 02 00 00 45 8B F0"
 ]);
 
-/// Opaque engine-owned game mode.
+/// Engine-owned game mode.
 #[unchained_macros_core::runtime_bindings]
 #[repr(C)]
 pub struct AGameModeBase {
-    _opaque: [u8; 0],
+    _padding: [u8; 0x2b0],
+    pub game_session: *mut AGameSession,
 }
 
 #[unchained_macros_core::runtime_bindings]

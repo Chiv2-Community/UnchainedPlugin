@@ -7,6 +7,7 @@ pub mod CharacterMovementComponent;
 pub mod Controller;
 pub mod GameMode;
 pub mod GameModeBase;
+pub mod GameSession;
 pub mod Info;
 pub mod OnlineReplStructs;
 pub mod Pawn;

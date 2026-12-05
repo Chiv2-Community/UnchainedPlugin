@@ -8,7 +8,7 @@ use clap::Parser;
 use std::{net::IpAddr, num::NonZeroU32};
 
 #[derive(Clone, Copy)]
-enum Duration {
+pub enum Duration {
     Permanent,
     Hours(NonZeroU32),
 }
@@ -20,8 +20,90 @@ impl std::str::FromStr for Duration {
         if value.eq_ignore_ascii_case("permanent") {
             Ok(Self::Permanent)
         } else {
-            value.parse().map(Self::Hours).map_err(|_| "Expected positive hours or permanent")
+            value
+                .parse()
+                .map(Self::Hours)
+                .map_err(|_| "Expected positive hours or permanent")
         }
+    }
+}
+
+impl Duration {
+    fn stored(self) -> Option<String> {
+        match self {
+            Self::Permanent => None,
+            Self::Hours(hours) => Some(format!("{hours} hours")),
+        }
+    }
+}
+
+#[derive(Parser)]
+#[command(disable_help_flag = true, disable_help_subcommand = true)]
+pub enum AccountBanCommand {
+    #[command(name = "BanById")]
+    BanById {
+        id: String,
+        duration: Duration,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        reason: Vec<String>,
+    },
+    #[command(name = "BanByName")]
+    BanByName {
+        name: String,
+        duration: Duration,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        reason: Vec<String>,
+    },
+    #[command(name = "UnbanById")]
+    UnbanById {
+        id: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        reason: Vec<String>,
+    },
+}
+
+impl AccountBanCommand {
+    pub fn name(token: &str) -> Option<&'static str> {
+        ["BanById", "BanByName", "UnbanById"]
+            .into_iter()
+            .find(|name| name.eq_ignore_ascii_case(token))
+    }
+
+    pub fn execute<T>(
+        self,
+        store: &BanStore,
+        actor: Identity,
+        resolve: impl FnOnce(&str, bool) -> Result<(Identity, Option<T>), String>,
+    ) -> Result<Option<(T, String)>, String> {
+        let (target, by_name, duration, words) = match self {
+            Self::BanById { id, duration, reason } => (id, false, duration, reason),
+            Self::BanByName { name, duration, reason } => (name, true, duration, reason),
+            Self::UnbanById { id, reason: words } => {
+                store.unban(&id, actor, reason(words)?)?;
+                return Ok(None);
+            }
+        };
+        let reason = reason(words)?;
+        let (offender, online) = resolve(&target, by_name)?;
+        let kick = online.map(|player| {
+            (
+                player,
+                reason
+                    .clone()
+                    .unwrap_or_else(|| "You are banned from this server.".into()),
+            )
+        });
+        store.ban(Ban {
+            ban_type: BanType::Account,
+            offender,
+            banned_by: actor,
+            reason,
+            expiration: None,
+            time_of_ban: Utc::now(),
+            ban_duration: duration.stored(),
+            forced_expiration: None,
+        })?;
+        Ok(kick)
     }
 }
 
@@ -54,10 +136,7 @@ impl BanByIp {
             reason: reason(self.reason)?,
             expiration: None,
             time_of_ban: Utc::now(),
-            ban_duration: match self.duration {
-                Duration::Permanent => None,
-                Duration::Hours(hours) => Some(format!("{hours} hours")),
-            },
+            ban_duration: self.duration.stored(),
             forced_expiration: None,
         })
     }
