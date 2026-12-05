@@ -27,7 +27,7 @@ pub(super) unsafe fn authorize_login(
     error: *mut FString,
 ) -> *mut APlayerController {
     strace!("Entering Login admission check");
-    let id = match unsafe { prepare_login(player, options) } {
+    let (id, account) = match unsafe { prepare_login(player, options) } {
         Ok(id) => id,
         Err(reason) => {
             swarn!("Login admission rejected: {reason}");
@@ -41,7 +41,7 @@ pub(super) unsafe fn authorize_login(
     if controller.is_null() {
         return controller;
     }
-    if let Err(reason) = unsafe { assign_verified_identity(controller, &id) } {
+    if let Err(reason) = unsafe { assign_verified_identity(controller, &id, account) } {
         swarn!("Login identity assignment failed: {reason}");
         if let Some(error) = unsafe { error.as_mut() } {
             *error = FString::from("Player identity initialization failed.");
@@ -152,13 +152,15 @@ impl IdentityRpcAudit {
     }
 }
 
-unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result<OnlinePlayerId, &'static str> {
+unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result<(OnlinePlayerId, String), &'static str> {
     use crate::unchained::runtime_modifications::hosting::bans;
     let peer = unsafe { bans::connection_ip(player) }.ok_or("Missing network connection")?;
     let account = unsafe { check_admission(options, AdmissionCheck::Consume, Some(peer)) }?;
     let identity = Playfab::with(|playfab| unsafe { playfab.get_identity() })
         .ok_or("PlayFab identity interface unavailable")?;
-    unsafe { identity.create_playfab_player_id(account.as_str()) }.ok_or("Unable to create verified PlayFab identity")
+    let id = unsafe { identity.create_playfab_player_id(account.as_str()) }
+        .ok_or("Unable to create verified PlayFab identity")?;
+    Ok((id, account.as_str().to_owned()))
 }
 
 pub(super) unsafe fn check_admission(options: *const FString, phase: AdmissionCheck, peer: Option<std::net::IpAddr>) -> Result<VerifiedAccount, &'static str> {
@@ -188,6 +190,7 @@ pub(super) unsafe fn check_admission(options: *const FString, phase: AdmissionCh
 unsafe fn assign_verified_identity(
     controller: *mut APlayerController,
     id: &OnlinePlayerId,
+    account: String,
 ) -> Result<(), &'static str> {
     let controller = unsafe { controller.cast::<AController>().as_ref() }.ok_or("Missing player controller")?;
     let state = controller.player_state;
@@ -197,6 +200,9 @@ unsafe fn assign_verified_identity(
             .cast::<ATBLPlayerState>()
             .SetPlayFabOSSUniqueId(id)
     };
+    if cli_args().is_server() {
+        unsafe { crate::unchained::runtime_modifications::hosting::permissions::remember(state.cast(), account) };
+    }
     Ok(())
 }
 

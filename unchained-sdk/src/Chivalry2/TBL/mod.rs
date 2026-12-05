@@ -31,6 +31,7 @@ pub mod TBLGameSession;
 pub mod TBLGameState;
 pub mod TBLLocalPlayer;
 pub mod TBLOnlineStats;
+pub mod TBLOnlineAccount;
 pub mod TBLPlayerController;
 pub mod TBLPlayerState;
 pub mod TBLSystemLibrary;

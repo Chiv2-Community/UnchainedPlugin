@@ -331,6 +331,9 @@ fn postinit_rustlib() {
         #[cfg(feature = "server_registration")]
         if !cli_args().no_validate_players {
             features::tokio_runtime::TOKIO_RUNTIME.spawn(features::auth::keys::maintain());
+            if let Err(error) = unchained::runtime_modifications::hosting::permissions::start() {
+                swarn!("Cannot start host permissions; no remote roles granted: {error}");
+            }
         }
     }
     unsafe { seh::install() };
