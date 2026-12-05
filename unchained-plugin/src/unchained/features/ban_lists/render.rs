@@ -108,21 +108,10 @@ fn matching<'a>(entries: &'a [Entry], query: &str) -> Vec<&'a Entry> {
 }
 
 fn duration(ban: &Ban) -> String {
-    let end = match ban.expiration {
-        Some(end) => end,
-        None => match ban.ban_duration.as_deref() {
-            None => return "Permanent".into(),
-            Some(text) => {
-                let end = humantime::parse_duration(text)
-                    .ok()
-                    .and_then(|duration| chrono::TimeDelta::from_std(duration).ok())
-                    .and_then(|duration| ban.time_of_ban.checked_add_signed(duration));
-                let Some(end) = end else {
-                    return "-".into();
-                };
-                end
-            }
-        },
+    let end = match ban.natural_expiration() {
+        Ok(Some(end)) => end,
+        Ok(None) => return "Permanent".into(),
+        Err(_) => return "-".into(),
     };
     let start = ban.time_of_ban;
     if end < start {

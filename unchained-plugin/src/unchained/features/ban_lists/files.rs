@@ -251,21 +251,13 @@ fn encode(bans: &[Ban], source: Option<&Source>) -> Result<Vec<u8>, String> {
 }
 
 fn write(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
-    let temporary = directory.join(format!(".{name}.{}.tmp", std::process::id()));
     let result = (|| -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&temporary)?;
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, directory.join(name))
+        file.as_file().sync_all()?;
+        file.persist(directory.join(name))?;
+        Ok(())
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
     result.map_err(|_| format!("Cannot save ban list {name}"))
 }
 

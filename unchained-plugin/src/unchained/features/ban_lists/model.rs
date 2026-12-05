@@ -122,17 +122,7 @@ impl Ban {
         {
             return Err("ban field exceeds limit");
         }
-        if self.expiration.is_none() {
-            if let Some(duration) = &self.ban_duration {
-                let duration = humantime::parse_duration(duration).map_err(|_| "invalid ban duration")?;
-                let duration = chrono::TimeDelta::from_std(duration).map_err(|_| "ban duration overflow")?;
-                self.expiration = Some(
-                    self.time_of_ban
-                        .checked_add_signed(duration)
-                        .ok_or("ban expiration overflow")?,
-                );
-            }
-        }
+        self.expiration = self.natural_expiration()?;
         if self.expiration.is_some_and(|expiration| expiration < self.time_of_ban) {
             return Err("ban expires before its creation");
         }
@@ -141,6 +131,17 @@ impl Ban {
 
     pub fn is_active(&self, now: DateTime<Utc>) -> bool {
         self.effective_expiration().is_none_or(|expiration| expiration > now)
+    }
+
+    pub(super) fn natural_expiration(&self) -> Result<Option<DateTime<Utc>>, &'static str> {
+        if self.expiration.is_some() {
+            return Ok(self.expiration);
+        }
+        self.ban_duration.as_deref().map(|text| {
+            let duration = humantime::parse_duration(text).map_err(|_| "invalid ban duration")?;
+            let duration = chrono::TimeDelta::from_std(duration).map_err(|_| "ban duration overflow")?;
+            self.time_of_ban.checked_add_signed(duration).ok_or("ban expiration overflow")
+        }).transpose()
     }
 
     pub fn effective_expiration(&self) -> Option<DateTime<Utc>> {

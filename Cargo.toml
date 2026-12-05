@@ -52,6 +52,7 @@ parking_lot = "0.12.1"
 chrono = { version = "0.4", features = ["serde"] }
 notify = "8"
 humantime = "2"
+tempfile = "3"
 paste = "1.0"
 # Share Bloodhound's scan context; Cargo.lock pins this branch to a commit.
 patternsleuth = { git = "https://github.com/Jacoby6000/patternsleuth", branch = "feature/memory-testkit", features = ["process-internal", "serde-resolvers", "image-pe"] }

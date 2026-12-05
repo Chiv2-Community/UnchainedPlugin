@@ -66,6 +66,7 @@ loading_screen_texture_fallback = [] # GetDataForMap: if no config is injected/f
 chrono.workspace = true
 notify.workspace = true
 humantime.workspace = true
+tempfile.workspace = true
 tabled.workspace = true
 unchained-log4rs.workspace = true
 unchained-sdk.workspace = true

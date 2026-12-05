@@ -53,6 +53,7 @@ dependencies = [
  "shlex",
  "strum 0.26.3",
  "tabled",
+ "tempfile",
  "test-case",
  "tokio",
  "tokio-util",

@@ -14,7 +14,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, SyncSender},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -81,6 +81,7 @@ pub struct Snapshot {
 
 pub struct BanStore {
     state: Arc<Mutex<State>>,
+    updated: Arc<Condvar>,
     wake: SyncSender<()>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -95,6 +96,8 @@ impl BanStore {
     pub fn start_with_reporter(directory: PathBuf, suffix: &str, report: fn(&str)) -> Result<Self, String> {
         let own_file = files::filename(suffix)?;
         let state = Arc::new(Mutex::new(State::default()));
+        let updated = Arc::new(Condvar::new());
+        let worker_updated = Arc::clone(&updated);
         let stop = Arc::new(AtomicBool::new(false));
         let (wake, receiver) = mpsc::sync_channel(32);
         let worker_state = Arc::clone(&state);
@@ -156,6 +159,7 @@ impl BanStore {
                         let current_error = state.error.clone();
                         let current_warnings = state.warnings.clone();
                         drop(state);
+                        worker_updated.notify_all();
                         if previous_error != current_error {
                             if let Some(error) = current_error.as_deref() {
                                 report(error);
@@ -199,6 +203,7 @@ impl BanStore {
             .map_err(|_| "Cannot start ban-list worker")?;
         Ok(Self {
             state,
+            updated,
             wake,
             stop,
             worker: Some(worker),
@@ -313,20 +318,14 @@ impl BanStore {
     }
 
     pub fn flush(&self, timeout: Duration) -> Result<(), String> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            {
-                let state = self.state.lock().map_err(|_| "Ban-list lock unavailable")?;
-                if state.ready && state.pending.is_empty() && state.error.is_none() {
-                    return Ok(());
-                }
-                if Instant::now() >= deadline {
-                    return Err(state.error.clone().unwrap_or_else(|| "Ban-list flush timed out".into()));
-                }
-            }
-            let _ = self.wake.try_send(());
-            thread::sleep(Duration::from_millis(10));
+        let state = self.state.lock().map_err(|_| "Ban-list lock unavailable")?;
+        let (state, wait) = self.updated.wait_timeout_while(state, timeout, |state| {
+            !state.ready || !state.pending.is_empty() || state.error.is_some()
+        }).map_err(|_| "Ban-list lock unavailable")?;
+        if wait.timed_out() {
+            return Err(state.error.clone().unwrap_or_else(|| "Ban-list flush timed out".into()));
         }
+        Ok(())
     }
 }
 

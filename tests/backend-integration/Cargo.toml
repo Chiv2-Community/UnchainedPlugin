@@ -56,7 +56,7 @@ chrono.workspace = true
 notify.workspace = true
 humantime.workspace = true
 tabled.workspace = true
-tempfile = "3"
+tempfile.workspace = true
 base64.workspace = true
 jsonwebtoken = { version = "9.3", default-features = false }
 rsa = "0.9"
