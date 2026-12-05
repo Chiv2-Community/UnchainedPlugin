@@ -261,6 +261,24 @@ fn drop_drains_queued_writes_even_during_brief_lock_contention() {
 }
 
 #[test]
+fn resync_detects_same_size_edits_and_deleted_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("B.ljson");
+    let record = serde_json::to_string(&ban("ABC")).unwrap();
+    fs::write(&path, &record).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let mut cache = files::ReadCache::default();
+    let scan = |cache: &mut files::ReadCache| cache.update(dir.path(), "A.ljson", &[]).unwrap().entries;
+    assert_eq!(scan(&mut cache)[0].ban.playfab_id(), "ABC");
+    fs::write(&path, record.replace("ABC", "DEF")).unwrap();
+    fs::File::options().write(true).open(&path).unwrap()
+        .set_modified(modified + Duration::from_secs(10)).unwrap();
+    assert_eq!(scan(&mut cache)[0].ban.playfab_id(), "DEF");
+    fs::remove_file(path).unwrap();
+    assert!(scan(&mut cache).is_empty());
+}
+
+#[test]
 fn a_locked_suffix_allows_refresh_and_other_writers() {
     let dir = tempfile::tempdir().unwrap();
     let change = files::Change::Ban(ban("ABC"));
