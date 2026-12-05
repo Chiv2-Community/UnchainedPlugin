@@ -12,7 +12,7 @@ use std::{cell::RefCell, time::{Duration, Instant}};
 use unchained_sdk::Chivalry2::{
     Engine::{
         AActor, AController, AGameMode, AGameModeBase, APlayerController, FString, FUniqueNetIdRepl, FWeakObjectPtr,
-        GUObjectArray, TArray, UNetConnection, UObject, UObjectType, UPlayer,
+        GUObjectArray, TArray, UObject, UObjectType, UPlayer,
     },
     TBL::{ATBLPlayerController, ATBLPlayerState},
 };
@@ -153,14 +153,16 @@ impl IdentityRpcAudit {
 }
 
 unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result<OnlinePlayerId, &'static str> {
-    unsafe { UNetConnection::from_ptr(player) }.ok_or("Missing network connection")?;
-    let account = unsafe { check_admission(options, AdmissionCheck::Consume) }?;
+    use crate::unchained::runtime_modifications::hosting::bans;
+    let peer = unsafe { bans::connection_ip(player) }.ok_or("Missing network connection")?;
+    let account = unsafe { check_admission(options, AdmissionCheck::Consume, Some(peer)) }?;
     let identity = Playfab::with(|playfab| unsafe { playfab.get_identity() })
         .ok_or("PlayFab identity interface unavailable")?;
     unsafe { identity.create_playfab_player_id(account.as_str()) }.ok_or("Unable to create verified PlayFab identity")
 }
 
-pub(super) unsafe fn check_admission(options: *const FString, phase: AdmissionCheck) -> Result<VerifiedAccount, &'static str> {
+pub(super) unsafe fn check_admission(options: *const FString, phase: AdmissionCheck, peer: Option<std::net::IpAddr>) -> Result<VerifiedAccount, &'static str> {
+    use crate::unchained::runtime_modifications::hosting::bans;
     use server_browser_client_sdk::admission::AdmissionError;
     let options = unsafe { options.as_ref() }
         .ok_or("Missing login options")?
@@ -177,7 +179,10 @@ pub(super) unsafe fn check_admission(options: *const FString, phase: AdmissionCh
         .ok_or(AUTH_UNAVAILABLE)?
         .admissions()
         .map_err(|_| AUTH_UNAVAILABLE)?;
-    server::check(fields, lease, phase)
+    let account = server::check(fields, lease, phase)?;
+    drop(registration);
+    bans::check(Some(account.as_str()), peer)?;
+    Ok(account)
 }
 
 unsafe fn assign_verified_identity(

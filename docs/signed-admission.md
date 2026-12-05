@@ -154,14 +154,16 @@ Replay state stays on the host: bounded random `jti` values and expiry times,
 never raw JWTs. Key refresh and lease pause/renewal retain it. New host processes
 must use fresh registration UUIDs.
 
-## Scope
+## Session bans
 
 The host verifies signed admissions locally. Backend ban policy belongs to the
 challenge issuer; the host does not query the backend banlist during login.
 
-Ban commands, PlayFab-keyed session bans, and persistent shared ban lists belong
-to a separate dependent change. This change leaves native ban behavior intact;
-it does not enforce bans using the verified PlayFab subject.
+`PreLogin` and `Login` check the shared `.ljson` ban lists (see
+[`--ban-list-folder` in the CLI reference](cli-args.md))
+against the verified PlayFab subject and server-observed peer IP. An active
+ban or unavailable ban state rejects the login. `--no-validate-players`
+skips the account check; IP bans still apply at both stages.
 
 There is no separate gate-only mode. `PreLogin` verifies without consuming;
 `Login` revalidates and consumes atomically.

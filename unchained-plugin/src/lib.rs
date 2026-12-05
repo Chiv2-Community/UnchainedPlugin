@@ -166,7 +166,7 @@ impl tools::cli_args::CLIArgs {
                 palette("warn_body"), "\r\n{BORDER}\r\n",
                 palette("error"),
                 "  WARNING: PLAYER VALIDATION IS DISABLED\r\n",
-                "  Kick and ban systems will not function as intended.\r\n",
+                "  Shared IP bans remain active. PlayFab account bans are not enforced.\r\n",
                 "  Remove --no-validate-players to enable validation.\r\n",
                 palette("warn_body"), "{BORDER}"
             );
@@ -324,9 +324,14 @@ mod runtime_startup_tests {
 
 fn postinit_rustlib() {
     let _ = *crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
-    #[cfg(feature = "server_registration")]
-    if cli_args().is_server() && !cli_args().no_validate_players {
-        features::tokio_runtime::TOKIO_RUNTIME.spawn(features::auth::keys::maintain());
+    if cli_args().is_server() {
+        if let Err(error) = unchained::runtime_modifications::hosting::bans::start() {
+            swarn!("Cannot start shared ban lists: {error}. Remote admission is closed.");
+        }
+        #[cfg(feature = "server_registration")]
+        if !cli_args().no_validate_players {
+            features::tokio_runtime::TOKIO_RUNTIME.spawn(features::auth::keys::maintain());
+        }
     }
     unsafe { seh::install() };
 

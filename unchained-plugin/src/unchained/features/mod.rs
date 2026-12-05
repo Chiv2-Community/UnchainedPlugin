@@ -5,6 +5,8 @@ pub mod rcon;
 #[cfg(feature = "server_registration")]
 pub(crate) mod auth;
 pub(crate) mod server_browser;
+#[expect(dead_code, reason = "Not all shared moderation commands are wired yet.")]
+pub(crate) mod ban_lists;
 #[cfg(feature="mod_management")]
 #[macro_use]
 pub mod mod_management;
