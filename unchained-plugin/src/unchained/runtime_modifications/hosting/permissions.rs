@@ -4,6 +4,7 @@ use crate::unchained::{
 };
 use clap::Parser;
 use notify::{EventKind, RecursiveMode, Watcher};
+use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -18,15 +19,101 @@ use unchained_sdk::Chivalry2::{
 };
 
 type Grants = BTreeMap<String, BTreeSet<String>>;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+enum InheritedRoles {
+    One(String),
+    Many(BTreeSet<String>),
+}
+
+impl InheritedRoles {
+    fn iter(&self) -> impl Iterator<Item = &String> {
+        let (one, many) = match self {
+            Self::One(role) => (Some(role), None),
+            Self::Many(roles) => (None, Some(roles)),
+        };
+        one.into_iter().chain(many.into_iter().flatten())
+    }
+
+    fn normalize(self) -> Result<Self, &'static str> {
+        match self {
+            Self::One(name) => Ok(Self::One(role(&name)?)),
+            Self::Many(names) => Ok(Self::Many(
+                names.iter().map(|name| role(name)).collect::<Result<_, _>>()?,
+            )),
+        }
+    }
+}
+
+type Inheritance = BTreeMap<String, InheritedRoles>;
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+struct Permissions {
+    user_roles: Grants,
+    role_inheritence: Inheritance,
+}
+
+impl Default for Permissions {
+    fn default() -> Self {
+        Self {
+            user_roles: Grants::new(),
+            role_inheritence: BTreeMap::from([
+                (
+                    "superadmin".into(),
+                    InheritedRoles::Many(BTreeSet::from(["admin".into()])),
+                ),
+                (
+                    "admin".into(),
+                    InheritedRoles::Many(BTreeSet::from(["limitedadmin".into()])),
+                ),
+                ("dev".into(), InheritedRoles::One("superadmin".into())),
+            ]),
+        }
+    }
+}
+
+impl Permissions {
+    fn effective_roles(&self, id: &str) -> BTreeSet<String> {
+        let mut roles = self.user_roles.get(id).cloned().unwrap_or_default();
+        let mut pending: Vec<_> = roles.iter().cloned().collect();
+        while let Some(name) = pending.pop() {
+            if let Some(inherited) = self.role_inheritence.get(&name) {
+                for name in inherited.iter() {
+                    if roles.insert(name.clone()) {
+                        pending.push(name.clone());
+                    }
+                }
+            }
+        }
+        roles
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PermissionsFile {
+    #[serde(default)]
+    user_roles: Grants,
+    role_inheritence: Option<Inheritance>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredPermissions {
+    Current(PermissionsFile),
+    Legacy(Grants),
+}
+
 const MAX_BYTES: u64 = 1024 * 1024;
-static GRANTS: RwLock<Option<Arc<Grants>>> = RwLock::new(None);
+static GRANTS: RwLock<Option<Arc<Permissions>>> = RwLock::new(None);
 static WATCHER: Mutex<Option<notify::RecommendedWatcher>> = Mutex::new(None);
 static PATH: OnceLock<PathBuf> = OnceLock::new();
 static IO: Mutex<()> = Mutex::new(());
 
 thread_local! {
     static PLAYERS: RefCell<Vec<(FWeakObjectPtr, String)>> = const { RefCell::new(Vec::new()) };
-    static APPLIED: RefCell<Option<Arc<Grants>>> = const { RefCell::new(None) };
+    static APPLIED: RefCell<Option<Arc<Permissions>>> = const { RefCell::new(None) };
 }
 
 fn account(id: &str) -> Result<String, &'static str> {
@@ -45,10 +132,10 @@ fn role(name: &str) -> Result<String, &'static str> {
     .ok_or("Invalid role name")
 }
 
-fn read(path: &Path) -> Result<Grants, String> {
+fn read(path: &Path) -> Result<(Permissions, bool), String> {
     let file = match File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Grants::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((Permissions::default(), true)),
         Err(error) => return Err(error.to_string()),
     };
     let mut bytes = Vec::new();
@@ -58,7 +145,10 @@ fn read(path: &Path) -> Result<Grants, String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("Permissions file exceeds size limit".into());
     }
-    let input: Grants = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let (input, inheritance) = match serde_json::from_slice(&bytes).map_err(|e| e.to_string())? {
+        StoredPermissions::Current(file) => (file.user_roles, file.role_inheritence),
+        StoredPermissions::Legacy(roles) => (roles, None),
+    };
     let mut normalized = Grants::new();
     for (id, roles) in input {
         let id = account(&id)?;
@@ -67,10 +157,29 @@ fn read(path: &Path) -> Result<Grants, String> {
             return Err("Duplicate PlayFab ID".into());
         }
     }
-    Ok(normalized)
+    let needs_write = inheritance.is_none();
+    let role_inheritence = match inheritance {
+        Some(input) => {
+            let mut normalized = Inheritance::new();
+            for (name, inherited) in input {
+                if normalized.insert(role(&name)?, inherited.normalize()?).is_some() {
+                    return Err("Duplicate inheritance role".into());
+                }
+            }
+            normalized
+        }
+        None => Permissions::default().role_inheritence,
+    };
+    Ok((
+        Permissions {
+            user_roles: normalized,
+            role_inheritence,
+        },
+        needs_write,
+    ))
 }
 
-fn publish(next: Grants) {
+fn publish(next: Permissions) {
     if let Ok(mut current) = GRANTS.write() {
         if current.as_deref() != Some(&next) {
             *current = Some(Arc::new(next));
@@ -80,10 +189,24 @@ fn publish(next: Grants) {
 
 fn reload(path: &Path) {
     let Ok(_guard) = IO.lock() else { return };
-    publish(read(path).unwrap_or_else(|error| {
+    publish(load(path).unwrap_or_else(|error| {
         swarn!("Permissions reload failed; no remote roles granted: {error}");
-        Grants::new()
+        Permissions::default()
     }));
+}
+
+fn load(path: &Path) -> Result<Permissions, String> {
+    let (permissions, needs_write) = read(path)?;
+    if !needs_write {
+        return Ok(permissions);
+    }
+    let _lock = lock_file(path)?;
+    // Another writer may have migrated or edited the file before we got the lock.
+    let (permissions, needs_write) = read(path)?;
+    if needs_write {
+        write(path, &permissions)?;
+    }
+    Ok(permissions)
 }
 
 pub(crate) fn start() -> Result<(), String> {
@@ -137,20 +260,15 @@ enum RoleActor {
     VerifiedPlayer(String),
 }
 
-fn authorized(grants: &Grants, actor: &RoleActor, command: &RoleCommand) -> bool {
+fn authorized(grants: &Permissions, actor: &RoleActor, command: &RoleCommand) -> bool {
     match actor {
         #[cfg(any(feature = "cli_commands", feature = "rcon_commands", test))]
         RoleActor::ServerConsole => true,
-        RoleActor::VerifiedPlayer(id) => grants.get(id).is_some_and(|roles| {
-            let mut roles = roles.clone();
-            expand_roles(&mut roles);
-            roles.contains(command.required_role())
-        }),
+        RoleActor::VerifiedPlayer(id) => grants.effective_roles(id).contains(command.required_role()),
     }
 }
 
-fn update(path: &Path, actor: &RoleActor, command: RoleCommand) -> Result<(), String> {
-    let _guard = IO.lock().map_err(|_| "Permissions update unavailable")?;
+fn lock_file(path: &Path) -> Result<File, String> {
     let mut lock_path = path.as_os_str().to_owned();
     lock_path.push(".lock");
     let lock = OpenOptions::new()
@@ -161,7 +279,13 @@ fn update(path: &Path, actor: &RoleActor, command: RoleCommand) -> Result<(), St
         .open(lock_path)
         .map_err(|e| e.to_string())?;
     lock.try_lock().map_err(|_| "Permissions file is busy; retry")?;
-    let mut grants = read(path)?;
+    Ok(lock)
+}
+
+fn update(path: &Path, actor: &RoleActor, command: RoleCommand) -> Result<(), String> {
+    let _guard = IO.lock().map_err(|_| "Permissions update unavailable")?;
+    let _lock = lock_file(path)?;
+    let (mut grants, _) = read(path)?;
     if !authorized(&grants, actor, &command) {
         return Err(format!("This command requires the {} role", command.required_role()));
     }
@@ -169,14 +293,20 @@ fn update(path: &Path, actor: &RoleActor, command: RoleCommand) -> Result<(), St
     let role = role(&name)?;
     let id = account(&id)?;
     if add {
-        grants.entry(id).or_default().insert(role);
-    } else if let Some(roles) = grants.get_mut(&id) {
+        grants.user_roles.entry(id).or_default().insert(role);
+    } else if let Some(roles) = grants.user_roles.get_mut(&id) {
         roles.remove(&role);
         if roles.is_empty() {
-            grants.remove(&id);
+            grants.user_roles.remove(&id);
         }
     }
-    let mut bytes = serde_json::to_vec_pretty(&grants).map_err(|e| e.to_string())?;
+    write(path, &grants)?;
+    publish(grants);
+    Ok(())
+}
+
+fn write(path: &Path, grants: &Permissions) -> Result<(), String> {
+    let mut bytes = serde_json::to_vec_pretty(grants).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
     if bytes.len() as u64 > MAX_BYTES {
         return Err("Permissions file exceeds size limit".into());
@@ -187,11 +317,10 @@ fn update(path: &Path, actor: &RoleActor, command: RoleCommand) -> Result<(), St
         .and_then(|_| file.as_file().sync_all())
         .map_err(|e| e.to_string())?;
     file.persist(path).map_err(|e| e.to_string())?;
-    publish(grants);
     Ok(())
 }
 
-fn snapshot() -> Option<Arc<Grants>> {
+fn snapshot() -> Option<Arc<Permissions>> {
     GRANTS.read().ok()?.clone()
 }
 
@@ -223,21 +352,11 @@ pub(crate) unsafe fn remember(player: *mut ATBLPlayerState, account: String) {
     unsafe { (*player).online_account.access_groups = native_groups(snapshot().as_deref(), Some(&account)) };
 }
 
-fn expand_roles(groups: &mut BTreeSet<String>) {
-    if groups.contains("dev") {
-        groups.insert("superadmin".into());
-    }
-    if groups.contains("superadmin") {
-        groups.insert("admin".into());
-    }
-    if groups.contains("admin") {
-        groups.insert("limitedadmin".into());
-    }
-}
-
-fn native_groups(grants: Option<&Grants>, id: Option<&str>) -> TArray<FString> {
-    let mut groups = id.and_then(|id| grants?.get(id)).cloned().unwrap_or_default();
-    expand_roles(&mut groups);
+fn native_groups(grants: Option<&Permissions>, id: Option<&str>) -> TArray<FString> {
+    let groups = grants
+        .zip(id)
+        .map(|(grants, id)| grants.effective_roles(id))
+        .unwrap_or_default();
     let mut native = TArray::new();
     for group in groups {
         native.push(FString::from(group.as_str()));
@@ -249,9 +368,20 @@ fn native_groups(grants: Option<&Grants>, id: Option<&str>) -> TArray<FString> {
 unsafe fn on_loaded(account: *mut FTBLOnlineAccount, _groups: *const TArray<FString>, owned_apps: *const TArray<i32>) {
     let player = unsafe { (*account).player_state }.cast::<ATBLPlayerState>();
     let verified = unsafe { tracked_account(player) };
-    // Pass effective groups so native completion has no inherited groups to add.
     let groups = native_groups(snapshot().as_deref(), verified.as_deref());
+    let owner = unsafe { UObject::from_ptr(player.cast()) }
+        .map(|object| FWeakObjectPtr::new(&object.uobject_base_utility.uobject_base));
     unsafe { account.OnLoaded(&groups, owned_apps) };
+    // Native completion may add its built-in defaults. Keep only host-defined groups.
+    if let Some(owner) = owner {
+        let objects = unsafe { &*GUObjectArray.read() };
+        if let Some(player) = unsafe { owner.get_live_ptr(objects) } {
+            let embedded = unsafe { &raw mut (*player.cast::<ATBLPlayerState>()).online_account };
+            if account == embedded {
+                unsafe { (*account).access_groups = groups };
+            }
+        }
+    }
 }
 
 pub(crate) fn apply_reload() {
@@ -342,7 +472,7 @@ fn updates_authorize_against_the_locked_file() {
     assert!(update(&path, &player("ABC"), add()).is_err());
     drop(lock);
     update(&path, &player("FED"), add()).unwrap();
-    assert!(read(&path).unwrap()["A1"].contains("limitedadmin"));
+    assert!(read(&path).unwrap().0.user_roles["A1"].contains("limitedadmin"));
     let remove = RoleCommand::try_parse_from(["roles", "remove-role", "superadmin", "ABC"]).unwrap();
     update(&path, &player("ABC"), remove).unwrap();
     assert!(update(&path, &player("ABC"), add()).is_err());
@@ -356,7 +486,7 @@ fn server_console_can_seed_roles_without_an_existing_grant() {
     let add = RoleCommand::try_parse_from(["roles", "add-role", "superadmin", "ABC"]).unwrap();
     assert_eq!(add.required_role(), "superadmin");
     update(&path, &RoleActor::ServerConsole, add).unwrap();
-    assert!(read(&path).unwrap()["ABC"].contains("superadmin"));
+    assert!(read(&path).unwrap().0.user_roles["ABC"].contains("superadmin"));
 }
 
 #[cfg(test)]
@@ -366,9 +496,69 @@ fn server_console_can_seed_roles_without_an_existing_grant() {
 #[test_case::test_case("limitedadmin", &["limitedadmin"]; "limitedadmin inherits nothing")]
 #[test_case::test_case("moderator", &["moderator"]; "custom roles inherit nothing")]
 fn expands_host_roles(grant: &str, expected: &[&str]) {
-    let mut groups = BTreeSet::from([grant.to_owned()]);
-    expand_roles(&mut groups);
+    let mut permissions = Permissions::default();
+    permissions
+        .user_roles
+        .insert("ABC".into(), BTreeSet::from([grant.into()]));
+    let groups = permissions.effective_roles("ABC");
     assert_eq!(groups.iter().map(String::as_str).collect::<Vec<_>>(), expected);
-    expand_roles(&mut groups);
-    assert_eq!(groups.iter().map(String::as_str).collect::<Vec<_>>(), expected);
+}
+
+#[cfg(test)]
+#[test]
+fn missing_inheritance_is_written_and_legacy_assignments_migrate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("permissions.json");
+    for input in [r#"{"abc":["dev"]}"#, r#"{"user_roles":{"abc":["dev"]}}"#] {
+        fs::write(&path, input).unwrap();
+        let loaded = load(&path).unwrap();
+        let (stored, needs_write) = read(&path).unwrap();
+        assert!(!needs_write);
+        assert_eq!(loaded, stored);
+        assert_eq!(stored.role_inheritence, Permissions::default().role_inheritence);
+        assert_eq!(stored.user_roles["ABC"], BTreeSet::from(["dev".into()]));
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(json["role_inheritence"]["dev"], "superadmin");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn custom_inheritance_follows_chains_and_stops_at_cycles() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("permissions.json");
+    fs::write(
+        &path,
+        r#"{
+        "user_roles":{"ABC":["OWNER"]},
+        "role_inheritence":{"Owner":["senior","audit"],"senior":"owner","audit":"superadmin"}
+    }"#,
+    )
+    .unwrap();
+    let (permissions, needs_write) = read(&path).unwrap();
+    assert!(!needs_write);
+    assert_eq!(
+        permissions.effective_roles("ABC"),
+        BTreeSet::from(["owner".into(), "senior".into(), "audit".into(), "superadmin".into(),])
+    );
+    let command = RoleCommand::try_parse_from(["roles", "add-role", "test", "ABC"]).unwrap();
+    assert!(authorized(
+        &permissions,
+        &RoleActor::VerifiedPlayer("ABC".into()),
+        &command
+    ));
+}
+
+#[cfg(test)]
+#[test]
+fn role_updates_preserve_an_explicitly_empty_inheritance_map() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("permissions.json");
+    fs::write(&path, r#"{"user_roles":{},"role_inheritence":{}}"#).unwrap();
+    let add = RoleCommand::try_parse_from(["roles", "add-role", "dev", "ABC"]).unwrap();
+    update(&path, &RoleActor::ServerConsole, add).unwrap();
+    let (stored, needs_write) = read(&path).unwrap();
+    assert!(!needs_write);
+    assert!(stored.role_inheritence.is_empty());
+    assert_eq!(stored.effective_roles("ABC"), BTreeSet::from(["dev".into()]));
 }

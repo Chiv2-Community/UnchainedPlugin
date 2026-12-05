@@ -52,17 +52,26 @@ role attributes. Seed the first privileged account by editing `permissions.json`
 
 ```json
 {
-  "ABC123": ["superadmin"],
-  "DEF456": ["limitedadmin"]
+  "user_roles": {
+    "ABC123": ["superadmin"],
+    "DEF456": ["limitedadmin"]
+  },
+  "role_inheritence": {
+    "superadmin": ["admin"],
+    "admin": ["limitedadmin"],
+    "dev": "superadmin"
+  }
 }
 ```
 
 Keys are verified PlayFab IDs. A missing entry grants no roles. With
 `--no-validate-players`, the host grants no remote roles.
 
-The plugin expands inherited roles at login, on reload, and when checking
-role commands: `dev` inherits `superadmin`, `superadmin` inherits `admin`,
-and `admin` inherits `limitedadmin`.
+The plugin writes the default `role_inheritence` map above when it is missing.
+An explicit map replaces the defaults; `{}` disables inheritance. Each entry
+accepts a role name or an array of names. Inheritance is transitive, and cycles
+stop once no new roles can be added. The plugin applies the map at login, on
+reload, and when checking role commands.
 
 Locally granted `superadmin` and `dev` players can use
 `!add-role <role-name> <playfabid>` and `!remove-role <role-name> <playfabid>`
