@@ -10,7 +10,7 @@ argument is omitted; a launcher profile can supply a different value.
 | `--server-browser-backend <url>` | Set the server browser and admission issuer URL. | `https://servers.polehammer.net` |
 | `--no-validate-players` | Skip signed admission and PlayFab account-ban checks. Shared IP bans still apply. | Off (validation enabled) |
 | `--ban-list-folder <path>` | Read and watch all `.ljson` ban lists in this directory. Hosts using the same directory share bans. | `%LOCALAPPDATA%\Chivalry 2\unchained\hosting\ban-lists` |
-| `--permissions-file <path>` | Read and watch server-managed roles for verified PlayFab IDs. | `permissions.json` in the parent of the ban-list directory |
+| `--permissions-file <path>` | Read and watch server-managed roles for verified PlayFab IDs. `--ban-list-folder` does not affect this path. | `%LOCALAPPDATA%\Chivalry 2\unchained\hosting\permissions.json` |
 | `--saveddirsuffix <suffix>` | Select the game save profile. The host's own ban-list filename is `<suffix>.ljson`. | Unset; ban-list filename `Unchained.ljson` |
 | `--use-backend-banlist` | Obsolete compatibility flag; has no effect. | Off |
 | `--local-ip <address>` | Advertise this address for the host. IPv6 auto mode only advertises it when explicitly supplied. | `127.0.0.1` in IPv4 mode |

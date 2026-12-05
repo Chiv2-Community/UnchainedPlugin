@@ -91,11 +91,7 @@ pub(crate) fn start() -> Result<(), String> {
     let path = args
         .permissions_file
         .clone()
-        .or_else(|| {
-            files::directory(args.ban_list_folder.as_deref())?
-                .parent()
-                .map(|p| p.join("permissions.json"))
-        })
+        .or_else(|| Some(files::hosting_directory()?.join("permissions.json")))
         .ok_or("Cannot determine permissions path")?;
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
     let parent = path.parent().ok_or("Permissions file has no parent")?;
