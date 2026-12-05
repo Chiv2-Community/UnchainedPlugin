@@ -220,7 +220,7 @@ pub(crate) unsafe fn remember(player: *mut ATBLPlayerState, account: String) {
         ));
     });
     // Native Login can complete the account before it returns the verified PlayerState.
-    unsafe { (*player).online_account.access_groups = native_groups(snapshot().as_deref(), Some(&account), true) };
+    unsafe { (*player).online_account.access_groups = native_groups(snapshot().as_deref(), Some(&account)) };
 }
 
 fn expand_roles(groups: &mut BTreeSet<String>) {
@@ -235,11 +235,9 @@ fn expand_roles(groups: &mut BTreeSet<String>) {
     }
 }
 
-fn native_groups(grants: Option<&Grants>, id: Option<&str>, expand: bool) -> TArray<FString> {
+fn native_groups(grants: Option<&Grants>, id: Option<&str>) -> TArray<FString> {
     let mut groups = id.and_then(|id| grants?.get(id)).cloned().unwrap_or_default();
-    if expand {
-        expand_roles(&mut groups);
-    }
+    expand_roles(&mut groups);
     let mut native = TArray::new();
     for group in groups {
         native.push(FString::from(group.as_str()));
@@ -251,7 +249,8 @@ fn native_groups(grants: Option<&Grants>, id: Option<&str>, expand: bool) -> TAr
 unsafe fn on_loaded(account: *mut FTBLOnlineAccount, _groups: *const TArray<FString>, owned_apps: *const TArray<i32>) {
     let player = unsafe { (*account).player_state }.cast::<ATBLPlayerState>();
     let verified = unsafe { tracked_account(player) };
-    let groups = native_groups(snapshot().as_deref(), verified.as_deref(), false);
+    // Pass effective groups so native completion has no inherited groups to add.
+    let groups = native_groups(snapshot().as_deref(), verified.as_deref());
     unsafe { account.OnLoaded(&groups, owned_apps) };
 }
 
@@ -273,7 +272,7 @@ pub(crate) fn apply_reload() {
                 return false;
             };
             let player = player.cast::<ATBLPlayerState>();
-            unsafe { (*player).online_account.access_groups = native_groups(Some(&next), Some(id), true) };
+            unsafe { (*player).online_account.access_groups = native_groups(Some(&next), Some(id)) };
             true
         })
     });
@@ -358,4 +357,18 @@ fn server_console_can_seed_roles_without_an_existing_grant() {
     assert_eq!(add.required_role(), "superadmin");
     update(&path, &RoleActor::ServerConsole, add).unwrap();
     assert!(read(&path).unwrap()["ABC"].contains("superadmin"));
+}
+
+#[cfg(test)]
+#[test_case::test_case("dev", &["admin", "dev", "limitedadmin", "superadmin"]; "dev inherits all")]
+#[test_case::test_case("superadmin", &["admin", "limitedadmin", "superadmin"]; "superadmin inherits admin")]
+#[test_case::test_case("admin", &["admin", "limitedadmin"]; "admin inherits limitedadmin")]
+#[test_case::test_case("limitedadmin", &["limitedadmin"]; "limitedadmin inherits nothing")]
+#[test_case::test_case("moderator", &["moderator"]; "custom roles inherit nothing")]
+fn expands_host_roles(grant: &str, expected: &[&str]) {
+    let mut groups = BTreeSet::from([grant.to_owned()]);
+    expand_roles(&mut groups);
+    assert_eq!(groups.iter().map(String::as_str).collect::<Vec<_>>(), expected);
+    expand_roles(&mut groups);
+    assert_eq!(groups.iter().map(String::as_str).collect::<Vec<_>>(), expected);
 }

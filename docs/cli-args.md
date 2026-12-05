@@ -60,6 +60,10 @@ role attributes. Seed the first privileged account by editing `permissions.json`
 Keys are verified PlayFab IDs. A missing entry grants no roles. With
 `--no-validate-players`, the host grants no remote roles.
 
+The plugin expands inherited roles at login, on reload, and when checking
+role commands: `dev` inherits `superadmin`, `superadmin` inherits `admin`,
+and `admin` inherits `limitedadmin`.
+
 Locally granted `superadmin` and `dev` players can use
 `!add-role <role-name> <playfabid>` and `!remove-role <role-name> <playfabid>`
 in game chat. These commands are not broadcast. Changes use a sibling
