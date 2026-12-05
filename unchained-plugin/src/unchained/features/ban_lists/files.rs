@@ -388,14 +388,16 @@ impl ReadCache {
 }
 
 pub fn directory(override_folder: Option<&Path>) -> Option<PathBuf> {
-    if let Some(folder) = override_folder {
-        return Some(folder.to_path_buf());
-    }
+    override_folder
+        .map(Path::to_path_buf)
+        .or_else(|| Some(hosting_directory()?.join("ban-lists")))
+}
+
+pub fn hosting_directory() -> Option<PathBuf> {
     Some(
         PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
             .join("Chivalry 2")
             .join("unchained")
-            .join("hosting")
-            .join("ban-lists"),
+            .join("hosting"),
     )
 }
