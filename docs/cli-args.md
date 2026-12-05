@@ -65,3 +65,6 @@ Locally granted `superadmin` and `dev` players can use
 in game chat. These commands are not broadcast. Changes use a sibling
 `.lock` file and an atomic replacement. File edits are picked up by running
 hosts, including for connected players.
+
+Server console and RCON can run `add-role` and `remove-role` without the `!`
+prefix or a player role. Use either to seed the first privileged account.

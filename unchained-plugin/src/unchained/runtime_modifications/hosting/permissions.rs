@@ -131,13 +131,25 @@ pub(crate) fn shutdown() {
     }
 }
 
-fn may_edit(grants: &Grants, actor: &str) -> bool {
-    grants
-        .get(actor)
-        .is_some_and(|roles| roles.contains("superadmin") || roles.contains("dev"))
+enum RoleActor {
+    #[cfg(any(feature = "cli_commands", feature = "rcon_commands", test))]
+    ServerConsole,
+    VerifiedPlayer(String),
 }
 
-fn update(path: &Path, actor: &str, command: RoleCommand) -> Result<(), String> {
+fn authorized(grants: &Grants, actor: &RoleActor, command: &RoleCommand) -> bool {
+    match actor {
+        #[cfg(any(feature = "cli_commands", feature = "rcon_commands", test))]
+        RoleActor::ServerConsole => true,
+        RoleActor::VerifiedPlayer(id) => grants.get(id).is_some_and(|roles| {
+            let mut roles = roles.clone();
+            expand_roles(&mut roles);
+            roles.contains(command.required_role())
+        }),
+    }
+}
+
+fn update(path: &Path, actor: &RoleActor, command: RoleCommand) -> Result<(), String> {
     let _guard = IO.lock().map_err(|_| "Permissions update unavailable")?;
     let mut lock_path = path.as_os_str().to_owned();
     lock_path.push(".lock");
@@ -150,8 +162,8 @@ fn update(path: &Path, actor: &str, command: RoleCommand) -> Result<(), String> 
         .map_err(|e| e.to_string())?;
     lock.try_lock().map_err(|_| "Permissions file is busy; retry")?;
     let mut grants = read(path)?;
-    if !may_edit(&grants, actor) {
-        return Err("Only a host-granted superadmin or dev may edit roles".into());
+    if !authorized(&grants, actor, &command) {
+        return Err(format!("This command requires the {} role", command.required_role()));
     }
     let (add, name, id) = command.into_parts();
     let role = role(&name)?;
@@ -211,18 +223,22 @@ pub(crate) unsafe fn remember(player: *mut ATBLPlayerState, account: String) {
     unsafe { (*player).online_account.access_groups = native_groups(snapshot().as_deref(), Some(&account), true) };
 }
 
+fn expand_roles(groups: &mut BTreeSet<String>) {
+    if groups.contains("dev") {
+        groups.insert("superadmin".into());
+    }
+    if groups.contains("superadmin") {
+        groups.insert("admin".into());
+    }
+    if groups.contains("admin") {
+        groups.insert("limitedadmin".into());
+    }
+}
+
 fn native_groups(grants: Option<&Grants>, id: Option<&str>, expand: bool) -> TArray<FString> {
     let mut groups = id.and_then(|id| grants?.get(id)).cloned().unwrap_or_default();
     if expand {
-        if groups.contains("dev") {
-            groups.insert("superadmin".into());
-        }
-        if groups.contains("superadmin") {
-            groups.insert("admin".into());
-        }
-        if groups.contains("admin") {
-            groups.insert("limitedadmin".into());
-        }
+        expand_roles(&mut groups);
     }
     let mut native = TArray::new();
     for group in groups {
@@ -268,18 +284,36 @@ pub(crate) fn handle_chat(player: &ATBLPlayerState, message: &str) -> bool {
     let Some(line) = message.strip_prefix('!') else {
         return false;
     };
-    if !matches!(line.split_whitespace().next(), Some("add-role" | "remove-role")) {
+    if !is_role_command(line) {
         return false;
     }
     let Some(actor) = (unsafe { tracked_account(player) }) else {
         return true;
     };
-    if !snapshot().is_some_and(|grants| may_edit(&grants, &actor)) {
-        return true;
+    dispatch(line, RoleActor::VerifiedPlayer(actor));
+    true
+}
+
+#[cfg(any(feature = "cli_commands", feature = "rcon_commands"))]
+pub(crate) fn handle_server_console(line: &str) -> bool {
+    if !is_role_command(line) {
+        return false;
     }
+    dispatch(line, RoleActor::ServerConsole);
+    true
+}
+
+fn is_role_command(line: &str) -> bool {
+    line.split_whitespace().next().is_some_and(RoleCommand::recognizes)
+}
+
+fn dispatch(line: &str, actor: RoleActor) {
     let parsed = shlex::split(line)
         .and_then(|args| RoleCommand::try_parse_from(std::iter::once("roles".to_owned()).chain(args)).ok());
     if let (Some(command), Some(path)) = (parsed, PATH.get()) {
+        if !snapshot().is_some_and(|grants| authorized(&grants, &actor, &command)) {
+            return;
+        }
         // Bound the outstanding disk operations without stalling the game thread.
         static QUEUE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
         if let Ok(permit) = QUEUE.try_acquire() {
@@ -293,7 +327,6 @@ pub(crate) fn handle_chat(player: &ATBLPlayerState, message: &str) -> bool {
             });
         }
     }
-    true
 }
 
 #[cfg(test)]
@@ -301,16 +334,28 @@ pub(crate) fn handle_chat(player: &ATBLPlayerState, message: &str) -> bool {
 fn updates_authorize_against_the_locked_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("permissions.json");
-    fs::write(&path, r#"{"abc":["superadmin"],"def":["admin"]}"#).unwrap();
+    fs::write(&path, r#"{"abc":["superadmin"],"def":["admin"],"fed":["dev"]}"#).unwrap();
+    let player = |id: &str| RoleActor::VerifiedPlayer(id.to_owned());
     let add = || RoleCommand::try_parse_from(["roles", "add-role", "limitedadmin", "A1"]).unwrap();
-    assert!(update(&path, "DEF", add()).is_err());
+    assert!(update(&path, &player("DEF"), add()).is_err());
     let lock = File::create(dir.path().join("permissions.json.lock")).unwrap();
     lock.lock().unwrap();
-    assert!(update(&path, "ABC", add()).is_err());
+    assert!(update(&path, &player("ABC"), add()).is_err());
     drop(lock);
-    update(&path, "ABC", add()).unwrap();
+    update(&path, &player("FED"), add()).unwrap();
     assert!(read(&path).unwrap()["A1"].contains("limitedadmin"));
     let remove = RoleCommand::try_parse_from(["roles", "remove-role", "superadmin", "ABC"]).unwrap();
-    update(&path, "ABC", remove).unwrap();
-    assert!(update(&path, "ABC", add()).is_err());
+    update(&path, &player("ABC"), remove).unwrap();
+    assert!(update(&path, &player("ABC"), add()).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn server_console_can_seed_roles_without_an_existing_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("permissions.json");
+    let add = RoleCommand::try_parse_from(["roles", "add-role", "superadmin", "ABC"]).unwrap();
+    assert_eq!(add.required_role(), "superadmin");
+    update(&path, &RoleActor::ServerConsole, add).unwrap();
+    assert!(read(&path).unwrap()["ABC"].contains("superadmin"));
 }

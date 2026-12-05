@@ -1,10 +1,33 @@
 use clap::Parser;
 
-#[derive(Parser)]
-pub enum RoleCommand {
-    #[command(name = "add-role")]
+// Strip permission metadata before handing the declaration to clap.
+macro_rules! role_commands {
+    ($(#[command(name = $name:literal, role = $required:literal)]
+        $variant:ident { $($field:ident: $ty:ty),+ $(,)? }),+ $(,)?) => {
+        #[derive(Parser)]
+        pub enum RoleCommand {
+            $(#[command(name = $name)]
+            $variant { $($field: $ty),+ }),+
+        }
+
+        impl RoleCommand {
+            pub fn recognizes(name: &str) -> bool {
+                matches!(name, $($name)|+)
+            }
+
+            pub fn required_role(&self) -> &'static str {
+                match self {
+                    $(Self::$variant { .. } => $required),+
+                }
+            }
+        }
+    };
+}
+
+role_commands! {
+    #[command(name = "add-role", role = "superadmin")]
     Add { role: String, playfabid: String },
-    #[command(name = "remove-role")]
+    #[command(name = "remove-role", role = "superadmin")]
     Remove { role: String, playfabid: String },
 }
 
