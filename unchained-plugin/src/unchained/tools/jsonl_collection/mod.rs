@@ -29,7 +29,7 @@ mod snapshot;
 mod tests;
 mod watch;
 use file::sidecar;
-use file::Cursor;
+use file::FileStamp;
 use parking_lot::{Mutex, RwLock};
 use serde::{de::DeserializeOwned, Serialize};
 pub use snapshot::{JsonlEntry, RecordPosition, Snapshot};
@@ -109,16 +109,20 @@ struct Inner<I, T> {
     index_of: fn(&T) -> I,
     validate: Validator<T>,
     observe: Observer<I, T>,
-    cursor: Mutex<Cursor>,
+    file: Mutex<FileStamp>,
+    limits: CollectionLimits,
     state: RwLock<CollectionState<I, T>>,
 }
 impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
-    fn refresh(&self, cursor: &mut Cursor, force: bool) -> Result<(), String> {
+    fn last_position(&self) -> Option<RecordPosition> {
+        self.state.read().snapshot.entries().last().map(|e| e.metadata)
+    }
+    fn refresh(&self, file: &mut FileStamp, force: bool) -> Result<(), String> {
         let full = force || self.state.read().load_error.is_some();
-        let startup = !cursor.published;
-        match cursor.read_changes(&self.path, full, self.validate) {
+        let startup = !file.published;
+        match file.read_changes(&self.path, self.limits, self.last_position(), full, self.validate) {
             Ok(Some(update)) => {
-                cursor.published = true;
+                file.published = true;
                 (self.observe)(&self.state.read().snapshot, &update.entries, update.replace, startup);
                 if update.replace {
                     let mut next = Snapshot::default();
@@ -203,7 +207,8 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             index_of,
             validate,
             observe,
-            cursor: Mutex::new(Cursor::new(options.limits)),
+            file: Mutex::new(FileStamp::default()),
+            limits: options.limits,
             state: RwLock::new(CollectionState {
                 snapshot: Snapshot::default(),
                 load_error: Some("loading".into()),
@@ -237,10 +242,10 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
                 Ok(f)
             })
             .map_err(|e| InsertError::Rejected(e.to_string()))?;
-        let mut cursor = self.inner.cursor.lock();
-        self.inner.refresh(&mut cursor, false).map_err(InsertError::Rejected)?;
-        let result = cursor.append(&self.inner.path, &value);
-        let loaded = self.inner.refresh(&mut cursor, false);
+        let mut file = self.inner.file.lock();
+        self.inner.refresh(&mut file, false).map_err(InsertError::Rejected)?;
+        let result = file.append(&self.inner.path, self.inner.limits, self.inner.last_position(), &value);
+        let loaded = self.inner.refresh(&mut file, false);
         drop(guard);
         result?;
         loaded.map_err(InsertError::Unconfirmed)?;

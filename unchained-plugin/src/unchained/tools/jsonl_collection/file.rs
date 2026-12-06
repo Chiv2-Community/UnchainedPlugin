@@ -86,13 +86,10 @@ struct FileIdentity {
 /// Only a replacement or an edit to existing records needs a full parse. Keep the
 /// file ID (not an open handle) so Windows can replace the file between reads.
 #[derive(Default)]
-pub(super) struct Cursor {
+pub(super) struct FileStamp {
     pub(super) published: bool,
-    pub(super) limits: CollectionLimits,
     id: Option<FileIdentity>,
     pub modified_time: Option<SystemTime>,
-    len: u64,
-    records: usize,
     terminated: bool,
 }
 
@@ -101,20 +98,17 @@ pub(super) struct Update<T> {
     pub entries: Vec<JsonlEntry<T>>,
 }
 
-impl Cursor {
-    pub(super) fn new(limits: CollectionLimits) -> Self {
-        Self {
-            limits,
-            ..Self::default()
-        }
-    }
-
+impl FileStamp {
     pub(super) fn read_changes<T: DeserializeOwned>(
         &mut self,
         path: &Path,
+        limits: CollectionLimits,
+        last: Option<RecordPosition>,
         full: bool,
         validate: fn(&mut T) -> Result<(), &'static str>,
     ) -> Result<Option<Update<T>>, String> {
+        let end = last.map_or(0, |p| p.byte_offset + p.byte_length);
+        let count = last.map_or(0, |p| p.line_index + 1);
         let Some(_) = get_file_metadata(path)? else {
             self.id = None;
             if self.modified_time.is_some() {
@@ -146,24 +140,24 @@ impl Cursor {
         };
         let modified_time = meta.modified().map_err(|e| e.to_string())?;
         let len = meta.len();
-        if len > self.limits.max_file_bytes {
+        if len > limits.max_file_bytes {
             return Err("JSONL file exceeds size limit".into());
         }
         let same = self.id == Some(id);
-        if !full && same && len == self.len && self.modified_time == Some(modified_time) {
+        if !full && same && len == end && self.modified_time == Some(modified_time) {
             return Ok(None);
         }
         let append = !full
             && same
-            && len > self.len
+            && len > end
             && self.terminated
-            && ends_with_newline(&mut file, self.len).map_err(|e| e.to_string())?;
-        let start = if append { self.len } else { 0 };
-        let previous_records = if append { self.records } else { 0 };
+            && ends_with_newline(&mut file, end).map_err(|e| e.to_string())?;
+        let start = if append { end } else { 0 };
+        let previous_records = if append { count } else { 0 };
         let terminated = ends_with_newline(&mut file, len).map_err(|e| e.to_string())?;
         file.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
         let entries = match read_records(
-            self.limits,
+            limits,
             validate,
             start,
             &mut file,
@@ -171,20 +165,17 @@ impl Cursor {
             terminated,
             previous_records,
         ) {
-            Err(_) if append => return self.read_changes(path, true, validate),
+            Err(_) if append => return self.read_changes(path, limits, last, true, validate),
             result => result.map_err(|e| format!("JSONL file {}: {e}", path.display()))?,
         };
         let records = previous_records + entries.len();
-        if same && records == 0 && self.records != 0 {
+        if same && records == 0 && count != 0 {
             return Err("JSONL file cleared in place; restore or atomically replace it".into());
         }
         *self = Self {
             published: self.published,
-            limits: self.limits,
             id: Some(id),
             modified_time: Some(modified_time),
-            len,
-            records,
             terminated,
         };
         Ok(Some(Update {
@@ -192,13 +183,21 @@ impl Cursor {
             entries,
         }))
     }
-    // Caller holds the sidecar lock and refreshed this cursor under that lock.
-    pub(super) fn append<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), InsertError> {
-        let mut line = self.limits.encode(value).map_err(InsertError::Rejected)?;
-        if self.len != 0 && !self.terminated {
+    // Caller holds the sidecar lock and reconciled the snapshot under that lock.
+    pub(super) fn append<T: Serialize>(
+        &self,
+        path: &Path,
+        limits: CollectionLimits,
+        last: Option<RecordPosition>,
+        value: &T,
+    ) -> Result<(), InsertError> {
+        let end = last.map_or(0, |p| p.byte_offset + p.byte_length);
+        let count = last.map_or(0, |p| p.line_index + 1);
+        let mut line = limits.encode(value).map_err(InsertError::Rejected)?;
+        if end != 0 && !self.terminated {
             line.insert(0, b'\n');
         }
-        if self.records >= self.limits.max_entries || line.len() as u64 > self.limits.max_file_bytes - self.len {
+        if count >= limits.max_entries || line.len() as u64 > limits.max_file_bytes - end {
             return Err(InsertError::Rejected("JSONL capacity exceeded".into()));
         }
         let mut file = OpenOptions::new()

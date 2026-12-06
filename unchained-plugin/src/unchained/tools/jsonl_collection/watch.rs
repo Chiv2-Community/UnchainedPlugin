@@ -102,7 +102,7 @@ pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + 
                 if force || watcher.is_none() {
                     watcher = watch_file(&shared.path, wake.clone(), rescan.clone(), None).ok();
                 }
-                let _ = shared.refresh(&mut shared.cursor.lock(), force);
+                let _ = shared.refresh(&mut shared.file.lock(), force);
             });
             if let Some(tx) = ready.take() {
                 let _ = tx.send(());
