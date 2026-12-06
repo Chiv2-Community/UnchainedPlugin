@@ -141,7 +141,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
 /// A live, indexed view of a JSONL file. Queries read memory; dropping it stops the watcher.
 pub struct JsonlCollection<I, T> {
     inner: Arc<Inner<I, T>>,
-    watch: watch::Watch,
+    watch: watch::WatchTask,
 }
 impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static> JsonlCollection<I, T> {
     /// Open with default options and wait for the initial load attempt.
@@ -193,7 +193,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             cursor: Mutex::new(Cursor::new(options.limits)),
             state: RwLock::new((Snapshot::default(), Some("loading".into()))),
         });
-        let watch = watch::Watch::start(inner.clone(), options.check_interval, wait)?;
+        let watch = watch::start(inner.clone(), options.check_interval, wait)?;
         Ok(Self { inner, watch })
     }
     /// Run related lookups against the same validated snapshot without filesystem I/O.

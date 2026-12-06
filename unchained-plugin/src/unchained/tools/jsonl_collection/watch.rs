@@ -1,19 +1,24 @@
 use super::Inner;
+use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
 use serde::de::DeserializeOwned;
 use std::{
     fs,
+    future::Future,
     hash::Hash,
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
     },
-    thread,
     time::Duration,
+};
+use tokio::{
+    sync::Notify,
+    task::{block_in_place, JoinHandle},
 };
 pub(crate) fn watch_file(
     path: &Path,
-    wake: mpsc::SyncSender<()>,
+    wake: Arc<Notify>,
     failed: Arc<AtomicBool>,
     file_event: Option<Arc<AtomicBool>>,
 ) -> notify::Result<notify::RecommendedWatcher> {
@@ -33,70 +38,77 @@ pub(crate) fn watch_file(
         if let Some(flag) = &file_event {
             flag.store(true, Ordering::Release);
         }
-        let _ = wake.try_send(());
+        wake.notify_one();
     })?;
     watcher.watch(parent, notify::RecursiveMode::NonRecursive)?;
     Ok(watcher)
 }
 
-pub(super) struct Watch {
-    stop: Arc<AtomicBool>,
-    wake: mpsc::SyncSender<()>,
-    worker: Option<thread::JoinHandle<()>>,
-}
-impl Watch {
-    pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static>(
-        shared: Arc<Inner<I, T>>,
-        interval: Duration,
-        wait: bool,
-    ) -> Result<Self, String> {
-        let (wake, rx) = mpsc::sync_channel(1);
-        let stop = Arc::new(AtomicBool::new(false));
-        let done = stop.clone();
-        let tx = wake.clone();
-        let rescan = Arc::new(AtomicBool::new(false));
-        let reset = rescan.clone();
-        let target = shared.path.clone();
-        let watch = move || watch_file(&target, tx.clone(), rescan.clone(), None);
-        let (ready, initial) = mpsc::channel();
-        let worker = thread::Builder::new()
-            .name("jsonl-watch".into())
-            .spawn(move || {
-                let mut watcher = watch().ok();
-                let _ = shared.refresh(&mut shared.cursor.lock(), false);
-                let _ = ready.send(());
-                while !done.load(Ordering::Acquire) {
-                    let _ = rx.recv_timeout(interval);
-                    if done.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let force = reset.swap(false, Ordering::AcqRel);
-                    if force || watcher.is_none() {
-                        watcher = watch().ok();
-                    }
-                    let _ = shared.refresh(&mut shared.cursor.lock(), force);
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        if wait {
-            initial.recv().map_err(|e| e.to_string())?;
-        }
-        Ok(Self {
-            stop,
-            wake,
-            worker: Some(worker),
-        })
-    }
-    pub(super) fn stopped(&self) -> bool {
-        self.worker.as_ref().is_some_and(|w| w.is_finished())
+/// Synchronous callers may themselves be running on a Tokio worker.
+fn wait_for<T>(receiver: mpsc::Receiver<T>) -> Result<T, mpsc::RecvError> {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        block_in_place(|| receiver.recv())
+    } else {
+        receiver.recv()
     }
 }
-impl Drop for Watch {
+
+/// Abort an idle wait and drain any synchronous file pass before returning from drop.
+pub(crate) struct WatchTask {
+    task: JoinHandle<()>,
+    done: parking_lot::Mutex<Option<mpsc::Receiver<()>>>,
+}
+impl WatchTask {
+    pub(crate) fn spawn(work: impl Future<Output = ()> + Send + 'static) -> Self {
+        let (guard, done) = mpsc::channel::<()>();
+        let task = TOKIO_RUNTIME.spawn(async move {
+            let _guard = guard;
+            work.await;
+        });
+        Self { task, done: parking_lot::Mutex::new(Some(done)) }
+    }
+    pub(crate) fn stopped(&self) -> bool {
+        self.task.is_finished()
+    }
+}
+impl Drop for WatchTask {
     fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Release);
-        let _ = self.wake.try_send(());
-        if let Some(w) = self.worker.take() {
-            let _ = w.join();
+        self.task.abort();
+        if let Some(done) = self.done.get_mut().take() {
+            let _ = wait_for(done);
         }
     }
+}
+
+pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static>(
+    shared: Arc<Inner<I, T>>,
+    interval: Duration,
+    wait: bool,
+) -> Result<WatchTask, String> {
+    let (ready, initial) = mpsc::channel();
+    let task = WatchTask::spawn(async move {
+        let wake = Arc::new(Notify::new());
+        let rescan = Arc::new(AtomicBool::new(false));
+        let mut watcher = None;
+        let mut ready = Some(ready);
+        loop {
+            block_in_place(|| {
+                let force = rescan.swap(false, Ordering::AcqRel);
+                if force || watcher.is_none() {
+                    watcher = watch_file(&shared.path, wake.clone(), rescan.clone(), None).ok();
+                }
+                let _ = shared.refresh(&mut shared.cursor.lock(), force);
+            });
+            if let Some(tx) = ready.take() {
+                let _ = tx.send(());
+            }
+            let _ = tokio::time::timeout(interval, wake.notified()).await;
+        }
+    });
+    if wait {
+        wait_for(initial).map_err(|e| e.to_string())?;
+    }
+    Ok(task)
 }
