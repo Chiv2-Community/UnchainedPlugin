@@ -44,7 +44,7 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
             .flatten()
             .map(|&n| &self.entries[n])
     }
-    pub(crate) fn extend(&mut self, entries: Vec<JsonlEntry<T>>, index_of: fn(&T) -> I) {
+    pub(super) fn extend(&mut self, entries: Vec<JsonlEntry<T>>, index_of: fn(&T) -> I) {
         for entry in entries {
             self.by_index
                 .entry(index_of(&entry.value))

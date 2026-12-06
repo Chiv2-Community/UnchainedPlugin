@@ -9,7 +9,7 @@ use std::{
     time::SystemTime,
 };
 
-pub(crate) fn sidecar(path: &Path) -> io::Result<File> {
+pub(super) fn sidecar(path: &Path) -> io::Result<File> {
     // Atomic replacement changes the data file's identity. Keep its lock at a stable path.
     OpenOptions::new()
         .read(true)
@@ -86,9 +86,9 @@ struct FileIdentity {
 /// Only a replacement or an edit to existing records needs a full parse. Keep the
 /// file ID (not an open handle) so Windows can replace the file between reads.
 #[derive(Default)]
-pub(crate) struct Cursor {
+pub(super) struct Cursor {
     pub(super) published: bool,
-    pub(crate) limits: CollectionLimits,
+    pub(super) limits: CollectionLimits,
     id: Option<FileIdentity>,
     pub modified_time: Option<SystemTime>,
     len: u64,
@@ -96,20 +96,20 @@ pub(crate) struct Cursor {
     terminated: bool,
 }
 
-pub(crate) struct Update<T> {
+pub(super) struct Update<T> {
     pub replace: bool,
     pub entries: Vec<JsonlEntry<T>>,
 }
 
 impl Cursor {
-    pub(crate) fn new(limits: CollectionLimits) -> Self {
+    pub(super) fn new(limits: CollectionLimits) -> Self {
         Self {
             limits,
             ..Self::default()
         }
     }
 
-    pub(crate) fn read_changes<T: DeserializeOwned>(
+    pub(super) fn read_changes<T: DeserializeOwned>(
         &mut self,
         path: &Path,
         full: bool,
@@ -193,7 +193,7 @@ impl Cursor {
         }))
     }
     // Caller holds the sidecar lock and refreshed this cursor under that lock.
-    pub(crate) fn append<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), InsertError> {
+    pub(super) fn append<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), InsertError> {
         let mut line = self.limits.encode(value).map_err(InsertError::Rejected)?;
         if self.len != 0 && !self.terminated {
             line.insert(0, b'\n');

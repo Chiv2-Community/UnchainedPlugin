@@ -29,7 +29,7 @@ mod snapshot;
 mod tests;
 mod watch;
 use file::sidecar;
-pub(crate) use file::Cursor;
+use file::Cursor;
 use parking_lot::{Mutex, RwLock};
 use serde::{de::DeserializeOwned, Serialize};
 pub use snapshot::{JsonlEntry, RecordPosition, Snapshot};
