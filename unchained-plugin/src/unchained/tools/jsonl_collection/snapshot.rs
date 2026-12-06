@@ -21,13 +21,13 @@ pub struct JsonlEntry<T> {
 /// Ordered records with a duplicate-preserving secondary index.
 pub struct Snapshot<I, T> {
     entries: Vec<JsonlEntry<T>>,
-    by_key: HashMap<I, Vec<usize>>,
+    by_index: HashMap<I, Vec<usize>>,
 }
 impl<I, T> Default for Snapshot<I, T> {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
-            by_key: HashMap::new(),
+            by_index: HashMap::new(),
         }
     }
 }
@@ -36,14 +36,18 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
     pub fn entries(&self) -> &[JsonlEntry<T>] {
         &self.entries
     }
-    /// Borrow only entries with this key, in file order.
-    pub fn matching(&self, key: &I) -> impl DoubleEndedIterator<Item = &JsonlEntry<T>> {
-        self.by_key.get(key).into_iter().flatten().map(|&n| &self.entries[n])
+    /// Borrow only entries with this index value, in file order.
+    pub fn matching(&self, index: &I) -> impl DoubleEndedIterator<Item = &JsonlEntry<T>> {
+        self.by_index
+            .get(index)
+            .into_iter()
+            .flatten()
+            .map(|&n| &self.entries[n])
     }
-    pub(crate) fn extend(&mut self, entries: Vec<JsonlEntry<T>>, key: fn(&T) -> I) {
+    pub(crate) fn extend(&mut self, entries: Vec<JsonlEntry<T>>, index_of: fn(&T) -> I) {
         for entry in entries {
-            self.by_key
-                .entry(key(&entry.value))
+            self.by_index
+                .entry(index_of(&entry.value))
                 .or_default()
                 .push(self.entries.len());
             self.entries.push(entry);

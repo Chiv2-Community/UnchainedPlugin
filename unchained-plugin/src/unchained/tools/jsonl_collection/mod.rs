@@ -1,4 +1,5 @@
-//! An in-memory index of a watched JSON Lines file. Keys need not be unique.
+//! A watched JSON Lines collection. `index_of: fn(&T) -> I` derives an index
+//! value from each record. Multiple records can have the same index value.
 //! Single-result queries prefer the last matching line; multi-result queries
 //! return matches in file order. A replacement establishes a new order and
 //! invalidates previously returned positions.
@@ -99,7 +100,7 @@ type Validator<T> = fn(&mut T) -> Result<(), &'static str>;
 type Observer<I, T> = fn(&Snapshot<I, T>, &[JsonlEntry<T>], bool, bool);
 struct Inner<I, T> {
     path: PathBuf,
-    key: fn(&T) -> I,
+    index_of: fn(&T) -> I,
     validate: Validator<T>,
     observe: Observer<I, T>,
     cursor: Mutex<Cursor>,
@@ -115,12 +116,12 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
                 (self.observe)(&self.state.read().0, &update.entries, update.replace, startup);
                 if update.replace {
                     let mut next = Snapshot::default();
-                    next.extend(update.entries, self.key);
+                    next.extend(update.entries, self.index_of);
                     let previous = std::mem::replace(&mut *self.state.write(), (next, None));
                     drop(previous);
                 } else {
                     let mut state = self.state.write();
-                    state.0.extend(update.entries, self.key);
+                    state.0.extend(update.entries, self.index_of);
                     state.1 = None;
                 }
                 Ok(())
@@ -145,37 +146,37 @@ pub struct JsonlCollection<I, T> {
 }
 impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static> JsonlCollection<I, T> {
     /// Open with default options and wait for the initial load attempt.
-    pub fn open(path: impl AsRef<Path>, key: fn(&T) -> I) -> Result<Self, String> {
-        Self::open_with_options(path, key, Default::default())
+    pub fn open(path: impl AsRef<Path>, index_of: fn(&T) -> I) -> Result<Self, String> {
+        Self::open_with_options(path, index_of, Default::default())
     }
     /// Open with default capacity limits and a custom fallback interval.
     pub fn open_with_interval(
         path: impl AsRef<Path>,
-        key: fn(&T) -> I,
+        index_of: fn(&T) -> I,
         check_interval: Duration,
     ) -> Result<Self, String> {
         Self::open_with_options(
             path,
-            key,
+            index_of,
             CollectionOptions {
                 check_interval,
                 ..Default::default()
             },
         )
     }
-    /// Open with per-file limits and a fallback interval. `key` derives an index key from each value.
+    /// Open with per-file limits and a fallback interval. `index_of` derives the index value for each record.
     /// Setup errors are returned here; file load errors are reported by queries so the watcher can recover.
     pub fn open_with_options(
         path: impl AsRef<Path>,
-        key: fn(&T) -> I,
+        index_of: fn(&T) -> I,
         options: CollectionOptions,
     ) -> Result<Self, String> {
-        Self::start(path, key, options, |_| Ok(()), |_, _, _, _| {}, true)
+        Self::start(path, index_of, options, |_| Ok(()), |_, _, _, _| {}, true)
     }
     /// Watches even an initially malformed file. Queries return the load error until repair.
     pub(crate) fn start(
         path: impl AsRef<Path>,
-        key: fn(&T) -> I,
+        index_of: fn(&T) -> I,
         options: CollectionOptions,
         validate: Validator<T>,
         observe: Observer<I, T>,
@@ -187,7 +188,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         }
         let inner = Arc::new(Inner {
             path,
-            key,
+            index_of,
             validate,
             observe,
             cursor: Mutex::new(Cursor::new(options.limits)),
@@ -244,37 +245,41 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
     {
         self.read(|s| s.entries().get(n).cloned())
     }
-    /// Return the last entry with this key.
-    pub fn get_one(&self, k: &I) -> Result<Option<JsonlEntry<T>>, String>
+    /// Return the last entry with this index value.
+    pub fn get_one(&self, index: &I) -> Result<Option<JsonlEntry<T>>, String>
     where
         T: Clone,
     {
-        self.get_one_where(k, |_| true)
+        self.get_one_where(index, |_| true)
     }
-    /// Return all entries with this key, in file order.
-    pub fn get_all(&self, k: &I) -> Result<Vec<JsonlEntry<T>>, String>
+    /// Return all entries with this index value, in file order.
+    pub fn get_all(&self, index: &I) -> Result<Vec<JsonlEntry<T>>, String>
     where
         T: Clone,
     {
-        self.get_all_where(k, |_| true)
+        self.get_all_where(index, |_| true)
     }
-    /// Search this key’s entries backward and return the first predicate match.
+    /// Search entries with this index value backward and return the first predicate match.
     pub fn get_one_where(
         &self,
-        k: &I,
+        index: &I,
         mut p: impl FnMut(&JsonlEntry<T>) -> bool,
     ) -> Result<Option<JsonlEntry<T>>, String>
     where
         T: Clone,
     {
-        self.read(|s| s.matching(k).rfind(|e| p(e)).cloned())
+        self.read(|s| s.matching(index).rfind(|e| p(e)).cloned())
     }
-    /// Return predicate matches for this key in file order.
-    pub fn get_all_where(&self, k: &I, mut p: impl FnMut(&JsonlEntry<T>) -> bool) -> Result<Vec<JsonlEntry<T>>, String>
+    /// Return predicate matches for this index value in file order.
+    pub fn get_all_where(
+        &self,
+        index: &I,
+        mut p: impl FnMut(&JsonlEntry<T>) -> bool,
+    ) -> Result<Vec<JsonlEntry<T>>, String>
     where
         T: Clone,
     {
-        self.read(|s| s.matching(k).filter(|e| p(e)).cloned().collect())
+        self.read(|s| s.matching(index).filter(|e| p(e)).cloned().collect())
     }
     /// Search all entries backward and return the first predicate match.
     pub fn find(&self, mut p: impl FnMut(&JsonlEntry<T>) -> bool) -> Result<Option<JsonlEntry<T>>, String>
@@ -283,7 +288,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
     {
         self.read(|s| s.entries().iter().rfind(|e| p(e)).cloned())
     }
-    /// Return predicate matches across all keys in file order.
+    /// Return predicate matches across the collection in file order.
     pub fn filter(&self, mut p: impl FnMut(&JsonlEntry<T>) -> bool) -> Result<Vec<JsonlEntry<T>>, String>
     where
         T: Clone,

@@ -67,7 +67,10 @@ impl WatchTask {
             let _guard = guard;
             work.await;
         });
-        Self { task, done: parking_lot::Mutex::new(Some(done)) }
+        Self {
+            task,
+            done: parking_lot::Mutex::new(Some(done)),
+        }
     }
     pub(crate) fn stopped(&self) -> bool {
         self.task.is_finished()

@@ -1,7 +1,7 @@
 use super::*;
 use std::{fs, io::Write, thread};
 #[test]
-fn duplicate_keys_keep_order_and_actual_file_positions() {
+fn shared_index_values_keep_order_and_actual_file_positions() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("records");
     fs::write(&path, b" 1\r\n2\n3").unwrap();
