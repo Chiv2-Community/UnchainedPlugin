@@ -76,13 +76,20 @@ fn read_records<T: DeserializeOwned>(
     Ok(entries)
 }
 
+/// Identifies an open file across path replacements on Unix and Windows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    volume: u64,
+    file: u64,
+}
+
 /// Only a replacement or an edit to existing records needs a full parse. Keep the
 /// file ID (not an open handle) so Windows can replace the file between reads.
 #[derive(Default)]
 pub(crate) struct Cursor {
     pub(super) published: bool,
     pub(crate) limits: CollectionLimits,
-    id: Option<(u64, u64)>,
+    id: Option<FileIdentity>,
     pub modified_time: Option<SystemTime>,
     len: u64,
     records: usize,
@@ -124,12 +131,18 @@ impl Cursor {
         #[cfg(unix)]
         let id = {
             use std::os::unix::fs::MetadataExt;
-            (meta.dev(), meta.ino())
+            FileIdentity {
+                volume: meta.dev(),
+                file: meta.ino(),
+            }
         };
         #[cfg(windows)]
         let id = {
             let info = winapi_util::file::information(&file).map_err(|e| e.to_string())?;
-            (info.volume_serial_number(), info.file_index())
+            FileIdentity {
+                volume: info.volume_serial_number(),
+                file: info.file_index(),
+            }
         };
         let modified_time = meta.modified().map_err(|e| e.to_string())?;
         let len = meta.len();

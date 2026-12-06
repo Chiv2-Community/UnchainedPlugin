@@ -98,41 +98,53 @@ impl std::error::Error for InsertError {}
 type Validator<T> = fn(&mut T) -> Result<(), &'static str>;
 // Previous snapshot, incoming records, replacement (rather than append), initial load.
 type Observer<I, T> = fn(&Snapshot<I, T>, &[JsonlEntry<T>], bool, bool);
+/// Retain the last published snapshot for reconciliation while a load error blocks reads.
+struct CollectionState<I, T> {
+    snapshot: Snapshot<I, T>,
+    load_error: Option<String>,
+}
+
 struct Inner<I, T> {
     path: PathBuf,
     index_of: fn(&T) -> I,
     validate: Validator<T>,
     observe: Observer<I, T>,
     cursor: Mutex<Cursor>,
-    state: RwLock<(Snapshot<I, T>, Option<String>)>,
+    state: RwLock<CollectionState<I, T>>,
 }
 impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
     fn refresh(&self, cursor: &mut Cursor, force: bool) -> Result<(), String> {
-        let full = force || self.state.read().1.is_some();
+        let full = force || self.state.read().load_error.is_some();
         let startup = !cursor.published;
         match cursor.read_changes(&self.path, full, self.validate) {
             Ok(Some(update)) => {
                 cursor.published = true;
-                (self.observe)(&self.state.read().0, &update.entries, update.replace, startup);
+                (self.observe)(&self.state.read().snapshot, &update.entries, update.replace, startup);
                 if update.replace {
                     let mut next = Snapshot::default();
                     next.extend(update.entries, self.index_of);
-                    let previous = std::mem::replace(&mut *self.state.write(), (next, None));
+                    let previous = std::mem::replace(
+                        &mut *self.state.write(),
+                        CollectionState {
+                            snapshot: next,
+                            load_error: None,
+                        },
+                    );
                     drop(previous);
                 } else {
                     let mut state = self.state.write();
-                    state.0.extend(update.entries, self.index_of);
-                    state.1 = None;
+                    state.snapshot.extend(update.entries, self.index_of);
+                    state.load_error = None;
                 }
                 Ok(())
             }
             Ok(None) => Ok(()),
             Err(e) => {
                 let mut state = self.state.write();
-                if state.1.as_ref() != Some(&e) {
+                if state.load_error.as_ref() != Some(&e) {
                     log::error!("Cannot load {}: {e}", self.path.display());
                 }
-                state.1 = Some(e.clone());
+                state.load_error = Some(e.clone());
                 Err(e)
             }
         }
@@ -192,7 +204,10 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             validate,
             observe,
             cursor: Mutex::new(Cursor::new(options.limits)),
-            state: RwLock::new((Snapshot::default(), Some("loading".into()))),
+            state: RwLock::new(CollectionState {
+                snapshot: Snapshot::default(),
+                load_error: Some("loading".into()),
+            }),
         });
         let watch = watch::start(inner.clone(), options.check_interval, wait)?;
         Ok(Self { inner, watch })
@@ -204,9 +219,9 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             return Err("JSONL watcher stopped".into());
         }
         let state = self.inner.state.read();
-        match &state.1 {
+        match &state.load_error {
             Some(e) => Err(e.clone()),
-            None => Ok(f(&state.0)),
+            None => Ok(f(&state.snapshot)),
         }
     }
     /// Append and sync one record under the sibling `.lock` file, then publish its position.
@@ -232,7 +247,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         self.inner
             .state
             .read()
-            .0
+            .snapshot
             .entries()
             .last()
             .map(|e| e.metadata)

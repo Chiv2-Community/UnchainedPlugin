@@ -66,11 +66,11 @@ fn competing_collections_append_distinct_lines() {
     let open = || JsonlCollection::open(&path, |v: &u32| *v).unwrap();
     let a = open();
     let b = open();
-    let (x, y) = thread::scope(|s| {
+    thread::scope(|s| {
         let x = s.spawn(|| a.insert(1).unwrap());
-        (b.insert(2).unwrap(), x.join().unwrap())
+        let second = b.insert(2).unwrap();
+        assert_ne!(x.join().unwrap().line_index, second.line_index);
     });
-    assert_ne!(x.line_index, y.line_index);
     assert_eq!(open().filter(|_| true).unwrap().len(), 2);
 }
 
