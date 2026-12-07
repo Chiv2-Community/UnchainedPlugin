@@ -86,7 +86,7 @@ static PATH: OnceLock<PathBuf> = OnceLock::new();
 static IO: Mutex<()> = Mutex::new(());
 
 fn account(id: &str) -> Result<String, &'static str> {
-    crate::unchained::features::auth::valid_account(id)
+    crate::unchained::features::auth::valid_account_id_string(id)
         .then(|| id.to_ascii_uppercase())
         .ok_or("Invalid PlayFab ID")
 }
