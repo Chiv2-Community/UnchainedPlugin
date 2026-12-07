@@ -12,6 +12,158 @@ use std::{
 use test_case::test_case;
 
 type Numbers = JsonlCollection<u32, u32>;
+type Gate = (mpsc::Sender<()>, mpsc::Receiver<()>);
+const WAIT: Duration = Duration::from_secs(3);
+
+#[test_case(false; "without rotation")]
+#[test_case(true; "with rotation")]
+fn undecodable_insert_leaves_files_unchanged(rotate: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    fs::write(&path, b"1.0\n").unwrap();
+    let c = JsonlCollection::start_with_policy(
+        &path,
+        |_: &f32| [0],
+        CollectionOptions {
+            max_entries: if rotate { 1 } else { 2 },
+            ..Default::default()
+        },
+        |_| Ok(()),
+        |_, _, _, _| {},
+        true,
+        WritePolicy {
+            rotation: rotate.then(|| RotationPolicy {
+                archive: archive.clone(),
+                expired: |_| true,
+                minimum_prefix: 1,
+            }),
+            equivalent: None,
+        },
+    )
+    .unwrap();
+    let result = c.insert(f32::NAN).and_then(InsertReceipt::wait);
+    assert!(matches!(result, Err(InsertError::Rejected(e)) if e.contains("invalid JSONL record")));
+    assert_eq!(fs::read(path).unwrap(), b"1.0\n");
+    assert!(!archive.exists());
+    assert_eq!(c.get_one(&0).unwrap().unwrap().value, 1.0);
+}
+
+#[test]
+fn flush_times_out_during_observer_callback() {
+    static OBSERVER: Mutex<Option<Gate>> = Mutex::new(None);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    fs::write(&path, b"1\n").unwrap();
+    let c = Numbers::start(
+        &path,
+        |n| [*n],
+        Default::default(),
+        |_| Ok(()),
+        |_, _, _, _| {
+            if let Some((entered, resume)) = OBSERVER.lock().take() {
+                entered.send(()).unwrap();
+                resume.recv_timeout(WAIT * 2).unwrap();
+            }
+        },
+        true,
+    )
+    .unwrap();
+    let (entered, observing) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    *OBSERVER.lock() = Some((entered, gate));
+    let receipt = c.insert(2).unwrap();
+    observing.recv_timeout(WAIT).unwrap();
+    thread::scope(|scope| {
+        let (done, result) = mpsc::channel();
+        let c = &c;
+        scope.spawn(move || done.send(c.flush(Duration::from_millis(20))).unwrap());
+        let outcome = result.recv_timeout(WAIT);
+        resume.send(()).unwrap();
+        assert_eq!(outcome.unwrap(), Err("JSONL flush timed out".into()));
+    });
+    receipt.wait().unwrap();
+    assert_eq!(c.flush(WAIT), Ok(()));
+}
+
+#[test]
+fn worker_panic_disconnects_receipts_while_enqueue_holds_snapshot() {
+    static VALIDATOR: Mutex<Option<Gate>> = Mutex::new(None);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    fs::write(&path, b"1\n").unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let (indexing, index_entered) = mpsc::channel();
+    let (finish_index, index_gate) = mpsc::channel();
+    let index_gate = Mutex::new(index_gate);
+    let c = Numbers::start(
+        &path,
+        move |&n| {
+            if n == 3 {
+                indexing.send(()).unwrap();
+                index_gate.lock().recv_timeout(WAIT * 2).unwrap();
+            }
+            [n]
+        },
+        Default::default(),
+        |n| {
+            if *n == 99 {
+                let (entered, resume) = VALIDATOR.lock().take().unwrap();
+                entered.send(()).unwrap();
+                resume.recv_timeout(WAIT * 2).unwrap();
+                panic!("validator panicked");
+            }
+            Ok(())
+        },
+        |_, _, _, _| {},
+        true,
+    )
+    .unwrap();
+    let update = c.update(1, |_| Some(2)).unwrap();
+    let insert = c.insert(2).unwrap();
+    let (receipt_done, receipts) = mpsc::channel();
+    let receipt_waiter = thread::spawn(move || {
+        receipt_done.send((update.wait(), insert.wait())).unwrap();
+    });
+    let (validating, validator_entered) = mpsc::channel();
+    let (panic_worker, validator_gate) = mpsc::channel();
+    *VALIDATOR.lock() = Some((validating, validator_gate));
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"99\n")
+        .unwrap();
+    validator_entered.recv_timeout(WAIT).unwrap();
+    thread::scope(|scope| {
+        let concurrent = scope.spawn(|| c.insert(3));
+        index_entered.recv_timeout(WAIT).unwrap();
+        let (done, result) = mpsc::channel();
+        let c = &c;
+        scope.spawn(move || {
+            done.send(c.flush(WAIT * 2)).unwrap();
+        });
+        panic_worker.send(()).unwrap();
+        let outcome = result.recv_timeout(WAIT);
+        let receipt_outcomes = receipts.recv_timeout(WAIT);
+        finish_index.send(()).unwrap();
+        assert_eq!(outcome.unwrap(), Err("JSONL worker stopped".into()));
+        let (pending_update, pending_insert) = receipt_outcomes.unwrap();
+        assert_eq!(
+            pending_update,
+            Err("collection closed before update confirmation".into())
+        );
+        assert!(matches!(pending_insert, Err(InsertError::Unconfirmed(_))));
+        assert!(matches!(
+            concurrent.join().unwrap().unwrap().wait(),
+            Err(InsertError::Unconfirmed(_))
+        ));
+    });
+    receipt_waiter.join().unwrap();
+    assert!(!c.has_pending_writes());
+    assert!(matches!(c.insert(4), Err(InsertError::Rejected(_))));
+    drop(lock);
+}
 
 #[test]
 fn queued_edit_preserves_other_bytes_and_runs_between_inserts() {
@@ -48,8 +200,9 @@ fn undecodable_queued_edit_leaves_all_matches_unchanged() {
     assert_eq!(fs::read(&path).unwrap(), b"1.0\n2.0\n3.0\n");
 }
 
-#[test]
-fn queued_edit_validates_the_decoded_value() {
+#[test_case(false; "edit")]
+#[test_case(true; "insert")]
+fn queued_write_validates_the_decoded_value(insert: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("records");
     fs::write(&path, b"1.0\n").unwrap();
@@ -62,8 +215,15 @@ fn queued_edit_validates_the_decoded_value() {
         true,
     )
     .unwrap();
-    let edit = c.update(0, |_| Some(Some(f32::NAN))).unwrap();
-    assert_eq!(edit.wait().unwrap_err(), "missing value");
+    if insert {
+        assert_eq!(
+            c.insert(Some(f32::NAN)).and_then(InsertReceipt::wait),
+            Err(InsertError::Rejected("missing value".into()))
+        );
+    } else {
+        let edit = c.update(0, |_| Some(Some(f32::NAN))).unwrap();
+        assert_eq!(edit.wait().unwrap_err(), "missing value");
+    }
     assert_eq!(fs::read(&path).unwrap(), b"1.0\n");
 }
 

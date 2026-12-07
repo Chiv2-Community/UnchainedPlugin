@@ -29,8 +29,8 @@
 mod file;
 mod pending;
 pub use pending::InsertReceipt;
-use pending::Pending;
 pub use pending::UpdateReceipt;
+use pending::{Completion, Pending};
 mod rotate;
 pub use rotate::{RotateError, RotationPolicy};
 mod mutation;
@@ -41,6 +41,7 @@ use parking_lot::{Condvar, Mutex, RwLock};
 use serde::{de::DeserializeOwned, Serialize};
 pub use snapshot::{JsonlEntry, RecordPosition, Snapshot};
 use std::{
+    collections::VecDeque,
     ffi::OsStr,
     hash::Hash,
     path::{Path, PathBuf},
@@ -102,7 +103,7 @@ impl std::error::Error for InsertError {}
 /// A live, indexed view of a JSONL file. Queries read memory; dropping it stops the watcher.
 pub struct JsonlCollection<I, T> {
     inner: Arc<CollectionData<I, T>>,
-    watch: watch::WatchTask,
+    _watch: watch::WatchTask,
 }
 
 /// Optional write policies for a watched collection.
@@ -147,7 +148,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
     /// Run related lookups against the same validated snapshot without filesystem I/O.
     /// The callback holds a read lock; do not call back into this collection.
     pub fn read<R>(&self, f: impl FnOnce(&Snapshot<I, T>) -> R) -> Result<R, String> {
-        if self.watch.stopped() {
+        if self.inner.progress.lock().stopped {
             return Err("JSONL watcher stopped".into());
         }
         self.inner.read(f)
@@ -161,7 +162,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         T: Serialize,
     {
         (self.inner.validate)(&mut value).map_err(|e| InsertError::Rejected(e.into()))?;
-        if self.watch.stopped() {
+        if self.inner.progress.lock().stopped {
             return Err(InsertError::Rejected("JSONL worker stopped".into()));
         }
         self.inner.enqueue(value)
@@ -177,7 +178,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
     where
         T: Serialize,
     {
-        if self.watch.stopped() {
+        if self.inner.progress.lock().stopped {
             return Err("JSONL worker stopped".into());
         }
         let validate = self.inner.validate;
@@ -190,7 +191,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
     }
     /// Whether any writes are waiting for confirmation.
     pub fn has_pending_writes(&self) -> bool {
-        !self.inner.state.read().pending.is_empty()
+        !self.inner.progress.lock().receipts.is_empty()
     }
     /// Wait at most `timeout` for a usable snapshot and for the queue to drain.
     /// Reports write errors until a new batch is queued.
@@ -199,19 +200,15 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         let mut guard = data.progress.lock();
         let wait = data.updated.wait_while_for(
             &mut guard,
-            |_| {
-                let state = data.state.read();
-                !self.watch.stopped() && (!state.pending.is_empty() || state.load_error.is_some())
-            },
+            |progress| !progress.stopped && (!progress.receipts.is_empty() || progress.load_error.is_some()),
             timeout,
         );
-        let state = data.state.read();
-        if self.watch.stopped() {
+        if guard.stopped {
             Err("JSONL worker stopped".into())
-        } else if let Some(error) = &state.write_error {
+        } else if let Some(error) = &guard.write_error {
             Err(error.clone())
         } else if wait.timed_out() {
-            Err(state
+            Err(guard
                 .load_error
                 .clone()
                 .unwrap_or_else(|| "JSONL flush timed out".into()))
@@ -310,7 +307,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         }
         let inner = Arc::new(CollectionData::new(path, indexes, validate, observe, options, policy));
         let watch = watch::start(inner.clone(), options.check_interval, wait)?;
-        Ok(Self { inner, watch })
+        Ok(Self { inner, _watch: watch })
     }
 }
 
@@ -321,12 +318,19 @@ type Observer<I, T> = fn(&Snapshot<I, T>, &[JsonlEntry<T>], bool, bool);
 /// Retain the last published snapshot for reconciliation while a load error blocks reads.
 struct CollectionState<I, T> {
     snapshot: Snapshot<I, T>,
-    load_error: Option<String>,
-    pending: std::collections::VecDeque<Pending<I, T>>,
+    pending: VecDeque<Pending<I, T>>,
     pending_inserts: usize,
-    write_error: Option<String>,
     rotation_error: Option<String>,
     needs_separator: bool,
+}
+
+// Lock after state when both are needed. Never held across callbacks or I/O.
+// Receipts follow pending queue order but can be disconnected without state.
+struct Progress {
+    load_error: Option<String>,
+    write_error: Option<String>,
+    receipts: VecDeque<Completion>,
+    stopped: bool,
 }
 
 struct CollectionData<I, T> {
@@ -338,7 +342,7 @@ struct CollectionData<I, T> {
     file: Mutex<FileStamp>,
     options: CollectionOptions,
     policy: WritePolicy<T>,
-    progress: Mutex<()>,
+    progress: Mutex<Progress>,
     updated: Condvar,
     state: RwLock<CollectionState<I, T>>,
     #[cfg(test)]
@@ -362,25 +366,35 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             file: Mutex::new(FileStamp::default()),
             options,
             policy,
-            progress: Default::default(),
+            progress: Mutex::new(Progress {
+                load_error: Some("loading".into()),
+                write_error: None,
+                receipts: VecDeque::new(),
+                stopped: false,
+            }),
             updated: Default::default(),
             #[cfg(test)]
             fail_remove_after_archive: Default::default(),
             state: RwLock::new(CollectionState {
                 pending: Default::default(),
                 pending_inserts: 0,
-                write_error: None,
                 rotation_error: None,
                 needs_separator: false,
                 snapshot: Snapshot::default(),
-                load_error: Some("loading".into()),
             }),
         }
     }
     fn read<R>(&self, f: impl FnOnce(&Snapshot<I, T>) -> R) -> Result<R, String> {
         let state = self.state.read();
-        match &state.load_error {
-            Some(e) => Err(e.clone()),
+        let error = {
+            let progress = self.progress.lock();
+            if progress.stopped {
+                return Err("JSONL watcher stopped".into());
+            }
+            progress.load_error.clone()
+        };
+        match error {
+            Some(e) => Err(e),
             None => Ok(f(&state.snapshot)),
         }
     }
@@ -400,7 +414,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         force: bool,
         completed: Vec<Result<RecordPosition, InsertError>>,
     ) -> Result<(), String> {
-        let full = force || self.state.read().load_error.is_some();
+        let full = force || self.progress.lock().load_error.is_some();
         let startup = file.initial_load();
         let update = file.read_changes(&self.path, self.options, self.last_position(), full, self.validate);
         if completed.is_empty() && matches!(update, Ok(file::Update::Unchanged)) {
@@ -430,48 +444,55 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             }
             Ok(file::Update::Unchanged) => Ok(()),
             Err(e) => {
-                if state.load_error.as_ref() != Some(&e) {
+                let changed = self.progress.lock().load_error.as_ref() != Some(&e);
+                if changed {
                     log::error!("Cannot load {}: {e}", self.path.display());
                 }
                 Err(e)
             }
         };
-        state.load_error = loaded.as_ref().err().cloned();
         state.needs_separator = file.needs_separator();
-        for result in completed {
-            let Some(Pending::Insert { done, .. }) = state.pending.pop_front() else {
+        for _ in 0..confirmed {
+            let Some(Pending::Insert { .. }) = state.pending.pop_front() else {
                 unreachable!("completed insert must be the first queued write");
             };
             state.pending_inserts -= 1;
+        }
+        for mut entry in tail.into_iter().skip(confirmed) {
+            entry.metadata = state.project(entry.metadata.byte_length);
+            state.snapshot.push(entry, &*self.indexes);
+        }
+        self.progress.lock().load_error = loaded.as_ref().err().cloned();
+        for result in completed {
             let result = result.and_then(|pos| {
                 loaded
                     .as_ref()
                     .map(|_| pos)
                     .map_err(|e| InsertError::Unconfirmed(e.clone()))
             });
-            self.record_write_error(&mut state, &result);
-            let _ = done.send(result);
+            self.finish_write(result, |done, result| {
+                let Completion::Insert(done) = done else { unreachable!() };
+                let _ = done.send(result);
+            });
         }
-        for mut entry in tail.into_iter().skip(confirmed) {
-            entry.metadata = state.project(entry.metadata.byte_length);
-            state.snapshot.push(entry, &*self.indexes);
-        }
-        drop(state);
-        self.notify_progress();
+        self.updated.notify_all();
         loaded
     }
 
-    fn notify_progress(&self) {
-        let _guard = self.progress.lock();
-        self.updated.notify_all();
-    }
-
-    fn record_write_error<R, E: std::fmt::Display>(&self, state: &mut CollectionState<I, T>, result: &Result<R, E>) {
-        if let Err(error) = result {
+    fn finish_write<R, E: std::fmt::Display>(&self, result: Result<R, E>, send: impl FnOnce(Completion, Result<R, E>)) {
+        let message = result.as_ref().err().map(|error| {
             let message = format!("JSONL write not confirmed for {}: {error}", self.path.display());
             log::error!("{message}");
-            state.write_error = Some(message);
+            message
+        });
+        let mut progress = self.progress.lock();
+        if message.is_some() {
+            progress.write_error = message;
         }
+        send(
+            progress.receipts.pop_front().expect("receipt for completed write"),
+            result,
+        );
     }
 }
 

@@ -28,6 +28,7 @@ use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
 use crate::unchained::events::models::{ActorIdentity, ActorPermissions, CommandActor, CommandRequest, CommandSource, GameEvent, PermissionFlags};
 use crate::unchained::features::events::EVENT_SYSTEM;
+use crate::unchained::modules::administration::HostModeration;
 
 pub type CommandResult = anyhow::Result<()>;
 
@@ -41,7 +42,7 @@ pub enum ConsoleRoute {
     /// Forward the line verbatim to the native engine console.
     Native(String),
     /// Local server stdin only. RCON also uses CommandSource::ServerConsole.
-    HostModeration(Vec<String>),
+    HostModeration(Result<HostModeration, String>),
     /// Publish a plugin command request.
     Command { name: String, args: Vec<String> },
 }
@@ -69,9 +70,12 @@ pub fn route_console_line(
         return ConsoleRoute::Ignore;
     };
     let name = first.to_lowercase();
-    if is_server && crate::unchained::modules::administration::HostModeration::recognizes(&name) {
-        ConsoleRoute::HostModeration(std::iter::once(name).chain(parts.into_iter().skip(1)).collect())
-    } else if name == "help" {
+    if is_server {
+        if let Some(command) = HostModeration::parse(&name, &parts[1..]) {
+            return ConsoleRoute::HostModeration(command);
+        }
+    }
+    if name == "help" {
         ConsoleRoute::Command { name: "help".to_string(), args: parts[1..].to_vec() }
     } else if is_plugin_command(&name) {
         ConsoleRoute::Command { name: first.clone(), args: parts[1..].to_vec() }
@@ -115,8 +119,8 @@ pub fn spawn_cli_handler() {
 
             match route_console_line(&buffer, crate::cli_args().is_server(), is_plugin_command) {
                 ConsoleRoute::Ignore => {}
-                ConsoleRoute::HostModeration(args) => {
-                    match crate::unchained::modules::administration::HostModeration::run(args) {
+                ConsoleRoute::HostModeration(command) => {
+                    match command.and_then(HostModeration::run) {
                         Ok(message) => sinfo!("{message}"),
                         Err(error) => swarn!("{error}"),
                     }
@@ -330,27 +334,76 @@ mod tests {
         assert_eq!(route_console_line("stat fps", true, known), command("cmd", &["stat", "fps"]));
     }
 
-    #[test]
-    fn moderation_routes_only_from_server_stdin() {
-        for (line, tokens) in [
+    #[test_case::test_case("BanById abc permanent", &["BanById", "abc", "permanent"]; "ban id")]
+    #[test_case::test_case("BanByName abc permanent", &["BanByName", "abc", "permanent"]; "ban name")]
+    #[test_case::test_case("UnbanById abc", &["UnbanById", "abc"]; "unban id")]
+    fn account_moderation_routes_to_native_cmd(line: &str, tokens: &[&str]) {
+        assert_eq!(route_console_line(line, true, |_| false), command("cmd", tokens));
+    }
+
+    #[test_case::test_case("192.0.2.1"; "IPv4")]
+    #[test_case::test_case("2001:db8::1"; "IPv6")]
+    #[test_case::test_case("::ffff:192.0.2.1"; "mapped IPv4")]
+    fn host_ip_moderation_preserves_literal_reasons(ip: &str) {
+        use crate::unchained::modules::administration::BanDuration;
+        for (line, expected) in [
             (
-                "BaNByIP 192.0.2.1 permanent \"Rule violation\"",
-                &["banbyip", "192.0.2.1", "permanent", "Rule violation"][..],
+                format!(r#"BaNByIP {ip} PERMANENT "--" "Rule  #3" --help"#),
+                HostModeration::Ban {
+                    ip: ip.parse().unwrap(),
+                    duration: BanDuration::Permanent,
+                    reason: Some("-- Rule  #3 --help".into()),
+                },
             ),
-            ("UnbanByIP 192.0.2.1", &["unbanbyip", "192.0.2.1"][..]),
-            ("BaNHiStOrY \"Player One\"", &["banhistory", "Player One"][..]),
-            ("BanDetails abc", &["bandetails", "abc"][..]),
-            ("BanList", &["banlist"][..]),
+            (
+                format!(r#"UnbanByIP {ip} -- "Rule  #3""#),
+                HostModeration::Unban {
+                    ip: ip.parse().unwrap(),
+                    reason: Some("-- Rule  #3".into()),
+                },
+            ),
         ] {
             assert_eq!(
-                route_console_line(line, true, |_| false),
-                ConsoleRoute::HostModeration(tokens.iter().map(|token| (*token).into()).collect())
+                route_console_line(&line, true, |_| false),
+                ConsoleRoute::HostModeration(Ok(expected))
             );
-            assert_eq!(route_console_line(line, false, |_| false), ConsoleRoute::Native(line.into()));
+            assert_eq!(route_console_line(&line, false, |_| false), ConsoleRoute::Native(line));
         }
-        assert_eq!(
-            route_console_line("BanById abc permanent", true, |_| false),
-            command("cmd", &["BanById", "abc", "permanent"])
-        );
+    }
+
+    #[test_case::test_case("-- 192.0.2.1"; "unquoted terminator")]
+    #[test_case::test_case(r#""--" 192.0.2.1"#; "quoted terminator")]
+    #[test_case::test_case("--help"; "flag")]
+    #[test_case::test_case("example.test"; "hostname")]
+    #[test_case::test_case("192.0.2.0/24"; "subnet")]
+    #[test_case::test_case("192.0.2.1:7777"; "IPv4 with port")]
+    #[test_case::test_case("[2001:db8::1]:7777"; "IPv6 with port")]
+    fn host_ip_moderation_rejects_invalid_target(target: &str) {
+        for line in [format!("BanByIp {target} permanent"), format!("UnbanByIp {target}")] {
+            assert!(matches!(route_console_line(&line, true, |_| false), ConsoleRoute::HostModeration(Err(_))));
+        }
+    }
+
+    #[test_case::test_case("BanByIp 192.0.2.1 -- permanent"; "duration must not shift")]
+    #[test_case::test_case("BanByIp 192.0.2.1"; "missing duration")]
+    #[test_case::test_case("UnbanByIp"; "missing unban target")]
+    #[test_case::test_case(&format!("BanByIp 192.0.2.1 12 {}", "é".repeat(2049)); "overlong ban reason")]
+    #[test_case::test_case(&format!("UnbanByIp 192.0.2.1 {}", "é".repeat(2049)); "overlong unban reason")]
+    #[test_case::test_case("BanHistory"; "missing history query")]
+    #[test_case::test_case(r#"BanHistory """#; "empty history query")]
+    #[test_case::test_case(r#"BanHistory "  ""#; "blank history query")]
+    #[test_case::test_case(&format!("BanDetails {}", "é".repeat(257)); "overlong details query")]
+    #[test_case::test_case("BanList --"; "list takes no arguments")]
+    fn invalid_host_moderation_does_not_fall_through(line: &str) {
+        assert!(matches!(route_console_line(line, true, |_| false), ConsoleRoute::HostModeration(Err(_))));
+    }
+
+    #[test_case::test_case(r#"BaNHiStOrY "--" "Player  One""#, HostModeration::History("-- Player  One".into()); "literal history query")]
+    #[test_case::test_case("banhistory --", HostModeration::History("--".into()); "literal standalone terminator")]
+    #[test_case::test_case("BanDetails --help", HostModeration::Details("--help".into()); "literal details query")]
+    #[test_case::test_case("BanList", HostModeration::List; "list")]
+    fn host_reports_use_literal_queries(line: &str, expected: HostModeration) {
+        assert_eq!(route_console_line(line, true, |_| false), ConsoleRoute::HostModeration(Ok(expected)));
+        assert_eq!(route_console_line(line, false, |_| false), ConsoleRoute::Native(line.into()));
     }
 }
