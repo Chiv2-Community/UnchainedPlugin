@@ -46,7 +46,7 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
                 value,
                 metadata,
             },
-            self.index_of,
+            &*self.indexes,
         );
         state.pending.push_back(Pending { line, done });
         drop(state);

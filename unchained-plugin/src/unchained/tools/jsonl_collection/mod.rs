@@ -1,5 +1,5 @@
-//! A watched JSON Lines collection. `index_of: fn(&T) -> I` derives an index
-//! value from each record. Multiple records can have the same index value.
+//! A watched JSON Lines collection. `index_of` returns zero or more index values per record.
+//! Multiple records can have the same index value.
 //! Single-result queries prefer the last matching line; multi-result queries
 //! return matches in file order. A replacement establishes a new order and
 //! invalidates previously returned positions. Locally queued entries follow confirmed
@@ -20,7 +20,7 @@
 //!     max_line_bytes: 256,
 //!     ..Default::default()
 //! };
-//! let records = JsonlCollection::open_with_options("scores.jsonl", |score: &u32| *score, options)?;
+//! let records = JsonlCollection::open_with_options("scores.jsonl", |score: &u32| [*score], options)?;
 //! let position = records.insert(42)?.wait()?;
 //! assert_eq!(records.get_one(&42)?.unwrap().metadata, position);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -103,14 +103,19 @@ pub struct JsonlCollection<I, T> {
 }
 impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static> JsonlCollection<I, T> {
     /// Open with default options and wait for the initial load attempt.
-    pub fn open(path: impl AsRef<Path>, index_of: fn(&T) -> I) -> Result<Self, String> {
+    pub fn open<V: IntoIterator<Item = I> + 'static>(
+        path: impl AsRef<Path>,
+        index_of: fn(&T) -> V,
+    ) -> Result<Self, String> {
         Self::open_with_options(path, index_of, Default::default())
     }
-    /// Open with per-file limits and a fallback interval. `index_of` derives the index value for each record.
+    /// Index each record under every distinct value returned by `index_of`. A record with
+    /// no index values remains available by line and by unindexed queries. The extractor
+    /// must return the same index values whenever called with the same record.
     /// Setup errors are returned here; file load errors are reported by queries so the watcher can recover.
-    pub fn open_with_options(
+    pub fn open_with_options<V: IntoIterator<Item = I> + 'static>(
         path: impl AsRef<Path>,
-        index_of: fn(&T) -> I,
+        index_of: fn(&T) -> V,
         options: CollectionOptions,
     ) -> Result<Self, String> {
         Self::start(path, index_of, options, |_| Ok(()), |_, _, _, _| {}, true)
@@ -203,9 +208,9 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Clone + Send + 
 
 impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static> JsonlCollection<I, T> {
     /// Watches even an initially malformed file. Queries return the load error until repair.
-    pub(crate) fn start(
+    pub(crate) fn start<V: IntoIterator<Item = I>>(
         path: impl AsRef<Path>,
-        index_of: fn(&T) -> I,
+        indexes: impl Fn(&T) -> V + Send + Sync + 'static,
         options: CollectionOptions,
         validate: Validator<T>,
         observe: Observer<I, T>,
@@ -217,7 +222,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         }
         let inner = Arc::new(Inner {
             path,
-            index_of,
+            indexes: Box::new(move |v, emit| indexes(v).into_iter().for_each(emit)),
             validate,
             observe,
             wake: Default::default(),
@@ -235,6 +240,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
     }
 }
 
+type Indexer<I, T> = dyn Fn(&T, &mut dyn FnMut(I)) + Send + Sync;
 type Validator<T> = fn(&mut T) -> Result<(), &'static str>;
 // Previous snapshot, incoming records, replacement (rather than append), initial load.
 type Observer<I, T> = fn(&Snapshot<I, T>, &[JsonlEntry<T>], bool, bool);
@@ -248,7 +254,7 @@ struct CollectionState<I, T> {
 
 struct Inner<I, T> {
     path: PathBuf,
-    index_of: fn(&T) -> I,
+    indexes: Box<Indexer<I, T>>,
     validate: Validator<T>,
     observe: Observer<I, T>,
     wake: Arc<tokio::sync::Notify>,
@@ -274,25 +280,25 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         completed: Vec<Result<RecordPosition, InsertError>>,
     ) -> Result<(), String> {
         let full = force || self.state.read().load_error.is_some();
-        let startup = matches!(file, FileStamp::Unloaded);
+        let startup = file.initial_load();
         let update = file.read_changes(&self.path, self.options, self.last_position(), full, self.validate);
         if completed.is_empty() && matches!(update, Ok(file::Update::Unchanged)) {
             return Ok(());
         }
         let mut state = self.state.write();
         let n = state.pending.len();
-        let mut tail = state.snapshot.detach_pending(n, self.index_of).into_iter();
+        let mut tail = state.snapshot.detach_pending(n, &*self.indexes).into_iter();
         let loaded = match update {
             Ok(file::Update::Replace(entries)) => {
                 (self.observe)(&state.snapshot, &entries, true, startup);
                 let mut next = Snapshot::default();
-                next.extend(entries, self.index_of);
+                next.extend(entries, &*self.indexes);
                 state.snapshot = next;
                 Ok(())
             }
             Ok(file::Update::Append(entries)) => {
                 (self.observe)(&state.snapshot, &entries, false, false);
-                state.snapshot.extend(entries, self.index_of);
+                state.snapshot.extend(entries, &*self.indexes);
                 Ok(())
             }
             Ok(file::Update::Unchanged) => Ok(()),
@@ -317,7 +323,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         }
         for mut entry in tail {
             entry.metadata = state.project(entry.metadata.byte_length);
-            state.snapshot.push(entry, self.index_of);
+            state.snapshot.push(entry, &*self.indexes);
         }
         loaded
     }

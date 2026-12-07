@@ -46,27 +46,53 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
             .flatten()
             .map(|&n| &self.entries[n])
     }
-    pub(super) fn extend(&mut self, entries: Vec<JsonlEntry<T>>, index_of: fn(&T) -> I) {
+    /// Values newly present in a replacement, in incoming order. Identity is
+    /// caller-defined; each previous occurrence accounts for one incoming occurrence.
+    pub(crate) fn additions<'a, K: Eq + Hash + 'a>(
+        &'a self,
+        incoming: impl Iterator<Item = &'a T> + 'a,
+        identity: impl Fn(&'a T) -> K + 'a,
+    ) -> impl Iterator<Item = &'a T> + 'a {
+        let mut counts = HashMap::new();
+        for entry in &self.entries {
+            *counts.entry(identity(&entry.value)).or_insert(0usize) += 1;
+        }
+        incoming.filter(move |value| match counts.get_mut(&identity(value)) {
+            Some(n) if *n > 0 => {
+                *n -= 1;
+                false
+            }
+            _ => true,
+        })
+    }
+    pub(super) fn extend(&mut self, entries: Vec<JsonlEntry<T>>, indexes: &super::Indexer<I, T>) {
         for entry in entries {
-            self.push(entry, index_of);
+            self.push(entry, indexes);
         }
     }
-    pub(super) fn push(&mut self, entry: JsonlEntry<T>, index_of: fn(&T) -> I) {
-        self.by_index
-            .entry(index_of(&entry.value))
-            .or_default()
-            .push(self.entries.len());
+    pub(super) fn push(&mut self, entry: JsonlEntry<T>, indexes: &super::Indexer<I, T>) {
+        let line = self.entries.len();
+        indexes(&entry.value, &mut |index| {
+            let rows = self.by_index.entry(index).or_default();
+            if rows.last() != Some(&line) {
+                rows.push(line);
+            }
+        });
         self.entries.push(entry);
     }
-    pub(super) fn detach_pending(&mut self, n: usize, index_of: fn(&T) -> I) -> Vec<JsonlEntry<T>> {
+    pub(super) fn detach_pending(&mut self, n: usize, indexes: &super::Indexer<I, T>) -> Vec<JsonlEntry<T>> {
         let tail = self.entries.split_off(self.entries.len() - n);
         for entry in tail.iter().rev() {
-            let index = index_of(&entry.value);
-            let rows = self.by_index.get_mut(&index).unwrap();
-            rows.pop();
-            if rows.is_empty() {
-                self.by_index.remove(&index);
-            }
+            indexes(&entry.value, &mut |index| {
+                if let Some(rows) = self.by_index.get_mut(&index) {
+                    if rows.last() == Some(&entry.metadata.line_index) {
+                        rows.pop();
+                    }
+                    if rows.is_empty() {
+                        self.by_index.remove(&index);
+                    }
+                }
+            });
         }
         tail
     }
