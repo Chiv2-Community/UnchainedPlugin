@@ -1,5 +1,6 @@
 use super::{
     file::{copy_bytes, ends_with_newline, open_data_file, open_lock, sync_parent, FileIdentity},
+    has_lock_suffix,
     pending::{check, position, Pending},
     CollectionData, FileStamp, JsonlCollection, JsonlEntry, RecordPosition, Snapshot,
 };
@@ -244,7 +245,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         let source = &self.path;
         let dest = std::path::absolute(destination)?;
         for path in [source, &dest] {
-            if path.file_name().is_none() || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lock")) {
+            if path.file_name().is_none_or(has_lock_suffix) {
                 return Err(io::Error::other("expected a data file, not a directory or sidecar path").into());
             }
         }

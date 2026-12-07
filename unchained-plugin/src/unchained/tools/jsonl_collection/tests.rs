@@ -824,6 +824,10 @@ fn empty_selection_does_not_create_an_archive() {
 #[test_case("records"; "same path")]
 #[test_case("alias"; "hard link")]
 #[test_case("absent/archive"; "missing archive directory")]
+#[test_case("archive.lock"; "lock suffix")]
+#[test_case("archive.LoCk"; "mixed case lock suffix")]
+#[test_case(".lock"; "whole lock filename")]
+#[test_case(".LoCk"; "whole mixed case lock filename")]
 fn rejected_rotation_preserves_source(dest: &str) {
     with_records(b"2\n", Default::default(), |c, path| {
         fs::hard_link(path, path.with_file_name("alias")).unwrap();
