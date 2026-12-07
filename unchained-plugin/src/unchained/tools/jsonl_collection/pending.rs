@@ -88,7 +88,7 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
         }
         // With equivalence, only the locked worker can decide whether this insert needs space.
         if self.policy.equivalent.is_none() {
-            let required = if self.policy.rotation.is_some() || state.pending.len() != state.pending_inserts {
+            let required = if self.policy.rotation.is_some() || state.pending.len() != state.snapshot.pending().len() {
                 // An older edit can change bytes and whether earlier inserts fit.
                 position(None, false, line.len() as u64)
             } else {
@@ -108,7 +108,6 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
         );
         let mut progress = self.progress.lock();
         state.pending.push_back(Pending::Insert { line, decoded });
-        state.pending_inserts += 1;
         // If the worker exited during indexing, return a disconnected receipt.
         progress.enqueue(Completion::Insert(done));
         drop(progress);
@@ -287,8 +286,7 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
     fn confirmed_equivalent(&self, pending_index: usize, appended: &Snapshot<I, Arc<T>>) -> Option<RecordPosition> {
         let equivalent = self.policy.equivalent?;
         let state = self.state.read();
-        let entries = state.snapshot.entries();
-        let value = &entries[entries.len() - state.pending_inserts + pending_index].value;
+        let value = &state.snapshot.pending()[pending_index].value;
         let mut found = None;
         (self.indexes)(value, &mut |index| {
             if found.is_none() {
