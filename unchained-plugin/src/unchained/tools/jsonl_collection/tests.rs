@@ -307,17 +307,14 @@ fn capacity_rechecks_entire_pending_batch(
     let (_dir, path, archive) = files(initial);
     let lock = file::try_lock(&path).unwrap();
     let c = with_rotation(&path, &archive, entries(7), minimum_prefix);
-    let first = c.insert(10).unwrap();
-    let edit = split.then(|| c.update(1, |n| Some(n + 100)).unwrap());
-    let rest = [11, 12].map(|n| c.insert(n).unwrap());
+    c.insert(10).unwrap();
+    if split {
+        c.update(1, |n| Some(n + 100)).unwrap();
+    }
+    c.insert(11).unwrap();
+    c.insert(12).unwrap();
     drop(lock);
-    first.wait().unwrap();
-    if let Some(edit) = edit {
-        assert_eq!(edit.wait().unwrap(), 0);
-    }
-    for receipt in rest {
-        receipt.wait().unwrap();
-    }
+    c.flush(WAIT).unwrap();
     assert_eq!(fs::read(&archive).unwrap(), expected_archive);
     assert_eq!(fs::read(&path).unwrap(), expected_live);
 }

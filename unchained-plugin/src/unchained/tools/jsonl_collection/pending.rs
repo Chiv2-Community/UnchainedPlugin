@@ -131,30 +131,28 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: Serialize + DeserializeOwned + Sen
 }
 impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
     pub(super) fn sync_pass(&self, file: &mut FileStamp, force: bool) -> Pass {
-        let run: Vec<_> = {
-            let progress = self.progress.lock();
-            let queue = &progress.pending;
-            // Take one edit or the entire leading insert run.
-            let n = queue
-                .iter()
-                .position(|op| matches!(**op, Pending::Update { .. }))
-                .unwrap_or(queue.len());
-            queue.iter().take(n.max(1)).cloned().collect()
-        };
-        let Some(first) = run.first() else {
-            let _ = self.refresh(file, force);
-            return self.next_pass();
-        };
-        let guard = file::try_lock(&self.path);
+        let first = self.progress.lock().pending.front().cloned();
+        let work = first.map(|op| (op, file::try_lock(&self.path)));
         // Read even if another writer holds the lock; refresh under it if we acquired it.
         if self.refresh(file, force).is_err() {
             return Pass::Idle;
         }
+        let Some((first, guard)) = work else {
+            return self.next_pass();
+        };
         if guard.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock) {
             return Pass::Busy;
         }
         match first.as_ref() {
             Pending::Insert { .. } => {
+                let run: Vec<_> = self
+                    .progress
+                    .lock()
+                    .pending
+                    .iter()
+                    .take_while(|op| matches!(op.as_ref(), Pending::Insert { .. }))
+                    .cloned()
+                    .collect();
                 let completed = match &guard {
                     Err(e) => (0..run.len())
                         .map(|_| Err(InsertError::Rejected(e.to_string())))
