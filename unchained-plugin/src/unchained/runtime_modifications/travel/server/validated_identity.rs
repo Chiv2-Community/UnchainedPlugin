@@ -13,7 +13,7 @@ use std::{cell::RefCell, time::{Duration, Instant}};
 use unchained_sdk::Chivalry2::{
     Engine::{
         AActor, AGameMode, AGameModeBase, APlayerController, FString, FUniqueNetIdRepl, FWeakObjectPtr,
-        GUObjectArray, TArray, UObject, UObjectType, UPlayer,
+        GUObjectArray, TArray, UNetConnection, UObject, UObjectType, UPlayer,
     },
     TBL::{ATBLPlayerController, ATBLPlayerState},
 };
@@ -119,8 +119,11 @@ pub(super) unsafe fn authorize_login(
     controller
 }
 
-pub(super) unsafe fn check_admission(options: *const FString, phase: AdmissionCheck, peer: Option<std::net::IpAddr>) -> Result<VerifiedAccount, String> {
-    use crate::unchained::features::administration::bans;
+pub(super) unsafe fn verify_admission(options: *const FString) -> Result<VerifiedAccount, String> {
+    unsafe { check_admission(options, AdmissionCheck::Verify) }
+}
+
+unsafe fn check_admission(options: *const FString, phase: AdmissionCheck) -> Result<VerifiedAccount, String> {
     use server_browser_client_sdk::admission::AdmissionError;
     let options = unsafe { options.as_ref() }
         .ok_or("Missing login options")?
@@ -137,10 +140,7 @@ pub(super) unsafe fn check_admission(options: *const FString, phase: AdmissionCh
         .ok_or(AUTH_UNAVAILABLE)?
         .admissions()
         .map_err(|_| AUTH_UNAVAILABLE)?;
-    let account = server::check(fields, lease, phase)?;
-    drop(registration);
-    bans::check_verified(&account, peer)?;
-    Ok(account)
+    server::check(fields, lease, phase).map_err(String::from)
 }
 
 struct IdentityRpcAudit {
@@ -175,9 +175,8 @@ impl IdentityRpcAudit {
 }
 
 unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result<OnlinePlayerId, String> {
-    use crate::unchained::tools::peer_address;
-    let peer = unsafe { peer_address::connection_ip(player) }.ok_or("Missing network connection")?;
-    let account = unsafe { check_admission(options, AdmissionCheck::Consume, Some(peer)) }?;
+    unsafe { UNetConnection::from_ptr(player) }.ok_or("Missing network connection")?;
+    let account = unsafe { check_admission(options, AdmissionCheck::Consume) }?;
     let identity = Playfab::with(|playfab| unsafe { playfab.get_identity() })
         .ok_or("PlayFab identity interface unavailable")?;
     unsafe { identity.create_playfab_player_id(account.as_str()) }

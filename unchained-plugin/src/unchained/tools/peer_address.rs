@@ -1,17 +1,12 @@
 //! Read and normalize network peer addresses.
 use std::net::{IpAddr, SocketAddr};
-use unchained_sdk::Chivalry2::Engine::{FString, UIpConnection, UObjectType, UPlayer};
+use unchained_sdk::Chivalry2::Engine::FString;
 
 /// # Safety
 /// A non-null address must point to the live PreLogin address string.
 pub(crate) unsafe fn prelogin_ip(address: *const FString) -> Option<IpAddr> {
     let address = unsafe { address.as_ref() }?.copy_to_string_bounded(128).ok()?;
     parse_ip(&address)
-}
-
-pub(crate) unsafe fn connection_ip(player: *mut UPlayer) -> Option<IpAddr> {
-    let connection = unsafe { UIpConnection::from_ptr(player) }?;
-    parse_ip(&unsafe { connection.remote_addr.as_ref()?.to_native_string(false) })
 }
 
 fn parse_ip(address: &str) -> Option<IpAddr> {

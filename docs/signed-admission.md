@@ -159,9 +159,11 @@ must use fresh registration UUIDs.
 The host verifies signed admissions locally. Backend ban policy belongs to the
 challenge issuer; the host does not query the backend banlist during login.
 
-`PreLogin` and `Login` check the ban list against the verified PlayFab subject and server-observed peer IP. An active
-ban or unavailable ban state rejects the login. `--no-validate-players`
-skips the account check; IP bans still apply at both stages.
+`PreLogin` checks the ban list against the verified PlayFab subject and
+server-observed peer IP. An active ban or unavailable ban state rejects the
+connection. With `--no-validate-players`, only IP bans apply. `Login` still
+consumes signed admission but does not recheck the ban list; changes after
+`PreLogin` apply to subsequent admission attempts.
 
 By default the file is `<saved_dir>\unchained\hosting\ban-list.jsonl`, where
 `<saved_dir>` is `%LOCALAPPDATA%\Chivalry 2\Saved` or `Saved_<suffix>` under
