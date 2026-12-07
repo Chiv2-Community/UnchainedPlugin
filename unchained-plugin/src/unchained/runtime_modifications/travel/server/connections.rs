@@ -33,9 +33,7 @@ pub(crate) unsafe fn pre_login_detour(
     error_message: *mut FString,
 ) {
     strace!("Entering PreLogin admission check");
-    let peer = unsafe { address.as_ref() }
-        .and_then(|addr| addr.copy_to_string_bounded(128).ok())
-        .and_then(|addr| peer_address::parse_ip(&addr));
+    let peer = unsafe { peer_address::prelogin_ip(address) };
     #[cfg(feature = "server_registration")]
     let admission = if cli_args().no_validate_players {
         bans::check_peer(peer)

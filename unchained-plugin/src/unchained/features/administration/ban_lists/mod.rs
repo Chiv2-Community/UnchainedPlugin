@@ -6,21 +6,33 @@ mod tests;
 
 use crate::unchained::tools::jsonl_collection::{CollectionOptions, JsonlCollection, JsonlEntry, Snapshot};
 use chrono::{DateTime, Utc};
-use itertools::Itertools;
 use model::{Ban, BanKey};
-use std::{net::IpAddr, path::PathBuf, time::Duration};
+use std::{collections::HashSet, net::IpAddr, path::PathBuf, time::Duration};
 
 pub const NAME: &str = "ban-list.jsonl";
 fn log_ban_changes(old: &Snapshot<BanKey, Ban>, incoming: &[JsonlEntry<Ban>], replace: bool, startup: bool) {
     let bans = incoming.iter().map(|entry| &entry.value);
     if startup {
-        let players = bans.filter_map(|ban| ban.offender.player_key()).unique().count();
+        let players = unique_player_count(bans);
         sinfo!("Loaded {} ban records for {players} unique players", incoming.len());
     } else if replace {
         old.additions(bans, Ban::record_id).for_each(log_added);
     } else {
         bans.for_each(log_added);
     }
+}
+
+fn unique_player_count<'a>(bans: impl Iterator<Item = &'a Ban>) -> usize {
+    let mut accounts = HashSet::new();
+    let mut addresses = HashSet::new();
+    for ban in bans {
+        if let Some(id) = ban.offender.playfab_id.as_deref() {
+            accounts.insert(id);
+        } else if let Some(ip) = ban.offender.ip_address {
+            addresses.insert(ip.to_canonical());
+        }
+    }
+    accounts.len() + addresses.len()
 }
 
 fn log_added(ban: &Ban) {
