@@ -29,7 +29,19 @@ pub(crate) fn shutdown() {
     drop(store);
 }
 
-pub(crate) fn check(account: Option<&str>, peer: Option<IpAddr>) -> Result<(), String> {
+pub(crate) fn check_peer(peer: Option<IpAddr>) -> Result<(), String> {
+    check(None, peer)
+}
+
+#[cfg(feature = "server_registration")]
+pub(crate) fn check_verified(
+    account: &crate::unchained::features::auth::server::VerifiedAccount,
+    peer: Option<IpAddr>,
+) -> Result<(), String> {
+    check(Some(account.as_str()), peer)
+}
+
+fn check(account: Option<&str>, peer: Option<IpAddr>) -> Result<(), String> {
     let peer = peer.ok_or("Missing network peer address")?;
     let store = STORE.lock().map_err(|_| UNAVAILABLE)?;
     let store = store.as_ref().ok_or(UNAVAILABLE)?;

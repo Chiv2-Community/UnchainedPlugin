@@ -179,7 +179,7 @@ pub(super) unsafe fn check_admission(options: *const FString, phase: AdmissionCh
         .map_err(|_| AUTH_UNAVAILABLE)?;
     let account = server::check(fields, lease, phase)?;
     drop(registration);
-    bans::check(Some(account.as_str()), peer)?;
+    bans::check_verified(&account, peer)?;
     Ok(account)
 }
 

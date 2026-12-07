@@ -1,6 +1,6 @@
 //! Shared host-local account and IP bans. Admission performs no filesystem I/O.
-pub mod model;
-pub mod render;
+mod model;
+mod render;
 #[cfg(test)]
 mod tests;
 
@@ -14,7 +14,7 @@ pub const NAME: &str = "ban-list.jsonl";
 fn log_ban_changes(old: &Snapshot<BanKey, Ban>, incoming: &[JsonlEntry<Ban>], replace: bool, startup: bool) {
     let bans = incoming.iter().map(|entry| &entry.value);
     if startup {
-        let players = bans.filter_map(|ban| ban.indexes().next()).unique().count();
+        let players = bans.filter_map(|ban| ban.offender.player_key()).unique().count();
         sinfo!("Loaded {} ban records for {players} unique players", incoming.len());
     } else if replace {
         old.additions(bans, Ban::record_id).for_each(log_added);
