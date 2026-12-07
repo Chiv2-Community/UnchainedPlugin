@@ -383,18 +383,18 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             .map(|e| e.metadata)
     }
     fn refresh(&self, file: &mut FileStamp, force: bool) -> Result<(), String> {
-        self.reconcile(file, force, None)
+        self.reconcile(file, force, Vec::new())
     }
     fn reconcile(
         &self,
         file: &mut FileStamp,
         force: bool,
-        completed: Option<Result<RecordPosition, InsertError>>,
+        completed: Vec<Result<RecordPosition, InsertError>>,
     ) -> Result<(), String> {
         let full = force || self.state.read().load_error.is_some();
         let startup = file.initial_load();
         let update = file.read_changes(&self.path, self.options, self.last_position(), full, self.validate);
-        if completed.is_none() && matches!(update, Ok(file::Update::Unchanged)) {
+        if completed.is_empty() && matches!(update, Ok(file::Update::Unchanged)) {
             return Ok(());
         }
         let mut state = self.state.write();
@@ -423,7 +423,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         };
         state.load_error = loaded.as_ref().err().cloned();
         state.needs_separator = file.needs_separator();
-        if let Some(result) = completed {
+        for result in completed {
             let Some(Pending::Insert { done, .. }) = state.pending.pop_front() else {
                 unreachable!("completed insert must be the first queued write");
             };

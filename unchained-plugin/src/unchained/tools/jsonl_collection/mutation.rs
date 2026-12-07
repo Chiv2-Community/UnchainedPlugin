@@ -4,14 +4,10 @@ use std::{
     fs::File,
     io::{self, Write},
 };
-/// Reconciled source protected by its sidecar lock.
-pub(super) struct LockedWrite<'a, I, T> {
-    pub(super) data: &'a CollectionData<I, T>,
-    pub(super) stamp: &'a mut FileStamp,
-}
 impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
     pub(super) fn rewrite_matches(
         &self,
+        stamp: &mut FileStamp,
         index: &I,
         edit: impl Fn(&T) -> Result<Option<Vec<u8>>, String>,
     ) -> Result<usize, String> {
@@ -26,7 +22,12 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         }
         let count = edits.len();
         if count != 0 {
-            self.rewrite(edits)?;
+            let result = self.rewrite(edits);
+            // Replacement or directory sync can fail after publication. Read before
+            // completing the receipt or allowing the next queued write.
+            let refreshed = self.refresh(stamp, result.is_err());
+            result?;
+            refreshed.map_err(|e| format!("update not confirmed: {e}"))?;
         }
         Ok(count)
     }
@@ -52,11 +53,12 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                 return Err(io::Error::other("JSONL file exceeds size limit"));
             }
             io::copy(&mut input, &mut output)?;
+            drop(input);
             output.as_file().sync_all()?;
             output.persist(&self.path)?;
-            Ok(())
+            super::file::sync_parent(self.path.parent().expect("absolute path"))
         };
-        rewrite().map_err(|e| e.to_string())
+        rewrite().map_err(|e| format!("update not confirmed: {e}"))
     }
 }
 struct Edit {
