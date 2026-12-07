@@ -40,15 +40,13 @@ pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + 
         let shared = &worker.shared;
         let wake = shared.wake.clone();
         let rescan = Arc::new(AtomicBool::new(false));
-        let file_event = Arc::new(AtomicBool::new(false));
         let mut watcher = None;
         let mut ready = Some(ready);
         loop {
             let pass = block_in_place(|| {
-                file_event.store(false, Ordering::Release);
                 let force = rescan.swap(false, Ordering::AcqRel);
                 if force || watcher.is_none() {
-                    watcher = watch_file(&shared.path, wake.clone(), rescan.clone(), file_event.clone()).ok();
+                    watcher = watch_file(&shared.path, wake.clone(), rescan.clone()).ok();
                 }
                 let mut file = shared.file.lock();
                 shared.sync_pass(&mut file, force)
@@ -58,14 +56,6 @@ pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + 
             }
             match pass {
                 Pass::More => tokio::task::yield_now().await,
-                Pass::LoadFailed => {
-                    let _ = tokio::time::timeout(interval, async {
-                        while !file_event.load(Ordering::Acquire) {
-                            wake.notified().await;
-                        }
-                    })
-                    .await;
-                }
                 Pass::Busy | Pass::Idle => {
                     let delay = if matches!(pass, Pass::Busy) {
                         Duration::from_millis(100)
@@ -118,12 +108,7 @@ impl<I, T> Drop for WorkerExit<I, T> {
     }
 }
 
-fn watch_file(
-    path: &Path,
-    wake: Arc<Notify>,
-    failed: Arc<AtomicBool>,
-    file_event: Arc<AtomicBool>,
-) -> notify::Result<notify::RecommendedWatcher> {
+fn watch_file(path: &Path, wake: Arc<Notify>, failed: Arc<AtomicBool>) -> notify::Result<notify::RecommendedWatcher> {
     use notify::Watcher;
     let parent = path.parent().expect("absolute file path");
     fs::create_dir_all(parent)?;
@@ -137,7 +122,6 @@ fn watch_file(
             }
             _ => failed.store(true, Ordering::Release),
         }
-        file_event.store(true, Ordering::Release);
         wake.notify_one();
     })?;
     watcher.watch(parent, notify::RecursiveMode::NonRecursive)?;

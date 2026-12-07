@@ -159,36 +159,6 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         drop(progress);
         Ok(f(&state.snapshot))
     }
-    /// Publish an insert in memory and enqueue it for the background writer. No file I/O.
-    /// Pending entries follow confirmed records; their positions can change on refresh.
-    /// Keep the collection alive and wait on the receipt when durability matters.
-    /// Dropping the collection cancels outstanding work; a crash can lose pending entries.
-    pub fn insert(&self, mut value: T) -> Result<InsertReceipt, InsertError>
-    where
-        T: Serialize,
-    {
-        (self.inner.validate)(&mut value).map_err(|e| InsertError::Rejected(e.into()))?;
-        self.inner.enqueue(value)
-    }
-    /// Queue an edit of all confirmed matches. The edit runs on the writer
-    /// against the latest locked file, after any earlier queued writes.
-    /// Returning `None` leaves a record unchanged. Do not reenter the collection.
-    pub fn update(
-        &self,
-        index: I,
-        edit: impl Fn(&T) -> Option<T> + Send + Sync + 'static,
-    ) -> Result<UpdateReceipt, String>
-    where
-        T: Serialize,
-    {
-        let validate = self.inner.validate;
-        let options = self.inner.options;
-        self.inner.enqueue_update(index, move |value| {
-            let Some(mut value) = edit(value) else { return Ok(None) };
-            validate(&mut value)?;
-            options.encode(&value).map(Some).map_err(|e| e.to_string())
-        })
-    }
     /// Whether any writes are waiting for confirmation.
     pub fn has_pending_writes(&self) -> bool {
         !self.inner.progress.lock().pending.is_empty()
