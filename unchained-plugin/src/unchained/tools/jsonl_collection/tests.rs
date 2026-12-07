@@ -840,6 +840,19 @@ fn rejected_rotation_preserves_source(dest: &str) {
 }
 
 #[test]
+fn invalid_rotation_destination_is_rejected_before_locking_or_selection() {
+    with_records(b"2\n", Default::default(), |c, path| {
+        let mut called = false;
+        let result = c.rotate(path.with_file_name(".lock"), |_| {
+            called = true;
+            false
+        });
+        assert!(matches!(result, Err(RotateError::Rejected(_))));
+        assert_eq!((path.with_added_extension("lock").exists(), called), (false, false));
+    });
+}
+
+#[test]
 fn pending_insert_is_visible_and_rebased_after_a_competing_append() {
     with_records(b"1\n", Default::default(), |c, path| {
         let lock = file::try_lock(path).unwrap();
