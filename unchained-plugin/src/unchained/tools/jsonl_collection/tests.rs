@@ -1165,11 +1165,14 @@ fn lost_snapshot_requires_repair(contents: Option<&[u8]>) {
             Some(bytes) => fs::write(path, bytes).unwrap(),
         }
         eventually(|| c.get_by_line(0).is_err());
+        let edit = c.update(1, |_| Some(2)).unwrap();
         tempfile::NamedTempFile::new_in(path.parent().unwrap())
             .unwrap()
             .persist(path)
             .unwrap();
-        eventually(|| matches!(c.get_by_line(0), Ok(None)));
+        c.flush(WAIT).unwrap();
+        assert_eq!(edit.wait(), Ok(0));
+        assert_eq!(c.get_by_line(0), Ok(None));
     });
 }
 

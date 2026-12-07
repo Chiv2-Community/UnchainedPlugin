@@ -50,45 +50,44 @@ pub(super) enum Pass {
     Idle,
     More,
     Busy,
-    LoadFailed,
 }
-impl<I: Hash + Eq, T> CollectionState<I, T> {
-    pub(super) fn project(&self, len: u64) -> RecordPosition {
-        let last = self.snapshot.entries().last();
-        position(
-            last.map(|e| e.metadata),
-            self.needs_separator && last.is_some_and(|e| !e.pending),
-            len,
-        )
-    }
-}
-impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
-    pub(super) fn enqueue(&self, value: T) -> Result<InsertReceipt, InsertError>
-    where
-        T: Serialize,
-    {
-        let line = self.options.encode(&value)?;
-        let decoded = file::decode(&line, self.validate).map_err(InsertError::Rejected)?;
+impl<I: Hash + Eq + Send + Sync + 'static, T: Serialize + DeserializeOwned + Send + Sync + 'static>
+    JsonlCollection<I, T>
+{
+    /// Publish an insert in memory and enqueue it for the background writer. No file I/O.
+    /// Pending entries follow confirmed records; their positions can change on refresh.
+    /// Keep the collection alive and wait on the receipt when durability matters.
+    /// Dropping the collection cancels outstanding work; a crash can lose pending entries.
+    pub fn insert(&self, mut value: T) -> Result<InsertReceipt, InsertError> {
+        let data = &self.inner;
+        (data.validate)(&mut value).map_err(|e| InsertError::Rejected(e.into()))?;
+        let line = data.options.encode(&value)?;
+        let decoded = file::decode(&line, data.validate).map_err(InsertError::Rejected)?;
         // Keep the original queued value for lookups; use decoded values as append candidates.
-        let decoded = self.policy.equivalent.map(|_| decoded);
-        let mut state = self.state.write();
-        let metadata = state.project(line.len() as u64);
+        let decoded = data.policy.equivalent.map(|_| decoded);
+        let mut state = data.state.write();
+        let last = state.snapshot.entries().last();
+        let metadata = position(
+            last.map(|e| e.metadata),
+            state.needs_separator && last.is_some_and(|e| !e.pending),
+            line.len() as u64,
+        );
         let queued = {
-            let progress = self.progress.lock();
+            let progress = data.progress.lock();
             progress.check_queue().map_err(InsertError::Rejected)?;
-            if let Some(e) = progress.load_error.as_ref().filter(|_| self.policy.rotation.is_none()) {
+            if let Some(e) = progress.load_error.as_ref().filter(|_| data.policy.rotation.is_none()) {
                 return Err(InsertError::Rejected(e.clone()));
             }
             progress.pending.len()
         };
         // An older edit can change bytes and whether earlier inserts fit.
-        if self.policy.equivalent.is_none() {
-            let required = if self.policy.rotation.is_some() || queued != state.snapshot.pending().len() {
+        if data.policy.equivalent.is_none() {
+            let required = if data.policy.rotation.is_some() || queued != state.snapshot.pending().len() {
                 position(None, false, line.len() as u64)
             } else {
                 metadata
             };
-            check(self.options, required)?;
+            check(data.options, required)?;
         }
         let (done, result) = mpsc::channel();
         state.snapshot.push(
@@ -97,34 +96,40 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
                 value,
                 metadata,
             },
-            &*self.indexes,
+            &*data.indexes,
         );
         // Do not hold the progress mutex across the caller's indexer.
-        self.progress.lock().enqueue(Pending::Insert { line, decoded, done });
-        drop(state);
-        self.wake.notify_one();
+        data.progress
+            .lock()
+            .enqueue(Pending::Insert { line, decoded, done }, &data.wake);
         Ok(InsertReceipt { result })
     }
 
-    pub(super) fn enqueue_update(
+    /// Queue an edit of all confirmed matches. The edit runs on the writer
+    /// against the latest locked file, after any earlier queued writes.
+    /// Returning `None` leaves a record unchanged. Do not reenter the collection.
+    pub fn update(
         &self,
         index: I,
-        edit: impl Fn(&T) -> Result<Option<Vec<u8>>, String> + Send + Sync + 'static,
+        edit: impl Fn(&T) -> Option<T> + Send + Sync + 'static,
     ) -> Result<UpdateReceipt, String> {
+        let validate = self.inner.validate;
+        let options = self.inner.options;
+        let edit = Box::new(move |value: &T| {
+            let Some(mut value) = edit(value) else { return Ok(None) };
+            validate(&mut value)?;
+            options.encode(&value).map(Some).map_err(|e| e.to_string())
+        });
         let (done, result) = mpsc::channel();
         // Serialize enqueues with pending snapshot publication to preserve FIFO order.
-        let _state = self.state.write();
-        let mut progress = self.progress.lock();
+        let _state = self.inner.state.write();
+        let mut progress = self.inner.progress.lock();
         progress.check_queue()?;
-        progress.enqueue(Pending::Update {
-            index,
-            edit: Box::new(edit),
-            done,
-        });
-        self.wake.notify_one();
+        progress.enqueue(Pending::Update { index, edit, done }, &self.inner.wake);
         Ok(UpdateReceipt { result })
     }
-
+}
+impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
     pub(super) fn sync_pass(&self, file: &mut FileStamp, force: bool) -> Pass {
         let run: Vec<_> = {
             let progress = self.progress.lock();
@@ -137,16 +142,13 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
             queue.iter().take(n.max(1)).cloned().collect()
         };
         let Some(first) = run.first() else {
-            return if self.refresh(file, force).is_ok() {
-                Pass::Idle
-            } else {
-                Pass::LoadFailed
-            };
+            let _ = self.refresh(file, force);
+            return self.next_pass();
         };
         let guard = file::try_lock(&self.path);
         // Read even if another writer holds the lock; refresh under it if we acquired it.
         if self.refresh(file, force).is_err() {
-            return Pass::LoadFailed;
+            return Pass::Idle;
         }
         if guard.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock) {
             return Pass::Busy;
@@ -178,7 +180,7 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
                 self.updated.notify_all();
             }
         }
-        self.after_write()
+        self.next_pass()
     }
 
     fn append_run(
@@ -264,11 +266,9 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
         (!completed.is_empty()).then_some(completed)
     }
 
-    fn after_write(&self) -> Pass {
+    fn next_pass(&self) -> Pass {
         let progress = self.progress.lock();
-        if progress.load_error.is_some() {
-            Pass::LoadFailed
-        } else if progress.pending.is_empty() {
+        if progress.load_error.is_some() || progress.pending.is_empty() {
             Pass::Idle
         } else {
             Pass::More
@@ -309,10 +309,14 @@ impl<I, T> Progress<I, T> {
         }
         Ok(())
     }
-    fn enqueue(&mut self, write: Pending<I, T>) {
+    fn enqueue(&mut self, write: Pending<I, T>, wake: &tokio::sync::Notify) {
         if !self.stopped {
             if self.pending.is_empty() {
                 self.write_error = None;
+                // A failed load waits for a file event or fallback check.
+                if self.load_error.is_none() {
+                    wake.notify_one();
+                }
             }
             self.pending.push_back(Arc::new(write));
         }
