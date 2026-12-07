@@ -6,3 +6,5 @@ pub mod playable_listen;
 pub mod server_init;
 #[cfg(feature = "server_registration")]
 mod admin_bans;
+#[cfg(feature = "server_registration")]
+pub(crate) mod permissions;

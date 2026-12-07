@@ -58,7 +58,7 @@ pub struct ATBLPlayerState {
     pub online_inventory_refreshed: [u8; 0x10],    // 0x0498
 
     pub current_match_level_up_results: TArray<[u8; 0x20]>, // 0x04A8 (FLevelUpResult)
-    pub online_account: [u8; 0xB8],                         // 0x04B8 (FTBLOnlineAccount)
+    pub online_account: super::TBLOnlineAccount::FTBLOnlineAccount, // 0x04B8
 
     pub death_time: f32,                   // 0x0570
     pub padding_0: [u8; 0x4],              // 0x0574

@@ -279,6 +279,19 @@ impl HostModeration {
     }
 }
 
+#[cfg(feature = "server_registration")]
+use crate::unchained::modules::commands::declare_commands;
+
+#[cfg(feature = "server_registration")]
+declare_commands! {
+    pub enum RoleCommand {
+        #[command(name = "add-role", role = "superadmin")]
+        Add { role: String, playfabid: String },
+        #[command(name = "remove-role", role = "superadmin")]
+        Remove { role: String, playfabid: String },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

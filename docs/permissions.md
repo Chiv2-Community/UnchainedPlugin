@@ -1,0 +1,48 @@
+# Host-managed permissions
+
+Hosts with signed admission support use local role grants in place of PlayFab
+role attributes. The default file is
+`%LOCALAPPDATA%\Chivalry 2\unchained\hosting\permissions.json`. Use
+`--permissions-file <path>` to override it.
+
+## Role assignments
+
+Seed the first privileged account by editing `permissions.json`:
+
+```json
+{
+  "user_roles": {
+    "ABC123": ["superadmin"],
+    "DEF456": ["limitedadmin"]
+  },
+  "role_inheritence": {
+    "superadmin": ["admin"],
+    "admin": ["limitedadmin"],
+    "dev": ["superadmin"]
+  }
+}
+```
+
+Keys in `user_roles` are verified PlayFab IDs. A missing entry grants no roles.
+With `--no-validate-players`, the host grants no remote roles.
+
+## Role inheritance
+
+The plugin writes the default `role_inheritence` map above when it is missing.
+An explicit map replaces the defaults; `{}` disables inheritance. Each entry
+requires an array of role names. Inheritance is transitive, and cycles stop once
+no new roles can be added. The plugin applies the map at login, on reload, and
+when checking role commands.
+
+## Role commands
+
+Players with the effective `superadmin` role can use
+`!add-role <role-name> <playfabid>` and `!remove-role <role-name> <playfabid>`
+in game chat. By default, `dev` inherits `superadmin`. These commands are not
+broadcast.
+
+Server console and RCON can run `add-role` and `remove-role` without the `!`
+prefix or a player role. Use either to seed the first privileged account.
+
+Commands lock a sibling `.lock` file and replace `permissions.json` atomically.
+Running hosts pick up file edits, including for connected players.

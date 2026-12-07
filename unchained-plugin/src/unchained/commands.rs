@@ -90,6 +90,13 @@ pub fn spawn_cli_handler() {
         let mut buffer = String::new();
 
         while input_source.read_line(&mut buffer).is_ok_and(|count| count != 0) {
+            #[cfg(feature = "server_registration")]
+            if crate::cli_args().is_server()
+                && crate::unchained::modules::administration_roles::handle_server_console(&buffer)
+            {
+                buffer.clear();
+                continue;
+            }
             // A line names a plugin command when it matches a registered
             // command that is console-eligible (ServerConsole or
             // source-agnostic). This check runs on every instance so the

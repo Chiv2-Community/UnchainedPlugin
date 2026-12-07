@@ -28,6 +28,10 @@ pub fn handle_rcon() {
 
                         swarn!("RCON Received: {}", line);
                         if cli_args().is_server() {
+                            #[cfg(feature = "server_registration")]
+                            if crate::unchained::modules::administration_roles::handle_server_console(line) {
+                                continue;
+                            }
                             if let Some(command) = console_say_request(line) {
                                 crate::unchained::features::events::EVENT_SYSTEM.game_event_publisher.publish(
                                     crate::unchained::events::models::GameEvent::CommandRequestEvent(command));

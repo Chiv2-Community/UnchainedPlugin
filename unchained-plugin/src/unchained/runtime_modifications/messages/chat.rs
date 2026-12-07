@@ -48,6 +48,14 @@ pub(crate) unsafe fn broadcast_chat_detour(
     if let Some(player) =
         unsafe { AActor::from_ptr(sender).and_then(|actor| actor_player_state(actor)) }
     {
+        #[cfg(feature = "server_registration")]
+        if crate::unchained::tools::hook_globals::cli_args().is_server()
+            && (unsafe { message.as_ref() })
+                .and_then(|text| text.copy_to_string_bounded(512).ok())
+                .is_some_and(|text| crate::unchained::runtime_modifications::hosting::permissions::handle_chat(player, &text))
+        {
+            return;
+        }
         capture_chat(player, message, chat_type);
     }
     unsafe {

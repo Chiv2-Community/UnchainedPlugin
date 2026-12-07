@@ -1,6 +1,9 @@
 pub mod administration;
+#[cfg(feature = "server_registration")]
+pub(crate) mod administration_roles;
 pub mod chat;
 pub mod command;
+pub mod commands;
 pub mod killstreak;
 pub mod event_broadcast;
 pub mod stats;
