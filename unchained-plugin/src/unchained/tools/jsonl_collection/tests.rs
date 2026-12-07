@@ -7,7 +7,7 @@ fn with_records(bytes: &[u8], options: CollectionOptions, test: impl FnOnce(&Num
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("records");
     fs::write(&path, bytes).unwrap();
-    let records = Numbers::open_with_options(&path, |v| v % 2, options).unwrap();
+    let records = Numbers::open_with_options(&path, |v| [v % 2], options).unwrap();
     test(&records, &path);
 }
 
@@ -53,15 +53,11 @@ fn replacement_invalidates_old_positions() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("records");
     fs::write(&path, "12\n34\n").unwrap();
-    let c = JsonlCollection::open(&path, |n: &u32| *n).unwrap();
+    let c = JsonlCollection::open(&path, |n: &u32| [*n]).unwrap();
     let mut new = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
     new.write_all(b"5\n").unwrap();
     new.persist(&path).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    while c.get_one(&5).unwrap().is_none() {
-        assert!(std::time::Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(5));
-    }
+    eventually(|| c.get_one(&5).unwrap().is_some());
     assert!(c.get_by_line(1).unwrap().is_none());
     assert!(c.get_one(&12).unwrap().is_none());
     assert_eq!(c.get_by_line(0).unwrap().unwrap().metadata.byte_length, 2);
@@ -70,7 +66,7 @@ fn replacement_invalidates_old_positions() {
 fn competing_collections_append_distinct_lines() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("records");
-    let open = || JsonlCollection::open(&path, |v: &u32| *v).unwrap();
+    let open = || JsonlCollection::open(&path, |v: &u32| [*v]).unwrap();
     let a = open();
     let b = open();
     thread::scope(|s| {
@@ -185,4 +181,129 @@ fn writer_rechecks_capacity_after_competing_append() {
             assert!(c.find(|e| e.value == 3).unwrap().is_none());
         },
     );
+}
+
+#[test]
+fn one_entry_can_be_found_under_multiple_distinct_indexes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("records");
+    let c = JsonlCollection::open(&path, |n: &u32| [0, *n, *n]).unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let receipt = c.insert(3).unwrap();
+    for index in [0, 3] {
+        let rows = c.get_all(&index).unwrap();
+        assert!(matches!(rows.as_slice(), [entry] if entry.pending && entry.value == 3));
+    }
+    drop(lock);
+    receipt.wait().unwrap();
+    let entry = c.get_by_line(0).unwrap().unwrap();
+    assert_eq!(c.get_all(&3).unwrap(), [entry.clone()]);
+    assert_eq!(c.get_all(&0).unwrap(), [entry]);
+    assert!(c.get_by_line(1).unwrap().is_none());
+}
+
+fn eventually(mut check: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !check() {
+        assert!(std::time::Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn additions_match_each_previous_occurrence_only_once() {
+    with_records(b"1\n1\n2\n", Default::default(), |c, _| {
+        let incoming = [11, 21, 31, 3];
+        let added = c
+            .read(|s| s.additions(incoming.iter(), |n| n % 10).copied().collect::<Vec<_>>())
+            .unwrap();
+        assert_eq!(added, [31, 3]);
+    });
+}
+
+#[test]
+fn a_missing_file_can_be_created_after_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new");
+    let c = Numbers::open(&path, |n| [*n]).unwrap();
+    assert!(c.get_one(&1).unwrap().is_none());
+    fs::write(path, b"1\n").unwrap();
+    eventually(|| c.get_one(&1).unwrap().is_some());
+}
+
+#[test_case(b"1\n"; "old offset falls inside a record")]
+#[test_case(b"1\n2\n"; "tail exceeds the limit only with the stale prefix count")]
+fn edited_prefix_reloads_from_zero(initial: &[u8]) {
+    let options = CollectionOptions {
+        max_entries: 2,
+        ..Default::default()
+    };
+    with_records(initial, options, |c, path| {
+        fs::write(path, b"123\n4\n").unwrap();
+        eventually(|| {
+            c.read(|s| s.entries().iter().map(|e| e.value).eq([123, 4]))
+                .unwrap_or(false)
+        });
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fallback_picks_up_an_edit_through_an_unwatched_name() {
+    let options = CollectionOptions {
+        check_interval: Duration::from_millis(30),
+        ..Default::default()
+    };
+    with_records(b"1\n", options, |c, path| {
+        let alias = path.with_extension("alias");
+        fs::hard_link(path, &alias).unwrap();
+        fs::write(&alias, b"2\n").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(alias)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        eventually(|| c.get_one(&0).is_ok_and(|row| row.is_some()));
+    });
+}
+
+#[test_case(None; "removed")]
+#[test_case(Some(b""); "cleared in place")]
+fn lost_snapshot_requires_repair(contents: Option<&[u8]>) {
+    with_records(b"1\n", Default::default(), |c, path| {
+        match contents {
+            None => fs::remove_file(path).unwrap(),
+            Some(bytes) => fs::write(path, bytes).unwrap(),
+        }
+        eventually(|| c.get_by_line(0).is_err());
+        tempfile::NamedTempFile::new_in(path.parent().unwrap())
+            .unwrap()
+            .persist(path)
+            .unwrap();
+        eventually(|| matches!(c.get_by_line(0), Ok(None)));
+    });
+}
+
+#[test_case(true; "atomic repair reusing the last valid file identity")]
+#[test_case(false; "in-place truncation of the rejected replacement")]
+fn empty_repair_is_compared_to_the_last_observed_file(replace: bool) {
+    with_records(b"1\n", Default::default(), |c, path| {
+        // Keep A available so the test can reproduce identity reuse deterministically.
+        let original = path.with_extension("original");
+        fs::hard_link(path, &original).unwrap();
+        let mut bad = tempfile::NamedTempFile::new_in(path.parent().unwrap()).unwrap();
+        bad.write_all(b"{broken\n").unwrap();
+        bad.persist(path).unwrap();
+        eventually(|| c.get_by_line(0).is_err_and(|e| e.contains("invalid JSONL")));
+
+        if replace {
+            fs::write(&original, b"").unwrap();
+            fs::rename(original, path).unwrap();
+            eventually(|| matches!(c.get_by_line(0), Ok(None)));
+        } else {
+            fs::write(path, b"").unwrap();
+            eventually(|| c.get_by_line(0).is_err_and(|e| e.contains("cleared in place")));
+        }
+    });
 }
