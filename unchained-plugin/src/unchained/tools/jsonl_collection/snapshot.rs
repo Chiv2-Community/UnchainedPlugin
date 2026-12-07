@@ -20,6 +20,36 @@ pub struct JsonlEntry<T> {
     pub metadata: RecordPosition,
 }
 
+/// Borrowed lookup result. Results from a single lookup share one snapshot read lock.
+/// Drop all results before calling back into the collection, waiting for persistence, or awaiting.
+#[must_use]
+pub struct EntryRef<'a, I, T> {
+    snapshot: std::rc::Rc<parking_lot::MappedRwLockReadGuard<'a, Snapshot<I, T>>>,
+    line: usize,
+}
+impl<I, T> std::ops::Deref for EntryRef<'_, I, T> {
+    type Target = JsonlEntry<T>;
+    fn deref(&self) -> &Self::Target {
+        &self.snapshot.entries[self.line]
+    }
+}
+impl<I, T: std::fmt::Debug> std::fmt::Debug for EntryRef<'_, I, T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, f)
+    }
+}
+impl<'a, I, T> EntryRef<'a, I, T> {
+    pub(super) fn at(
+        snapshot: &std::rc::Rc<parking_lot::MappedRwLockReadGuard<'a, Snapshot<I, T>>>,
+        entry: &JsonlEntry<T>,
+    ) -> Self {
+        Self {
+            snapshot: snapshot.clone(),
+            line: entry.metadata.line_index,
+        }
+    }
+}
+
 /// Ordered records with a duplicate-preserving secondary index.
 pub struct Snapshot<I, T> {
     entries: Vec<JsonlEntry<T>>,
