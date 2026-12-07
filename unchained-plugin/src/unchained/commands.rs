@@ -323,4 +323,27 @@ mod tests {
         assert_eq!(route_console_line("stat fps", true, known), command("cmd", &["stat", "fps"]));
     }
 
+    #[test]
+    fn moderation_routes_only_from_server_stdin() {
+        for (line, tokens) in [
+            (
+                "BaNByIP 192.0.2.1 permanent \"Rule violation\"",
+                &["banbyip", "192.0.2.1", "permanent", "Rule violation"][..],
+            ),
+            ("UnbanByIP 192.0.2.1", &["unbanbyip", "192.0.2.1"][..]),
+            ("BaNHiStOrY \"Player One\"", &["banhistory", "Player One"][..]),
+            ("BanDetails abc", &["bandetails", "abc"][..]),
+            ("BanList", &["banlist"][..]),
+        ] {
+            assert_eq!(
+                route_console_line(line, true, |_| false),
+                ConsoleRoute::HostModeration(tokens.iter().map(|token| (*token).into()).collect())
+            );
+            assert_eq!(route_console_line(line, false, |_| false), ConsoleRoute::Native(line.into()));
+        }
+        assert_eq!(
+            route_console_line("BanById abc permanent", true, |_| false),
+            command("cmd", &["BanById", "abc", "permanent"])
+        );
+    }
 }

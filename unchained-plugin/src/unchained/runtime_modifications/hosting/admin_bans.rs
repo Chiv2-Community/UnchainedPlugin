@@ -2,10 +2,7 @@
 use crate::unchained::{
     features::administration::{bans, Identity},
     modules::administration::{AccountBanCommand, PlayerKick},
-    tools::{
-        hook_globals::{cli_args, globals},
-        peer_address,
-    },
+    tools::{hook_globals::cli_args, peer_address},
 };
 use clap::Parser;
 use unchained_sdk::Chivalry2::{
@@ -35,21 +32,21 @@ unsafe fn server_admin_cmd(controller: *mut ATBLPlayerController, command: *cons
 
 unsafe fn execute(moderator: &APlayerController, line: &str, name: &str) -> Result<(), String> {
     let command = parse_command(line, name)?;
-    let world = globals()
-        .world()
-        .and_then(|world| unsafe { UWorld::from_ptr(world) })
-        .ok_or("Active world unavailable")?;
-
-    let players = (!matches!(command, AccountBanCommand::UnbanById { .. }))
-        .then(|| unsafe { connected_players(world) })
-        .transpose()?
-        .into_iter()
-        .flatten();
+    let (world, players) = if matches!(command, AccountBanCommand::UnbanById { .. }) {
+        (None, None)
+    } else {
+        // Like ListPlayers, use the invoking controller's world.
+        let world = unsafe { UWorld::from_ptr(moderator.base.GetWorld()) }.ok_or("Active world unavailable")?;
+        (Some(world), Some(unsafe { connected_players(world) }?))
+    };
     let moderator_state =
         unsafe { ATBLPlayerState::from_ptr(moderator.base.player_state) }.ok_or("Moderator identity unavailable")?;
     let moderator = unsafe { player_identity(moderator_state, moderator) };
-    let kick = bans::with_store(|store| command.execute(store, moderator, players))?;
-    if let Some(kick) = kick.filter(|kick| !unsafe { kick_player(world, kick) }) {
+    let kick = bans::with_store(|store| command.execute(store, moderator, players.into_iter().flatten()))?;
+    if let Some((kick, _)) = kick
+        .zip(world)
+        .filter(|(kick, world)| !unsafe { kick_player(world, kick) })
+    {
         let player_name = kick.player_name.as_deref().unwrap_or("<unknown>");
         let playfab_id = kick.playfab_id.as_deref().unwrap_or("<unknown>");
         swarn!("{name}: ban queued, but player {player_name:?} (PlayFab ID: {playfab_id}) could not be kicked");

@@ -57,11 +57,11 @@ pub struct Ban {
 
 impl BanKey {
     /// An audit identity can locate a record without being its enforcement target.
-    pub(super) fn enforces(&self, kind: BanType) -> bool {
-        matches!(
-            (self, kind),
-            (Self::Playfab(_), BanType::Account) | (Self::Ip(_), BanType::Ip)
-        )
+    pub(super) fn ban_type(&self) -> BanType {
+        match self {
+            Self::Playfab(_) => BanType::Account,
+            Self::Ip(_) => BanType::Ip,
+        }
     }
     pub fn playfab(id: &str) -> Result<Self, &'static str> {
         playfab_id::normalize(id).map(Self::Playfab)
@@ -166,13 +166,6 @@ impl Ban {
         self.offender.playfab_id.as_deref().unwrap_or_default()
     }
 
-    pub fn key(&self) -> Option<BanKey> {
-        match self.ban_type {
-            BanType::Account => self.offender.playfab_id.clone().map(BanKey::Playfab),
-            BanType::Ip => self.offender.ip_address.map(BanKey::ip),
-        }
-    }
-
     pub(super) fn indexes(&self) -> impl Iterator<Item = BanKey> {
         self.offender
             .playfab_id
@@ -180,15 +173,5 @@ impl Ban {
             .map(BanKey::Playfab)
             .into_iter()
             .chain(self.offender.ip_address.map(BanKey::Ip))
-    }
-}
-
-impl Ban {
-    pub fn expire_if_matching(&mut self, key: &BanKey, forced: &ForcedExpiration) -> bool {
-        if self.key().as_ref() != Some(key) || !self.is_active(forced.date) {
-            return false;
-        }
-        self.forced_expiration = Some(forced.clone());
-        true
     }
 }

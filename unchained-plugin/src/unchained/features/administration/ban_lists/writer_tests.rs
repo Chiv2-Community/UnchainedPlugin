@@ -65,14 +65,41 @@ fn queued_ban_is_enforced_until_queued_unban_is_saved() {
         .unban_key(BanKey::playfab("ABC").unwrap(), Identity::console(), None)
         .unwrap();
     assert_eq!(is_banned(&store, "ABC", Utc::now()), Ok(true));
-    drop(lock);
+    lock.unlock().unwrap();
     store.flush(WAIT).unwrap();
     assert_eq!(is_banned(&store, "ABC", Utc::now()), Ok(false));
     assert!(store.snapshot().unwrap()[0].forced_expiration.is_some());
+    // Flush can report completion just before the worker drops its lock.
+    lock.lock().unwrap();
     store.ban(ban()).unwrap();
+    assert_eq!(is_banned(&store, "ABC", Utc::now()), Ok(false));
+    drop(lock);
     store.flush(WAIT).unwrap();
     assert_eq!(is_banned(&store, "ABC", Utc::now()), Ok(false));
     assert_eq!(store.snapshot().unwrap().len(), 1);
+}
+
+#[test_case(BanType::Account, BanType::Ip; "PlayFab audit identity is not unbanned")]
+#[test_case(BanType::Ip, BanType::Account; "IP audit identity is not unbanned")]
+fn unban_only_changes_active_bans_for_the_enforcement_target(target: BanType, audit: BanType) {
+    let mut matching = ban();
+    matching.ban_type = target;
+    let mut audit_match = matching.clone();
+    audit_match.ban_type = audit;
+    let mut future = matching.clone();
+    future.time_of_ban = Utc::now() + TimeDelta::days(1);
+    let key = match target {
+        BanType::Account => BanKey::playfab("abc").unwrap(),
+        BanType::Ip => BanKey::ip("::ffff:192.0.2.1".parse().unwrap()),
+    };
+    let (_dir, store) = state_with([matching, audit_match.clone(), future.clone()]);
+
+    store.unban_key(key, Identity::console(), None).unwrap();
+    store.flush(WAIT).unwrap();
+
+    let saved = store.snapshot().unwrap();
+    assert!(saved[0].forced_expiration.is_some());
+    assert_eq!(saved[1..], [audit_match, future]);
 }
 
 #[test]
