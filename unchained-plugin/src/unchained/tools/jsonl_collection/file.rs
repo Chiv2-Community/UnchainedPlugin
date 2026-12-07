@@ -150,7 +150,6 @@ impl FileStamp {
                 Update::Unchanged
             });
         };
-        let mut file = File::open(path).map_err(|e| e.to_string())?;
         let meta = file.metadata().map_err(|e| e.to_string())?;
         // Identity, size, timestamp and bytes must describe the same open file across rename-over.
         let id = FileIdentity::of(&file, &meta).map_err(|e| e.to_string())?;
