@@ -85,7 +85,7 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
             self.push(entry, indexes);
         }
     }
-    pub(super) fn push(&mut self, entry: JsonlEntry<T>, indexes: &super::Indexer<I, T>) {
+    pub(super) fn push(&mut self, entry: JsonlEntry<T>, indexes: &(impl Fn(&T, &mut dyn FnMut(I)) + ?Sized)) {
         let (line, by_index) = if entry.pending {
             (self.entries.len() + self.pending_base, &mut self.pending_by_index)
         } else {

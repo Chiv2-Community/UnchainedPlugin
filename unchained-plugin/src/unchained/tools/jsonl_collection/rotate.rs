@@ -38,7 +38,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         keys.resize_with(self.policy.equivalent.map_or(0, |_| state.pending.len()), || None);
         // Once expired rows are excluded, a prefix keeps a match iff it keeps the last match.
         let mut last_matches = vec![None; keys.len()];
-        let mut candidates = Snapshot::default();
+        let mut candidates = Snapshot::<I, std::sync::Arc<T>>::default();
         let mut active = vec![false; keys.len()];
         // Discovery order can differ from queue order. Zero means not yet decoded.
         let mut discovered_at = vec![0; keys.len()];
@@ -69,8 +69,8 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             active.fill(false);
             let (mut count, mut bytes) = (0, 0);
             for (i, op) in state.pending.iter().enumerate() {
-                let line = match op {
-                    Pending::Insert { line, .. } => line,
+                let (line, decoded) = match op {
+                    Pending::Insert { line, decoded } => (line, decoded),
                     Pending::Update { index, .. } => {
                         if equivalent.is_some() {
                             for e in candidates.matching_confirmed(index.as_ref()) {
@@ -131,7 +131,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                                 if row < i && compared_for[row] != i {
                                     // Shared keys can expose the same pair more than once.
                                     compared_for[row] = i;
-                                    if eq(&e.value, value) {
+                                    if eq(e.value.as_ref(), value) {
                                         matches.push(row);
                                     }
                                 }
@@ -143,23 +143,21 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                         keys.iter().any(|key| {
                             candidates
                                 .matching_confirmed(key)
-                                .any(|e| active[e.metadata.line_index] && eq(&e.value, value))
+                                .any(|e| active[e.metadata.line_index] && eq(e.value.as_ref(), value))
                         })
                     };
                     if has_predecessor {
                         continue;
                     }
                     if discovered_at[i] == 0 {
-                        if !self.index_append(
+                        self.index_append(
                             &mut candidates,
-                            line,
+                            decoded.as_ref().expect("decoded equivalent candidate").clone(),
                             RecordPosition {
                                 line_index: i,
                                 ..metadata
                             },
-                        ) {
-                            return None;
-                        }
+                        );
                         discovered_at[i] = candidates.entries().len();
                     }
                     active[i] = true;
@@ -167,7 +165,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                 count += 1;
                 bytes += metadata.byte_length;
             }
-            Some((count, bytes))
+            (count, bytes)
         };
         let fits = |end: RecordPosition, count, bytes| {
             count == 0
@@ -175,7 +173,8 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                     && bytes <= self.options.max_file_bytes.saturating_sub(end.byte_offset))
         };
         let end = position(live.last().map(|e| e.metadata), stamp.needs_separator(), 0);
-        if project(0, None).is_none_or(|(count, bytes)| fits(end, count, bytes)) {
+        let (count, bytes) = project(0, None);
+        if fits(end, count, bytes) {
             return Ok(());
         }
         let mut expires = vec![false; live.len()];
@@ -196,9 +195,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                 byte_length: 0,
             };
             let first = rest.first().map_or(live.len(), |entry| entry.metadata.line_index);
-            let Some((count, append_bytes)) = project(first, Some(&expires)) else {
-                return Ok(());
-            };
+            let (count, append_bytes) = project(first, Some(&expires));
             // Removing a match can turn a duplicate into an append.
             let required = policy.minimum_prefix.max(count).min(retained.len());
             if fits(end, count, append_bytes) && (prefix == 0 || required <= prefix) {

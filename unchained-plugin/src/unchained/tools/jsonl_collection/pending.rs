@@ -34,15 +34,13 @@ impl UpdateReceipt {
 type Edit<T> = dyn Fn(&T) -> Result<Option<Vec<u8>>, String> + Send + Sync;
 
 pub(super) enum Pending<I, T> {
-    Insert {
-        line: Arc<[u8]>,
-        done: mpsc::Sender<Result<RecordPosition, InsertError>>,
-    },
-    Update {
-        index: Arc<I>,
-        edit: Arc<Edit<T>>,
-        done: mpsc::Sender<Result<usize, String>>,
-    },
+    Insert { line: Arc<[u8]>, decoded: Option<Arc<T>> },
+    Update { index: Arc<I>, edit: Arc<Edit<T>> },
+}
+
+pub(super) enum Completion {
+    Insert(mpsc::Sender<Result<RecordPosition, InsertError>>),
+    Update(mpsc::Sender<Result<usize, String>>),
 }
 
 pub(super) enum Pass {
@@ -61,12 +59,9 @@ impl<I: Hash + Eq, T> CollectionState<I, T> {
         )
     }
 
-    fn reserve_write(&mut self) -> Result<(), String> {
+    fn reserve_write(&self) -> Result<(), String> {
         if self.pending.len() >= MAX_PENDING {
             return Err("JSONL write queue is full".into());
-        }
-        if self.pending.is_empty() {
-            self.write_error = None;
         }
         Ok(())
     }
@@ -77,10 +72,17 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
         T: Serialize,
     {
         let line: Arc<[u8]> = self.options.encode(&value)?.into();
+        let decoded = file::decode(&line, self.validate).map_err(InsertError::Rejected)?;
+        // Keep the original queued value for lookups; use decoded values as append candidates.
+        let decoded = self.policy.equivalent.map(|_| Arc::new(decoded));
         let mut state = self.state.write();
         let metadata = state.project(line.len() as u64);
-        if self.policy.rotation.is_none() {
-            if let Some(e) = &state.load_error {
+        {
+            let progress = self.progress.lock();
+            if progress.stopped {
+                return Err(InsertError::Rejected("JSONL worker stopped".into()));
+            }
+            if let Some(e) = progress.load_error.as_ref().filter(|_| self.policy.rotation.is_none()) {
                 return Err(InsertError::Rejected(e.clone()));
             }
         }
@@ -104,8 +106,12 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
             },
             &*self.indexes,
         );
-        state.pending.push_back(Pending::Insert { line, done });
+        let mut progress = self.progress.lock();
+        state.pending.push_back(Pending::Insert { line, decoded });
         state.pending_inserts += 1;
+        // If the worker exited during indexing, return a disconnected receipt.
+        progress.enqueue(Completion::Insert(done));
+        drop(progress);
         drop(state);
         self.wake.notify_one();
         Ok(InsertReceipt { result })
@@ -118,12 +124,17 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
     ) -> Result<UpdateReceipt, String> {
         let (done, result) = mpsc::channel();
         let mut state = self.state.write();
+        let mut progress = self.progress.lock();
+        if progress.stopped {
+            return Err("JSONL worker stopped".into());
+        }
         state.reserve_write()?;
         state.pending.push_back(Pending::Update {
             index: Arc::new(index),
             edit: Arc::new(edit),
-            done,
         });
+        progress.enqueue(Completion::Update(done));
+        drop(progress);
         drop(state);
         self.wake.notify_one();
         Ok(UpdateReceipt { result })
@@ -148,20 +159,20 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
         let state = self.state.read();
         match state.pending.front().expect("only the watcher drains writes") {
             Pending::Insert { .. } => {
-                let lines: Vec<_> = state
+                let records: Vec<_> = state
                     .pending
                     .iter()
                     .map_while(|pending| match pending {
-                        Pending::Insert { line, .. } => Some(line.clone()),
+                        Pending::Insert { line, decoded } => Some((line.clone(), decoded.clone())),
                         Pending::Update { .. } => None,
                     })
                     .collect();
                 drop(state);
                 let completed = match &guard {
-                    Err(e) => (0..lines.len())
+                    Err(e) => (0..records.len())
                         .map(|_| Err(InsertError::Rejected(e.to_string())))
                         .collect(),
-                    Ok(lock) => match self.append_run(file, lock, &lines) {
+                    Ok(lock) => match self.append_run(file, lock, records) {
                         Some(completed) => completed,
                         None => return Pass::Busy,
                     },
@@ -176,13 +187,14 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
                     Err(e) => Err(e.to_string()),
                 };
                 let mut state = self.state.write();
-                let Some(Pending::Update { done, .. }) = state.pending.pop_front() else {
+                let Some(Pending::Update { .. }) = state.pending.pop_front() else {
                     unreachable!("completed update must be the first queued write");
                 };
-                self.record_write_error(&mut state, &result);
-                let _ = done.send(result);
-                drop(state);
-                self.notify_progress();
+                self.finish_write(result, |done, result| {
+                    let Completion::Update(done) = done else { unreachable!() };
+                    let _ = done.send(result);
+                });
+                self.updated.notify_all();
             }
         }
         self.after_write()
@@ -192,9 +204,9 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
         &self,
         file: &mut FileStamp,
         lock: &File,
-        lines: &[Arc<[u8]>],
+        records: Vec<(Arc<[u8]>, Option<Arc<T>>)>,
     ) -> Option<Vec<Result<RecordPosition, InsertError>>> {
-        let mut completed = Vec::with_capacity(lines.len());
+        let mut completed = Vec::with_capacity(records.len());
         let mut last = self.last_position();
         let mut separator = file.needs_separator();
         let mut unterminated = separator.then_some(last).flatten();
@@ -202,7 +214,7 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
         // Plan once per run. Definitive rejections don't require reloading the file.
         let mut capacity_checked = self.policy.rotation.is_none();
         let mut rejected_rotation = None;
-        for (i, line) in lines.iter().enumerate() {
+        for (i, (line, decoded)) in records.into_iter().enumerate() {
             if let Some(mut pos) = self.confirmed_equivalent(i, &appended) {
                 if !separator && Some(pos) == unterminated {
                     // The first append supplied this record's missing LF.
@@ -245,13 +257,16 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
                 completed.push(Err(error));
                 continue;
             }
-            let result = append(&self.path, separator, line).map(|()| pos);
+            let result = append(&self.path, separator, &line).map(|()| pos);
             let stop = match &result {
                 Ok(pos) => {
                     last = Some(*pos);
                     separator = false;
                     // Match only confirmed values, including decoded writes from this run.
-                    self.policy.equivalent.is_some() && !self.index_append(&mut appended, line, *pos)
+                    if let Some(value) = decoded {
+                        self.index_append(&mut appended, value, *pos);
+                    }
+                    false
                 }
                 Err(InsertError::Unconfirmed(_)) => true,
                 Err(_) => false,
@@ -265,17 +280,17 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
     }
 
     fn after_write(&self) -> Pass {
-        let state = self.state.read();
-        if state.load_error.is_some() {
+        let progress = self.progress.lock();
+        if progress.load_error.is_some() {
             Pass::LoadFailed
-        } else if state.pending.is_empty() {
+        } else if progress.receipts.is_empty() {
             Pass::Idle
         } else {
             Pass::More
         }
     }
 
-    fn confirmed_equivalent(&self, pending_index: usize, appended: &Snapshot<I, T>) -> Option<RecordPosition> {
+    fn confirmed_equivalent(&self, pending_index: usize, appended: &Snapshot<I, Arc<T>>) -> Option<RecordPosition> {
         let equivalent = self.policy.equivalent?;
         let state = self.state.read();
         let entries = state.snapshot.entries();
@@ -286,27 +301,39 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
                 found = state
                     .snapshot
                     .matching_confirmed(&index)
-                    .chain(appended.matching_confirmed(&index))
-                    .find(|entry| equivalent(&entry.value, value))
-                    .map(|entry| entry.metadata);
+                    .map(|entry| (&entry.value, entry.metadata))
+                    .chain(
+                        appended
+                            .matching_confirmed(&index)
+                            .map(|entry| (&*entry.value, entry.metadata)),
+                    )
+                    .find(|(candidate, _)| equivalent(candidate, value))
+                    .map(|(_, metadata)| metadata);
             }
         });
         found
     }
 
-    pub(super) fn index_append(&self, appended: &mut Snapshot<I, T>, line: &[u8], metadata: RecordPosition) -> bool {
-        let Ok(value) = file::decode(line, self.validate) else {
-            return false;
-        };
+    pub(super) fn index_append(&self, appended: &mut Snapshot<I, Arc<T>>, value: Arc<T>, metadata: RecordPosition) {
         appended.push(
             JsonlEntry {
                 pending: false,
                 value,
                 metadata,
             },
-            &*self.indexes,
+            &|value, emit| (self.indexes)(value, emit),
         );
-        true
+    }
+}
+
+impl Progress {
+    fn enqueue(&mut self, done: Completion) {
+        if !self.stopped {
+            if self.receipts.is_empty() {
+                self.write_error = None;
+            }
+            self.receipts.push_back(done);
+        }
     }
 }
 pub(super) fn position(last: Option<RecordPosition>, separator: bool, length: u64) -> RecordPosition {

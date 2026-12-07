@@ -3,7 +3,6 @@ use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
 use serde::de::DeserializeOwned;
 use std::{
     fs,
-    future::Future,
     hash::Hash,
     path::Path,
     sync::{
@@ -21,22 +20,6 @@ pub(crate) struct WatchTask {
     task: JoinHandle<()>,
     done: parking_lot::Mutex<mpsc::Receiver<()>>,
 }
-impl WatchTask {
-    pub(crate) fn spawn(work: impl Future<Output = ()> + Send + 'static) -> Self {
-        let (guard, done) = mpsc::channel::<()>();
-        let task = TOKIO_RUNTIME.spawn(async move {
-            let _guard = guard;
-            work.await;
-        });
-        Self {
-            task,
-            done: parking_lot::Mutex::new(done),
-        }
-    }
-    pub(crate) fn stopped(&self) -> bool {
-        self.task.is_finished()
-    }
-}
 impl Drop for WatchTask {
     fn drop(&mut self) {
         self.task.abort();
@@ -50,7 +33,11 @@ pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + 
     wait: bool,
 ) -> Result<WatchTask, String> {
     let (ready, initial) = mpsc::channel();
-    let task = WatchTask::spawn(async move {
+    let (done, exited) = mpsc::channel();
+    let worker = WorkerExit { shared, _done: done };
+    let task = TOKIO_RUNTIME.spawn(async move {
+        let worker = worker;
+        let shared = &worker.shared;
         let wake = shared.wake.clone();
         let rescan = Arc::new(AtomicBool::new(false));
         let file_event = Arc::new(AtomicBool::new(false));
@@ -90,10 +77,28 @@ pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + 
             }
         }
     });
+    let task = WatchTask {
+        task,
+        done: parking_lot::Mutex::new(exited),
+    };
     if wait {
         wait_for(&initial).map_err(|e| e.to_string())?;
     }
     Ok(task)
+}
+
+struct WorkerExit<I, T> {
+    shared: Arc<CollectionData<I, T>>,
+    _done: mpsc::Sender<()>,
+}
+
+impl<I, T> Drop for WorkerExit<I, T> {
+    fn drop(&mut self) {
+        let mut progress = self.shared.progress.lock();
+        progress.stopped = true;
+        progress.receipts.clear();
+        self.shared.updated.notify_all();
+    }
 }
 
 fn watch_file(
