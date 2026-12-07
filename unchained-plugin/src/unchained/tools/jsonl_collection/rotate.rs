@@ -1,10 +1,11 @@
 use super::{
     file::{copy_bytes, ends_with_newline, open_data_file, open_lock, sync_parent, FileIdentity},
-    pending::{check, Pending},
-    CollectionData, FileStamp, JsonlCollection, JsonlEntry, RecordPosition,
+    pending::{check, position, Pending},
+    CollectionData, CollectionState, FileStamp, JsonlCollection, JsonlEntry, RecordPosition, Snapshot,
 };
 use serde::de::DeserializeOwned;
 use std::{
+    collections::HashSet,
     fs::File,
     hash::Hash,
     io::{self, BufReader, Seek, SeekFrom, Write},
@@ -19,63 +20,71 @@ pub struct RotationPolicy<T> {
     /// Select records to archive first.
     pub expired: fn(&T) -> bool,
     /// If the queue still will not fit, archive a prefix of at least this many
-    /// records, or the number of pending inserts if larger.
+    /// records, or the number of pending inserts that need to append if larger.
     pub minimum_prefix: usize,
 }
 
 impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
-    pub(super) fn recover_capacity(&self, stamp: &mut FileStamp, source_lock: &File) -> Result<(), RotateError> {
+    pub(super) fn recover_capacity(
+        &self,
+        stamp: &mut FileStamp,
+        source_lock: &File,
+        skip: usize,
+    ) -> Result<(), RotateError> {
         let Some(policy) = &self.policy.rotation else {
             return Ok(());
         };
         let state = self.state.read();
-        // Edits are FIFO barriers for writes, not for counting queued inserts.
-        let (count, bytes) = state.pending.iter().fold((0, 0), |(count, bytes), p| match p {
-            Pending::Insert { line, .. } => (count + 1, bytes + line.len() as u64),
-            Pending::Update { .. } => (count, bytes),
-        });
         let entries = state.snapshot.entries();
         let live = &entries[..entries.len() - state.pending_inserts];
-        let fits = |live_count, live_bytes, separator| {
-            check(
-                self.options,
-                RecordPosition {
-                    line_index: live_count + count - 1,
-                    byte_offset: live_bytes,
-                    byte_length: bytes + u64::from(separator),
-                },
-            )
-            .is_ok()
-        };
-        let live_bytes = live
-            .last()
-            .map_or(0, |e| e.metadata.byte_offset + e.metadata.byte_length);
-        if fits(live.len(), live_bytes, stamp.needs_separator()) || !fits(0, 0, false) {
-            // If even an empty file cannot fit the queue, let the writer try
-            // its head without evicting anything.
+        let end = position(live.last().map(|e| e.metadata), stamp.needs_separator(), 0);
+        if !matches!(self.project_appends(&state, skip, end, |_| true), Some((_, false))) {
             return Ok(());
         }
         let (expired, retained): (Vec<_>, Vec<_>) = live.iter().partition(|entry| (policy.expired)(&entry.value));
-        let fits_retained = |retained: &[&JsonlEntry<T>]| {
-            fits(
-                retained.len(),
-                retained.iter().map(|e| e.metadata.byte_length).sum(),
-                stamp.needs_separator() && retained.last().is_some_and(|e| e.metadata.line_index + 1 == live.len()),
-            )
-        };
-        let prefix = if fits_retained(&retained) {
-            0
-        } else {
-            policy.minimum_prefix.max(count).min(retained.len())
-        };
-        if !fits_retained(&retained[prefix..]) {
-            return Ok(());
+        let mut prefix = 0;
+        let mut bytes = retained.iter().map(|e| e.metadata.byte_length).sum::<u64>();
+        loop {
+            let rest = &retained[prefix..];
+            let separator =
+                stamp.needs_separator() && rest.last().is_some_and(|e| e.metadata.line_index + 1 == live.len());
+            let end = RecordPosition {
+                line_index: rest.len(),
+                byte_offset: bytes + u64::from(separator),
+                byte_length: 0,
+            };
+            let Some((count, fits)) = self.project_appends(&state, skip, end, |entry| {
+                rest.first()
+                    .is_some_and(|first| entry.metadata.line_index >= first.metadata.line_index)
+                    && !(policy.expired)(&entry.value)
+            }) else {
+                return Ok(());
+            };
+            // Removing a match can turn a duplicate into an append.
+            let required = policy.minimum_prefix.max(count).min(retained.len());
+            if fits && (prefix == 0 || required <= prefix) {
+                break;
+            }
+            if required <= prefix {
+                return Ok(());
+            }
+            bytes -= retained[prefix..required]
+                .iter()
+                .map(|e| e.metadata.byte_length)
+                .sum::<u64>();
+            prefix = required;
         }
         let selected = expired
             .into_iter()
             .chain(retained.into_iter().take(prefix))
             .map(|e| e.metadata)
-            .collect();
+            .collect::<Vec<_>>();
+        if selected.is_empty() {
+            return Ok(());
+        }
+        if let Some(error) = &state.rotation_error {
+            return Err(io::Error::other(error.clone()).into());
+        }
         drop(state);
         self.rotate_selected(stamp, source_lock, &policy.archive, selected)?;
         if prefix != 0 {
@@ -155,12 +164,92 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         archive.as_file().sync_all()?;
         retained.as_file().sync_all()?;
         archive.persist(&dest).map_err(|e| e.error)?;
-        sync_parent(dest_parent).map_err(RotateError::Archived)?;
-        retained.persist(source).map_err(|e| RotateError::Archived(e.error))?;
-        self.refresh(stamp, true)
-            .map_err(|e| RotateError::Moved(io::Error::other(e)))?;
-        sync_parent(source_parent).map_err(RotateError::Moved)?;
+        let finish = || -> Result<(), RotateError> {
+            sync_parent(dest_parent).map_err(RotateError::Archived)?;
+            #[cfg(test)]
+            if self
+                .fail_remove_after_archive
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(RotateError::Archived(io::Error::other(
+                    "injected source replacement failure",
+                )));
+            }
+            retained.persist(source).map_err(|e| RotateError::Archived(e.error))?;
+            self.refresh(stamp, true)
+                .map_err(|e| RotateError::Moved(io::Error::other(e)))?;
+            sync_parent(source_parent).map_err(RotateError::Moved)
+        };
+        finish().inspect_err(|error| {
+            self.state.write().rotation_error = Some(format!("automatic rotation disabled: {error}"));
+        })?;
         Ok(selected.len())
+    }
+}
+
+impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
+    // Reserve for inserts across edits without running user edits out of FIFO order.
+    fn project_appends(
+        &self,
+        state: &CollectionState<I, T>,
+        skip: usize,
+        mut end: RecordPosition,
+        retained: impl Fn(&JsonlEntry<T>) -> bool,
+    ) -> Option<(usize, bool)> {
+        let mut pending = state
+            .snapshot
+            .entries()
+            .iter()
+            .rev()
+            .take(state.pending_inserts)
+            .rev()
+            .skip(skip);
+        let mut count = 0;
+        let mut fits = true;
+        let mut appended = Snapshot::default();
+        let mut edited_live = HashSet::new();
+        let mut edited_appended = HashSet::new();
+        for op in state.pending.iter().skip(skip) {
+            let line = match op {
+                Pending::Insert { line, .. } => line,
+                Pending::Update { index, .. } => {
+                    if self.policy.equivalent.is_some() {
+                        // Don't assume that a match survives a queued edit to its index.
+                        edited_live.extend(
+                            state
+                                .snapshot
+                                .matching(index)
+                                .take_while(|e| !e.pending)
+                                .map(|e| e.metadata.line_index),
+                        );
+                        edited_appended.extend(appended.matching(index.as_ref()).map(|e| e.metadata.line_index));
+                    }
+                    continue;
+                }
+            };
+            let value = &pending.next().expect("one entry per pending insert").value;
+            if self
+                .equivalent_position(
+                    &state.snapshot,
+                    value,
+                    &appended,
+                    |e| !edited_live.contains(&e.metadata.line_index) && retained(e),
+                    |e| !edited_appended.contains(&e.metadata.line_index),
+                )
+                .is_some()
+                || check(self.options, position(None, false, line.len() as u64)).is_err()
+            {
+                continue;
+            }
+            count += 1;
+            end.byte_length = line.len() as u64;
+            fits &= check(self.options, end).is_ok();
+            if self.policy.equivalent.is_some() && !self.index_append(&mut appended, line, end) {
+                return None;
+            }
+            end = position(Some(end), false, 0);
+        }
+        Some((count, fits))
     }
 }
 

@@ -69,6 +69,128 @@ fn capacity_rechecks_entire_pending_batch(
     assert_eq!(fs::read(&path).unwrap(), expected_live);
 }
 
+#[test_case(b"1\n", 2, &[2, 2], None, b"", b"1\n2\n", &[1, 1]; "queued duplicates fit")]
+#[test_case(b"1\n", 2, &[2, 2], Some(99), b"", b"1\n2\n", &[1, 1]; "unrelated edit preserves equivalence")]
+#[test_case(b"1\n", 2, &[2, 2], Some(2), b"1\n", b"3\n2\n", &[0, 1]; "edit can invalidate equivalence")]
+#[test_case(b"1\n", 1, &[1], None, b"", b"1\n", &[0]; "existing equivalent without rotation")]
+#[test_case(b"1\n2\n3\n", 3, &[4, 2], None, b"1\n", b"2\n3\n4\n", &[2, 0]; "retained equivalent reduces prefix")]
+#[test_case(b"1\n2\n3\n4\n", 4, &[5, 6, 2], None, b"1\n2\n3\n", b"4\n5\n6\n2\n", &[1, 2, 3]; "removed equivalent expands prefix")]
+#[test_case(b"9\n1\n", 2, &[2, 9], None, b"9\n1\n", b"2\n9\n", &[0, 1]; "expired equivalent needs appending")]
+fn equivalence_reduces_append_demand(
+    live: &[u8],
+    max_entries: usize,
+    queued: &[u32],
+    edit_index: Option<u32>,
+    archived: &[u8],
+    expected: &[u8],
+    positions: &[usize],
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    fs::write(&path, live).unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let c = Numbers::start_with_policy(
+        &path,
+        |n| [*n],
+        CollectionOptions {
+            max_entries,
+            ..Default::default()
+        },
+        |_| Ok(()),
+        |_, _, _, _| {},
+        true,
+        WritePolicy {
+            rotation: (max_entries != 1).then(|| rotation(&archive, 1)),
+            equivalent: Some(u32::eq),
+        },
+    )
+    .unwrap();
+    let first = c.insert(queued[0]).unwrap();
+    let edit = edit_index.map(|index| c.update(index, |n| Some(n + 1)).unwrap());
+    let receipts: Vec<_> = queued[1..].iter().map(|&n| c.insert(n).unwrap()).collect();
+    drop(lock);
+    assert_eq!(first.wait().unwrap().line_index, positions[0]);
+    if let Some(edit) = edit {
+        edit.wait().unwrap();
+    }
+    for (receipt, &line) in receipts.into_iter().zip(&positions[1..]) {
+        assert_eq!(receipt.wait().unwrap().line_index, line);
+    }
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    if archived.is_empty() {
+        assert!(!archive.exists());
+    } else {
+        assert_eq!(fs::read(&archive).unwrap(), archived);
+    }
+}
+
+#[test]
+fn partial_publication_blocks_further_automatic_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    fs::write(&path, b"9\n1\n").unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let c = with_rotation(
+        &path,
+        &archive,
+        CollectionOptions {
+            max_entries: 2,
+            ..Default::default()
+        },
+        1,
+    );
+    c.inner.fail_remove_after_archive.store(true, Ordering::Relaxed);
+    let first = c.insert(2).unwrap();
+    let queued = c.insert(3).unwrap();
+    drop(lock);
+    assert!(matches!(first.wait(), Err(InsertError::Unconfirmed(_))));
+    assert!(matches!(queued.wait(), Err(InsertError::Rejected(_))));
+    assert!(matches!(c.insert(4).unwrap().wait(), Err(InsertError::Rejected(_))));
+    assert_eq!(fs::read(&path).unwrap(), b"9\n1\n");
+    assert_eq!(fs::read(&archive).unwrap(), b"9\n1\n");
+}
+
+#[test]
+fn rejected_capacity_run_does_not_reindex_each_pending_tail() {
+    const N: u32 = 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    fs::write(&path, b"1\n").unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let c = Numbers::start_with_policy(
+        &path,
+        move |n| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            [*n]
+        },
+        CollectionOptions {
+            max_entries: 1,
+            ..Default::default()
+        },
+        |_| Ok(()),
+        |_, _, _, _| {},
+        true,
+        WritePolicy {
+            rotation: Some(rotation(&archive, 1)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let receipts: Vec<_> = (2..=N + 1).map(|n| c.insert(n).unwrap()).collect();
+    drop(lock);
+    for receipt in receipts {
+        assert_eq!(receipt.wait(), Err(InsertError::MaxEntriesExceeded));
+    }
+    assert!(!archive.exists());
+    let indexed = calls.load(Ordering::Relaxed);
+    assert!(indexed <= 4 * N as usize, "indexed {indexed} times");
+}
+
 #[test_case(b"9\n1\n2\n       3"; "expiration and prefix insufficient")]
 #[test_case(b"1\n2\n       3"; "prefix insufficient")]
 fn insufficient_rotation_leaves_both_files_unchanged(initial: &[u8]) {
@@ -211,15 +333,19 @@ fn with_rotation(path: &Path, archive: &Path, options: CollectionOptions, minimu
         |_, _, _, _| {},
         true,
         WritePolicy {
-            rotation: Some(RotationPolicy {
-                archive: archive.to_owned(),
-                expired: |n| *n == 9,
-                minimum_prefix,
-            }),
+            rotation: Some(rotation(archive, minimum_prefix)),
             ..Default::default()
         },
     )
     .unwrap()
+}
+
+fn rotation(archive: &Path, minimum_prefix: usize) -> RotationPolicy<u32> {
+    RotationPolicy {
+        archive: archive.to_owned(),
+        expired: |n| *n == 9,
+        minimum_prefix,
+    }
 }
 
 fn with_records(bytes: &[u8], options: CollectionOptions, test: impl FnOnce(&Numbers, &Path)) {

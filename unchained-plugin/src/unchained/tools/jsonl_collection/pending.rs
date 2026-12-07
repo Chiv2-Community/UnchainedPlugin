@@ -79,14 +79,19 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
         let line: Arc<[u8]> = self.options.encode(&value)?.into();
         let mut state = self.state.write();
         let metadata = state.project(line.len() as u64);
-        if self.policy.rotation.is_some() {
-            // Never queue (and later rotate for) a record that cannot fit by itself.
-            check(self.options, position(None, false, line.len() as u64))?;
-        } else {
+        if self.policy.rotation.is_none() {
             if let Some(e) = &state.load_error {
                 return Err(InsertError::Rejected(e.clone()));
             }
-            check(self.options, metadata)?;
+        }
+        // With equivalence, only the locked worker can decide whether this insert needs space.
+        if self.policy.equivalent.is_none() {
+            let required = if self.policy.rotation.is_some() {
+                position(None, false, line.len() as u64)
+            } else {
+                metadata
+            };
+            check(self.options, required)?;
         }
         state.reserve_write().map_err(InsertError::Rejected)?;
         let (done, result) = mpsc::channel();
@@ -191,48 +196,56 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
         let mut completed = Vec::with_capacity(lines.len());
         let mut last = self.last_position();
         let mut separator = file.needs_separator();
-        let mut unterminated = if separator { last } else { None };
+        let mut unterminated = separator.then_some(last).flatten();
         let mut appended = Snapshot::default();
-        let mut wrote = false;
+        // Plan once per run. Definitive rejections don't require reloading the file.
+        let mut capacity_checked = self.policy.rotation.is_none();
+        let mut rejected_rotation = None;
         for (i, line) in lines.iter().enumerate() {
             if let Some(mut pos) = self.confirmed_equivalent(i, &appended) {
-                if wrote && Some(pos) == unterminated {
+                if !separator && Some(pos) == unterminated {
                     // The first append supplied this record's missing LF.
                     pos.byte_length += 1;
                 }
                 completed.push(Ok(pos));
                 continue;
             }
-            if self.policy.rotation.is_some() {
-                if i == 0 {
-                    match self.recover_capacity(file, lock) {
-                        Ok(()) => {
-                            last = self.last_position();
-                            separator = file.needs_separator();
-                            unterminated = if separator { last } else { None };
-                        }
-                        Err(RotateError::Rejected(e)) if e.kind() == io::ErrorKind::WouldBlock => return None,
-                        Err(e) => {
-                            completed.push(Err(InsertError::Rejected(e.to_string())));
-                            break;
-                        }
+            if let Err(e) = check(self.options, position(None, false, line.len() as u64)) {
+                completed.push(Err(e));
+                continue;
+            }
+            if !capacity_checked {
+                capacity_checked = true;
+                match self.recover_capacity(file, lock, i) {
+                    Ok(()) => {
+                        last = self.last_position();
+                        separator = file.needs_separator();
+                        unterminated = separator.then_some(last).flatten();
                     }
-                } else if !wrote || check(self.options, position(last, separator, line.len() as u64)).is_err() {
-                    // Reconcile before planning for a new head (including after leading duplicates).
-                    break;
+                    Err(RotateError::Rejected(e)) if e.kind() == io::ErrorKind::WouldBlock => {
+                        return (!completed.is_empty()).then_some(completed);
+                    }
+                    Err(e @ RotateError::Rejected(_)) => rejected_rotation = Some(e.to_string()),
+                    Err(e) => {
+                        completed.push(Err(InsertError::Unconfirmed(e.to_string())));
+                        break;
+                    }
                 }
+            }
+            if let Some(error) = &rejected_rotation {
+                completed.push(Err(InsertError::Rejected(error.clone())));
+                continue;
             }
             let result = append(&self.path, self.options, last, separator, line);
             let stop = match &result {
                 Ok(pos) => {
-                    wrote = true;
                     last = Some(*pos);
                     separator = false;
                     // Match only confirmed values, including decoded writes from this run.
                     self.policy.equivalent.is_some() && !self.index_append(&mut appended, line, *pos)
                 }
                 Err(InsertError::Unconfirmed(_)) => true,
-                Err(_) => self.policy.rotation.is_some(),
+                Err(_) => false,
             };
             completed.push(result);
             if stop {
@@ -254,25 +267,38 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
     }
 
     fn confirmed_equivalent(&self, pending_index: usize, appended: &Snapshot<I, T>) -> Option<RecordPosition> {
-        let equivalent = self.policy.equivalent?;
+        self.policy.equivalent?;
         let state = self.state.read();
         let entries = state.snapshot.entries();
         let value = &entries[entries.len() - state.pending_inserts + pending_index].value;
+        self.equivalent_position(&state.snapshot, value, appended, |_| true, |_| true)
+    }
+
+    pub(super) fn equivalent_position(
+        &self,
+        snapshot: &Snapshot<I, T>,
+        value: &T,
+        appended: &Snapshot<I, T>,
+        retained: impl Fn(&JsonlEntry<T>) -> bool,
+        unchanged_append: impl Fn(&JsonlEntry<T>) -> bool,
+    ) -> Option<RecordPosition> {
+        let equivalent = self.policy.equivalent?;
         let mut found = None;
         (self.indexes)(value, &mut |index| {
             if found.is_none() {
-                found = state
-                    .snapshot
+                found = snapshot
                     .matching(&index)
-                    .chain(appended.matching(&index))
-                    .find(|entry| !entry.pending && equivalent(&entry.value, value))
+                    .take_while(|entry| !entry.pending)
+                    .filter(|entry| retained(entry))
+                    .chain(appended.matching(&index).filter(|entry| unchanged_append(entry)))
+                    .find(|entry| equivalent(&entry.value, value))
                     .map(|entry| entry.metadata);
             }
         });
         found
     }
 
-    fn index_append(&self, appended: &mut Snapshot<I, T>, line: &[u8], metadata: RecordPosition) -> bool {
+    pub(super) fn index_append(&self, appended: &mut Snapshot<I, T>, line: &[u8], metadata: RecordPosition) -> bool {
         let Ok(mut value) = serde_json::from_slice(line) else {
             return false;
         };
