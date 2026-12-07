@@ -150,7 +150,7 @@ impl IdentityRpcAudit {
 }
 
 unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result<(OnlinePlayerId, String), String> {
-    use crate::unchained::features::peer_address;
+    use crate::unchained::tools::peer_address;
     let peer = unsafe { peer_address::connection_ip(player) }.ok_or("Missing network connection")?;
     let account = unsafe { check_admission(options, AdmissionCheck::Consume, Some(peer)) }?;
     let identity = Playfab::with(|playfab| unsafe { playfab.get_identity() })
