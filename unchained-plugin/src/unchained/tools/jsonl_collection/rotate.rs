@@ -1,8 +1,11 @@
 use super::{
-    file::{copy_bytes, ends_with_newline, open_data_file, open_lock, sync_parent, sync_replacement, FileIdentity},
+    file::{
+        copy_bytes, ends_with_newline, open_append, open_data_file, open_lock, sync_parent, sync_replacement,
+        FileIdentity,
+    },
     has_lock_suffix,
-    pending::{check, position, Pending},
-    CollectionData, FileStamp, JsonlCollection, JsonlEntry, RecordPosition, Snapshot,
+    pending::Pending,
+    CollectionState, FileStamp, Inner, JsonlCollection, JsonlEntry, RecordPosition,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -25,191 +28,158 @@ pub struct RotationPolicy<T> {
     pub minimum_prefix: usize,
 }
 
-impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
+// Precompute which records can satisfy each queued insert. Prefix trials then replay
+// only the FIFO append decisions, without calling the indexer or equivalence predicate.
+#[derive(Default)]
+struct PlannedInsert {
+    bytes: u64,
+    last_live: Option<usize>,
+    last_unexpired: Option<usize>,
+    predecessors: Vec<usize>,
+}
+
+fn append_demand(plan: &[PlannedInsert], first_retained: Option<usize>) -> (usize, u64) {
+    let mut appended = Vec::with_capacity(plan.len());
+    let (mut count, mut bytes) = (0, 0);
+    for insert in plan {
+        let live_match = match first_retained {
+            None => insert.last_live.is_some(),
+            Some(first) => insert.last_unexpired.is_some_and(|last| last >= first),
+        };
+        let append = !live_match && !insert.predecessors.iter().any(|&i| appended[i]);
+        appended.push(append);
+        if append {
+            count += 1;
+            bytes += insert.bytes;
+        }
+    }
+    (count, bytes)
+}
+
+impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
+    fn plan_inserts(
+        &self,
+        state: &CollectionState<I, T>,
+        expired: &[bool],
+        eq: fn(&T, &T) -> bool,
+    ) -> Vec<PlannedInsert> {
+        let mut plan = Vec::new();
+        let mut pending = state.snapshot.pending().iter();
+        let mut candidates: HashMap<I, Vec<(usize, &T, usize)>> = HashMap::new();
+        let mut edits = HashMap::<&I, Vec<usize>>::new();
+        let mut live_cutoffs = HashMap::new();
+        let last = state
+            .pending
+            .iter()
+            .rposition(|op| matches!(op, Pending::Insert { .. }))
+            .unwrap();
+        for (i, op) in state.pending.iter().take(last).enumerate() {
+            if let Pending::Update { index, .. } = op {
+                edits.entry(index).or_default().push(i);
+            }
+        }
+        for (&key, times) in &edits {
+            for entry in state.snapshot.matching_confirmed(key) {
+                let cutoff = live_cutoffs.entry(entry.metadata.line_index).or_insert(times[0]);
+                *cutoff = (*cutoff).min(times[0]);
+            }
+        }
+        for (i, op) in state.pending.iter().enumerate() {
+            let Pending::Insert { line, decoded } = op else {
+                continue;
+            };
+            let value = &pending.next().unwrap().value;
+            let bytes = line.len() as u64;
+            if self.options.max_entries == 0 || bytes > self.options.max_file_bytes {
+                continue;
+            }
+            let mut insert = PlannedInsert {
+                bytes,
+                ..Default::default()
+            };
+            (self.indexes)(value, &mut |key| {
+                for entry in state.snapshot.matching_confirmed(&key).rev() {
+                    let row = entry.metadata.line_index;
+                    if live_cutoffs.get(&row).is_some_and(|&cutoff| cutoff <= i) || !eq(&entry.value, value) {
+                        continue;
+                    }
+                    insert.last_live = insert.last_live.max(Some(row));
+                    if !expired[row] {
+                        insert.last_unexpired = insert.last_unexpired.max(Some(row));
+                        break;
+                    }
+                }
+                if let Some(bucket) = candidates.get(&key) {
+                    insert.predecessors.extend(
+                        bucket
+                            .iter()
+                            .filter_map(|&(n, previous, until)| (i < until && eq(previous, value)).then_some(n)),
+                    );
+                }
+            });
+            insert.predecessors.sort_unstable();
+            insert.predecessors.dedup();
+            // Queries use the enqueued value; a prior append matches by its decoded value.
+            let decoded = decoded.as_deref().expect("equivalence requires a decoded candidate");
+            let mut keys = Vec::new();
+            (self.indexes)(decoded, &mut |key| keys.push(key));
+            let until = keys
+                .iter()
+                .filter_map(|key| {
+                    let times = edits.get(key)?;
+                    times.get(times.partition_point(|&t| t <= i))
+                })
+                .copied()
+                .min()
+                .unwrap_or(usize::MAX);
+            for key in keys {
+                candidates.entry(key).or_default().push((plan.len(), decoded, until));
+            }
+            plan.push(insert);
+        }
+        plan
+    }
+
     pub(super) fn recover_capacity(&self, stamp: &mut FileStamp, source_lock: &File) -> Result<(), RotateError> {
         let Some(policy) = &self.policy.rotation else {
             return Ok(());
         };
         let state = self.state.read();
         let live = state.snapshot.confirmed();
-        // Edits after the last insert cannot change append demand.
-        let queue_end = state
-            .pending
-            .iter()
-            .rposition(|op| matches!(op, Pending::Insert { .. }))
-            .expect("capacity recovery starts at an insert")
-            + 1;
-        let ops = || state.pending.iter().take(queue_end).enumerate();
-        // Cache query keys and decoded append candidates across prefix trials.
-        let mut keys = Vec::new();
-        keys.resize_with(self.policy.equivalent.map_or(0, |_| queue_end), || None);
-        // Once expired rows are excluded, a prefix keeps a match iff it keeps the last match.
-        let mut last_matches = vec![None; keys.len()];
-        let mut candidates = Snapshot::<I, std::sync::Arc<T>>::default();
-        // Cutoffs are stable across trials; zero marks candidates not appended in this trial.
-        let mut active_until = vec![0; keys.len()];
-        let mut candidate_cutoffs = vec![usize::MAX; keys.len()];
-        // Discovery order can differ from queue order. Zero means not yet decoded.
-        let mut discovered_at = vec![0; keys.len()];
-        let mut predecessors = vec![(0, Vec::new()); keys.len()];
-        let mut compared_for = vec![usize::MAX; keys.len()];
-        // A confirmed match is usable only before the first edit to any of its indexes.
-        let mut edited_live = Vec::new();
-        let mut edits = HashMap::<&I, Vec<usize>>::new();
-        if self.policy.equivalent.is_some() {
-            for (i, op) in ops() {
-                if let Pending::Update { index, .. } = op {
-                    edits.entry(index.as_ref()).or_default().push(i);
-                }
-            }
-            for (&index, positions) in &edits {
-                for entry in state.snapshot.matching_confirmed(index) {
-                    if edited_live.is_empty() {
-                        edited_live.resize(live.len(), usize::MAX);
-                    }
-                    let row = entry.metadata.line_index;
-                    edited_live[row] = edited_live[row].min(positions[0]);
-                }
-            }
-        }
-        // Reserve across edits without running their callbacks out of FIFO order.
-        let mut project = |first, expires: Option<&[bool]>| {
-            let equivalent = self.policy.equivalent;
-            let mut pending = state.snapshot.pending().iter();
-            active_until.fill(0);
-            let (mut count, mut bytes) = (0, 0);
-            for (i, op) in ops() {
-                let Pending::Insert { line, decoded } = op else {
-                    continue;
-                };
-                let value = &pending.next().expect("one entry per pending insert").value;
-                let metadata = position(None, false, line.len() as u64);
-                if check(self.options, metadata).is_err() {
-                    continue;
-                }
-                if let Some(eq) = equivalent {
-                    let keys = keys[i].get_or_insert_with(|| {
-                        let mut keys = Vec::new();
-                        (self.indexes)(value, &mut |key| keys.push(key));
-                        keys
-                    });
-                    let confirmed = |key| {
-                        state.snapshot.matching_confirmed(key).filter(|e| {
-                            let row = e.metadata.line_index;
-                            expires.is_none_or(|expires| !expires[row])
-                                && edited_live.get(row).is_none_or(|&edit| i < edit)
-                        })
-                    };
-                    let has_confirmed = if expires.is_some() {
-                        last_matches[i]
-                            .get_or_insert_with(|| {
-                                keys.iter()
-                                    .filter_map(|key| {
-                                        confirmed(key)
-                                            .rev()
-                                            .find(|e| eq(&e.value, value))
-                                            .map(|e| e.metadata.line_index)
-                                    })
-                                    .max()
-                            })
-                            .is_some_and(|last| last >= first)
-                    } else {
-                        keys.iter().any(|key| confirmed(key).any(|e| eq(&e.value, value)))
-                    };
-                    if has_confirmed {
-                        continue;
-                    }
-                    let has_predecessor = if expires.is_some() {
-                        let (scanned, matches) = &mut predecessors[i];
-                        // Only scan newly decoded candidates. Keep equivalent predecessors even
-                        // if inactive now; FIFO replay decides eligibility in each trial.
-                        for key in keys.iter() {
-                            for e in candidates
-                                .matching_confirmed(key)
-                                .rev()
-                                .take_while(|e| discovered_at[e.metadata.line_index] > *scanned)
-                            {
-                                let row = e.metadata.line_index;
-                                if row < i && compared_for[row] != i {
-                                    // Shared keys can expose the same pair more than once.
-                                    compared_for[row] = i;
-                                    if eq(e.value.as_ref(), value) {
-                                        matches.push(row);
-                                    }
-                                }
-                            }
-                        }
-                        *scanned = candidates.entries().len();
-                        matches.iter().any(|&row| i < active_until[row])
-                    } else {
-                        keys.iter().any(|key| {
-                            candidates
-                                .matching_confirmed(key)
-                                .any(|e| i < active_until[e.metadata.line_index] && eq(e.value.as_ref(), value))
-                        })
-                    };
-                    if has_predecessor {
-                        continue;
-                    }
-                    if discovered_at[i] == 0 {
-                        self.index_append(
-                            &mut candidates,
-                            decoded.as_ref().expect("decoded equivalent candidate").clone(),
-                            RecordPosition {
-                                line_index: i,
-                                ..metadata
-                            },
-                            |key| {
-                                // Only edits after insertion can invalidate this candidate.
-                                if let Some(&edit) = edits
-                                    .get(key)
-                                    .and_then(|positions| positions.get(positions.partition_point(|&edit| edit <= i)))
-                                {
-                                    candidate_cutoffs[i] = candidate_cutoffs[i].min(edit);
-                                }
-                            },
-                        );
-                        discovered_at[i] = candidates.entries().len();
-                    }
-                    active_until[i] = candidate_cutoffs[i];
-                }
-                count += 1;
-                bytes += metadata.byte_length;
-            }
-            (count, bytes)
-        };
-        let fits = |end: RecordPosition, count, bytes| {
+        let fits = |rows, size, (count, bytes): (usize, u64)| {
             count == 0
-                || (count <= self.options.max_entries.saturating_sub(end.line_index)
-                    && bytes <= self.options.max_file_bytes.saturating_sub(end.byte_offset))
+                || (count <= self.options.max_entries.saturating_sub(rows)
+                    && bytes <= self.options.max_file_bytes.saturating_sub(size))
         };
-        let end = position(live.last().map(|e| e.metadata), stamp.needs_separator(), 0);
-        let (count, bytes) = project(0, None);
-        if fits(end, count, bytes) {
+        let live_bytes = live
+            .last()
+            .map_or(0, |e| e.metadata.byte_offset + e.metadata.byte_length)
+            + u64::from(stamp.needs_separator());
+        // If even the undeduplicated batch fits, no capacity planning is needed.
+        let demand = (
+            state.snapshot.pending().len(),
+            state.snapshot.pending().iter().map(|e| e.metadata.byte_length).sum(),
+        );
+        if fits(live.len(), live_bytes, demand) {
             return Ok(());
         }
-        let mut expires = vec![false; live.len()];
-        let (expired, retained): (Vec<_>, Vec<_>) = live.iter().partition(|entry| {
-            let expired = (policy.expired)(&entry.value);
-            expires[entry.metadata.line_index] = expired;
-            expired
-        });
+        let expires: Vec<_> = live.iter().map(|e| (policy.expired)(&e.value)).collect();
+        let plan = self.policy.equivalent.map(|eq| self.plan_inserts(&state, &expires, eq));
+        let demand_for = |first| plan.as_deref().map_or(demand, |plan| append_demand(plan, first));
+        if fits(live.len(), live_bytes, demand_for(None)) {
+            return Ok(());
+        }
+        let (expired, retained): (Vec<_>, Vec<_>) = live.iter().partition(|e| expires[e.metadata.line_index]);
         let mut prefix = 0;
         let mut bytes = retained.iter().map(|e| e.metadata.byte_length).sum::<u64>();
         loop {
             let rest = &retained[prefix..];
             let separator =
                 stamp.needs_separator() && rest.last().is_some_and(|e| e.metadata.line_index + 1 == live.len());
-            let end = RecordPosition {
-                line_index: rest.len(),
-                byte_offset: bytes + u64::from(separator),
-                byte_length: 0,
-            };
-            let first = rest.first().map_or(live.len(), |entry| entry.metadata.line_index);
-            let (count, append_bytes) = project(first, Some(&expires));
-            // Removing a match can turn a duplicate into an append.
-            let required = policy.minimum_prefix.max(count).min(retained.len());
-            if fits(end, count, append_bytes) && (prefix == 0 || required <= prefix) {
+            let first = rest.first().map_or(live.len(), |e| e.metadata.line_index);
+            let demand = demand_for(Some(first));
+            let required = policy.minimum_prefix.max(demand.0).min(retained.len());
+            if fits(rest.len(), bytes + u64::from(separator), demand) && (prefix == 0 || required <= prefix) {
                 break;
             }
             if required <= prefix {
@@ -234,7 +204,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         }
         drop(state);
         let dest = rotation_destination(&self.path, &policy.archive)?;
-        self.rotate_selected(stamp, source_lock, &dest, selected)?;
+        self.rotate_selected(stamp, source_lock, &dest, selected, true)?;
         if prefix != 0 {
             log::warn!(
                 "Archived the first {prefix} unexpired records from {} to make room",
@@ -250,10 +220,16 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         source_lock: &File,
         dest: &Path,
         mut selected: Vec<RecordPosition>,
+        require_append: bool,
     ) -> Result<usize, RotateError> {
         let source = &self.path;
         if selected.is_empty() {
             return Ok(0);
+        }
+
+        if require_append {
+            // Probe without creating a file. Close the handle before replacing it.
+            drop(open_append(source, false)?);
         }
 
         let dest_lock = open_lock(dest)?;
@@ -311,6 +287,10 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         drop(input);
         sync_replacement(archive.as_file(), archive_meta.as_ref())?;
         sync_replacement(retained.as_file(), Some(&source_meta))?;
+        if require_append {
+            // The same mode can grant different access on the replacement inode.
+            drop(open_append(retained.path(), false)?);
+        }
         archive.persist(dest).map_err(|e| e.error)?;
         let finish = || -> Result<(), RotateError> {
             sync_parent(dest_parent).map_err(RotateError::Archived)?;
@@ -381,7 +361,7 @@ pub(super) fn rotate<I: Eq + Hash, T: DeserializeOwned>(
         .filter(|e| !e.pending && predicate(e))
         .map(|e| e.metadata)
         .collect();
-    data.rotate_selected(&mut stamp, &source_lock, &dest, selected)
+    data.rotate_selected(&mut stamp, &source_lock, &dest, selected, false)
 }
 
 fn rotation_destination(source: &Path, destination: &Path) -> io::Result<PathBuf> {

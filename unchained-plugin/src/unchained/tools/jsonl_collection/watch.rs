@@ -1,4 +1,4 @@
-use super::{pending::Pass, CollectionData};
+use super::{pending::Pass, Inner};
 use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
 use serde::de::DeserializeOwned;
 use std::{
@@ -28,7 +28,7 @@ impl Drop for WatchTask {
 }
 
 pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static>(
-    shared: Arc<CollectionData<I, T>>,
+    shared: Arc<Inner<I, T>>,
     interval: Duration,
     wait: bool,
 ) -> Result<WatchTask, String> {
@@ -103,7 +103,7 @@ pub(super) fn blocking_wait<T>(wait: impl FnOnce() -> T) -> T {
 }
 
 struct WorkerExit<I, T> {
-    shared: Arc<CollectionData<I, T>>,
+    shared: Arc<Inner<I, T>>,
     _done: mpsc::Sender<()>,
 }
 

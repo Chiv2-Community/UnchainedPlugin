@@ -178,6 +178,10 @@ pub(super) fn open_lock(path: &Path) -> io::Result<File> {
         .open(path.with_added_extension("lock"))
 }
 
+pub(super) fn open_append(path: &Path, create: bool) -> io::Result<File> {
+    OpenOptions::new().append(true).create(create).open(path)
+}
+
 pub(super) fn sync_replacement(output: &File, original: Option<&fs::Metadata>) -> io::Result<()> {
     #[cfg(unix)]
     if let Some(original) = original {
