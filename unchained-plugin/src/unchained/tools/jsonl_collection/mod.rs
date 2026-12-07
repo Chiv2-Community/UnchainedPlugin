@@ -141,6 +141,26 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         }
         self.inner.enqueue(value)
     }
+    /// Move matching entries to `destination` in file order and return the number moved.
+    /// `predicate` sees current source positions; for example, `|e| e.metadata.line_index < 1000`.
+    /// Do not call back into the collection from the predicate.
+    ///
+    /// An existing destination must be a regular JSONL file. Its bytes are preserved and
+    /// the moved records are appended, inserting a separating LF if needed. Archive size
+    /// is independent of the source limits. No matches leave both data files unchanged.
+    /// Only confirmed records can be rotated. Wait on insert receipts to include pending records.
+    /// On success, source positions and the index reflect the remaining records.
+    ///
+    /// Uses both sidecar locks; contention returns [`RotateError::Rejected`]. Each file
+    /// is replaced atomically, destination first. An interruption between replacements
+    /// can leave duplicates; reconcile before retrying [`RotateError::Archived`].
+    pub fn rotate(
+        &self,
+        destination: impl AsRef<Path>,
+        predicate: impl FnMut(&JsonlEntry<T>) -> bool,
+    ) -> Result<usize, RotateError> {
+        rotate::rotate(self, destination.as_ref(), predicate)
+    }
 }
 impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Clone + Send + Sync + 'static> JsonlCollection<I, T> {
     /// Return an owned entry by zero-based line number, or `None` if out of range.
