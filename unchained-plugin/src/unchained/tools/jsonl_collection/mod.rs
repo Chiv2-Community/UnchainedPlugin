@@ -41,6 +41,7 @@ use parking_lot::{Condvar, Mutex, RwLock};
 use serde::{de::DeserializeOwned, Serialize};
 pub use snapshot::{JsonlEntry, RecordPosition, Snapshot};
 use std::{
+    ffi::OsStr,
     hash::Hash,
     path::{Path, PathBuf},
     sync::Arc,
@@ -472,6 +473,14 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             state.write_error = Some(message);
         }
     }
+}
+
+/// Whether the filename ends in the reserved `.lock` suffix, ignoring ASCII case.
+pub(crate) fn has_lock_suffix(filename: &OsStr) -> bool {
+    filename
+        .as_encoded_bytes()
+        .last_chunk::<5>()
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".lock"))
 }
 
 #[cfg(test)]

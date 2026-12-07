@@ -134,18 +134,16 @@ pub(super) fn denial_message(
 fn open_with_options(path: PathBuf, options: jsonl::CollectionOptions) -> Result<BanStore, String> {
     const ARCHIVE_SUFFIX: &[u8] = b".archive.jsonl";
     let path = std::path::absolute(path).map_err(|error| error.to_string())?;
-    let filename = path
-        .file_name()
-        .ok_or("Expected a ban-list filename")?
-        .as_encoded_bytes();
+    let filename = path.file_name().ok_or("Expected a ban-list filename")?;
+    if jsonl::has_lock_suffix(filename) {
+        return Err("Active ban-list filenames must not end in .lock".into());
+    }
+    let filename = filename.as_encoded_bytes();
     if filename
         .last_chunk::<{ ARCHIVE_SUFFIX.len() }>()
         .is_some_and(|suffix| suffix.eq_ignore_ascii_case(ARCHIVE_SUFFIX))
     {
         return Err("Active ban-list filenames must not end in .archive.jsonl".into());
-    }
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lock")) {
-        return Err("Active ban-list filenames must not end in .lock".into());
     }
     let default_name = filename == NAME.as_bytes() || (cfg!(windows) && filename.eq_ignore_ascii_case(NAME.as_bytes()));
     let policy = jsonl::WritePolicy {

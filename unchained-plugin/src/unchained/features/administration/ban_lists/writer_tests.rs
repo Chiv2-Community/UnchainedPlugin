@@ -83,6 +83,8 @@ fn default_and_extensionless_custom_lists_archive_separately() {
 #[test_case("custom.jsonl.custom.Archive.JSONL", ".archive.jsonl"; "custom archive with mixed case")]
 #[test_case("custom.jsonl.lock", ".lock"; "lock sidecar")]
 #[test_case("custom.jsonl.LoCk", ".lock"; "lock sidecar with mixed case")]
+#[test_case(".lock", ".lock"; "whole lock filename")]
+#[test_case(".LoCk", ".lock"; "whole lock filename with mixed case")]
 fn rejects_reserved_filename_as_active_list(filename: &str, reserved_suffix: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(filename);

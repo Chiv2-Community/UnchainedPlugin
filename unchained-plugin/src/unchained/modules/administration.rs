@@ -45,6 +45,7 @@ pub enum AccountBanCommand {
     },
     #[command(name = "BanByName")]
     BanByName {
+        #[arg(allow_hyphen_values = true)]
         name: String,
         duration: BanDuration,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -337,6 +338,17 @@ mod tests {
     #[test_case("admin UnbanById"; "missing unban id")]
     fn rejects_invalid_account_arguments(line: &str) {
         assert!(AccountBanCommand::try_parse_from(shlex::split(line).unwrap()).is_err());
+    }
+
+    #[test]
+    fn parses_quoted_hyphenated_player_name() {
+        let command = parse::<AccountBanCommand>(r#"admin BanByName "-Player One" 12 --rule one"#);
+        let AccountBanCommand::BanByName { name, duration, reason } = command else {
+            panic!("expected BanByName");
+        };
+        assert_eq!(name, "-Player One");
+        assert_eq!(duration.stored().as_deref(), Some("12 hours"));
+        assert_eq!(reason, ["--rule", "one"]);
     }
 
     #[test_case("192.0.2.1"; "IPv4")]
