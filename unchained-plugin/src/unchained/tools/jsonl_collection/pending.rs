@@ -215,15 +215,19 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
                 continue;
             }
             if !capacity_checked {
+                // Confirm equivalent positions before a rotation can replace their file version.
+                if !completed.is_empty() {
+                    break;
+                }
                 capacity_checked = true;
-                match self.recover_capacity(file, lock, i) {
+                match self.recover_capacity(file, lock) {
                     Ok(()) => {
                         last = self.last_position();
                         separator = file.needs_separator();
                         unterminated = separator.then_some(last).flatten();
                     }
                     Err(RotateError::Rejected(e)) if e.kind() == io::ErrorKind::WouldBlock => {
-                        return (!completed.is_empty()).then_some(completed);
+                        return None;
                     }
                     Err(e @ RotateError::Rejected(_)) => rejected_rotation = Some(e.to_string()),
                     Err(e) => {
@@ -267,30 +271,17 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
     }
 
     fn confirmed_equivalent(&self, pending_index: usize, appended: &Snapshot<I, T>) -> Option<RecordPosition> {
-        self.policy.equivalent?;
+        let equivalent = self.policy.equivalent?;
         let state = self.state.read();
         let entries = state.snapshot.entries();
         let value = &entries[entries.len() - state.pending_inserts + pending_index].value;
-        self.equivalent_position(&state.snapshot, value, appended, |_| true, |_| true)
-    }
-
-    pub(super) fn equivalent_position(
-        &self,
-        snapshot: &Snapshot<I, T>,
-        value: &T,
-        appended: &Snapshot<I, T>,
-        retained: impl Fn(&JsonlEntry<T>) -> bool,
-        unchanged_append: impl Fn(&JsonlEntry<T>) -> bool,
-    ) -> Option<RecordPosition> {
-        let equivalent = self.policy.equivalent?;
         let mut found = None;
         (self.indexes)(value, &mut |index| {
             if found.is_none() {
-                found = snapshot
-                    .matching(&index)
-                    .take_while(|entry| !entry.pending)
-                    .filter(|entry| retained(entry))
-                    .chain(appended.matching(&index).filter(|entry| unchanged_append(entry)))
+                found = state
+                    .snapshot
+                    .matching_confirmed(&index)
+                    .chain(appended.matching_confirmed(&index))
                     .find(|entry| equivalent(&entry.value, value))
                     .map(|entry| entry.metadata);
             }
