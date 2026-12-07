@@ -108,6 +108,22 @@ impl AccountBanCommand {
     }
 
     #[cfg(any(feature = "server_registration", test))]
+    pub(crate) fn parse_rpc_args(line: &str, name: &str) -> Result<Self, String> {
+        let mut args = shlex::split(line).ok_or("Invalid quoting")?;
+        // Keep Clap from consuming a literal name as its option terminator.
+        let literal_name = args
+            .first_mut()
+            .filter(|arg| name == "BanByName" && *arg == "--")
+            .map(std::mem::take);
+        let args = ["admin", name].into_iter().chain(args.iter().map(String::as_str));
+        let mut command = Self::try_parse_from(args).map_err(|_| "Invalid moderation command arguments")?;
+        if let (Some(literal_name), Self::BanByName { name, .. }) = (literal_name, &mut command) {
+            *name = literal_name;
+        }
+        Ok(command)
+    }
+
+    #[cfg(any(feature = "server_registration", test))]
     pub(crate) fn execute(
         self,
         store: &BanStore,
@@ -340,15 +356,16 @@ mod tests {
         assert!(AccountBanCommand::try_parse_from(shlex::split(line).unwrap()).is_err());
     }
 
-    #[test]
-    fn parses_quoted_hyphenated_player_name() {
-        let command = parse::<AccountBanCommand>(r#"admin BanByName "-Player One" 12 --rule one"#);
+    #[test_case(r#""-Player One" 12 --rule one"#, "-Player One", &["--rule", "one"]; "hyphenated name")]
+    #[test_case(r#""--" 12 permanent --rule one"#, "--", &["permanent", "--rule", "one"]; "literal terminator")]
+    fn parses_quoted_player_name(line: &str, target: &str, words: &[&str]) {
+        let command = AccountBanCommand::parse_rpc_args(line, "BanByName").unwrap();
         let AccountBanCommand::BanByName { name, duration, reason } = command else {
             panic!("expected BanByName");
         };
-        assert_eq!(name, "-Player One");
+        assert_eq!(name, target);
         assert_eq!(duration.stored().as_deref(), Some("12 hours"));
-        assert_eq!(reason, ["--rule", "one"]);
+        assert_eq!(reason, words);
     }
 
     #[test_case("192.0.2.1"; "IPv4")]

@@ -10,7 +10,7 @@ use std::{
     fs::File,
     hash::Hash,
     io::{self, BufReader, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
 
@@ -225,7 +225,8 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             return Err(io::Error::other(error.clone()).into());
         }
         drop(state);
-        self.rotate_selected(stamp, source_lock, &policy.archive, selected)?;
+        let dest = rotation_destination(&self.path, &policy.archive)?;
+        self.rotate_selected(stamp, source_lock, &dest, selected)?;
         if prefix != 0 {
             log::warn!(
                 "Archived the first {prefix} unexpired records from {} to make room",
@@ -239,21 +240,15 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         &self,
         stamp: &mut FileStamp,
         source_lock: &File,
-        destination: &Path,
+        dest: &Path,
         mut selected: Vec<RecordPosition>,
     ) -> Result<usize, RotateError> {
         let source = &self.path;
-        let dest = std::path::absolute(destination)?;
-        for path in [source, &dest] {
-            if path.file_name().is_none_or(has_lock_suffix) {
-                return Err(io::Error::other("expected a data file, not a directory or sidecar path").into());
-            }
-        }
         if selected.is_empty() {
             return Ok(0);
         }
 
-        let dest_lock = open_lock(&dest)?;
+        let dest_lock = open_lock(dest)?;
         if FileIdentity::of(source_lock, &source_lock.metadata()?)?
             == FileIdentity::of(&dest_lock, &dest_lock.metadata()?)?
         {
@@ -264,7 +259,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         let dest_parent = dest.parent().unwrap();
         let input = File::open(source)?;
         let mut archive = NamedTempFile::new_in(dest_parent)?;
-        if let Some(mut old) = open_data_file(&dest)? {
+        if let Some(mut old) = open_data_file(dest)? {
             if FileIdentity::of(&input, &input.metadata()?)? == FileIdentity::of(&old, &old.metadata()?)? {
                 return Err(io::Error::other("source and destination refer to the same file").into());
             }
@@ -302,7 +297,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         drop(input);
         archive.as_file().sync_all()?;
         retained.as_file().sync_all()?;
-        archive.persist(&dest).map_err(|e| e.error)?;
+        archive.persist(dest).map_err(|e| e.error)?;
         let finish = || -> Result<(), RotateError> {
             sync_parent(dest_parent).map_err(RotateError::Archived)?;
             #[cfg(test)]
@@ -359,6 +354,7 @@ pub(super) fn rotate<I: Eq + Hash, T: DeserializeOwned>(
     mut predicate: impl FnMut(&JsonlEntry<T>) -> bool,
 ) -> Result<usize, RotateError> {
     let data = &collection.inner;
+    let dest = rotation_destination(&data.path, destination)?;
     let source_lock = super::file::try_lock(&data.path)?;
     let mut stamp = data.file.lock();
     data.refresh(&mut stamp, false).map_err(io::Error::other)?;
@@ -371,5 +367,17 @@ pub(super) fn rotate<I: Eq + Hash, T: DeserializeOwned>(
         .filter(|e| !e.pending && predicate(e))
         .map(|e| e.metadata)
         .collect();
-    data.rotate_selected(&mut stamp, &source_lock, destination, selected)
+    data.rotate_selected(&mut stamp, &source_lock, &dest, selected)
+}
+
+fn rotation_destination(source: &Path, destination: &Path) -> io::Result<PathBuf> {
+    let dest = std::path::absolute(destination)?;
+    for path in [source, &dest] {
+        if path.file_name().is_none_or(has_lock_suffix) {
+            return Err(io::Error::other(
+                "expected a data file, not a directory or sidecar path",
+            ));
+        }
+    }
+    Ok(dest)
 }
