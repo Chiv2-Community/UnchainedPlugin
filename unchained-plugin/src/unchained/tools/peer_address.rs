@@ -1,8 +1,6 @@
 //! Read and normalize network peer addresses.
 use std::net::{IpAddr, SocketAddr};
-use unchained_sdk::Chivalry2::Engine::FString;
-#[cfg(feature = "server_registration")]
-use unchained_sdk::Chivalry2::Engine::{UIpConnection, UObjectType, UPlayer};
+use unchained_sdk::Chivalry2::Engine::{FString, UIpConnection, UObjectType, UPlayer};
 
 /// # Safety
 /// A non-null address must point to the live PreLogin address string.
@@ -11,12 +9,20 @@ pub(crate) unsafe fn prelogin_ip(address: *const FString) -> Option<IpAddr> {
     parse_ip(&address)
 }
 
+/// Read the native address as displayed, without the port or normalization.
+///
+/// # Safety
+/// A non-null player must point to a live native player object on the game thread.
+pub(crate) unsafe fn connection_address(player: *mut UPlayer) -> Option<String> {
+    let connection = unsafe { UIpConnection::from_ptr(player) }?;
+    Some(unsafe { connection.remote_addr.as_ref()?.to_native_string(false) })
+}
+
 /// # Safety
 /// A non-null player must point to a live native player object on the game thread.
 #[cfg(feature = "server_registration")]
 pub(crate) unsafe fn connection_ip(player: *mut UPlayer) -> Option<IpAddr> {
-    let connection = unsafe { UIpConnection::from_ptr(player) }?;
-    parse_ip(&unsafe { connection.remote_addr.as_ref()?.to_native_string(false) })
+    parse_ip(&unsafe { connection_address(player) }?)
 }
 
 fn parse_ip(address: &str) -> Option<IpAddr> {

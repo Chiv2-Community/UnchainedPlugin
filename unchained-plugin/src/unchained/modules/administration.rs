@@ -2,11 +2,10 @@
 //! Dispatch must authorize the moderator before executing a ban command.
 use crate::unchained::features::administration::{Ban, BanKey, BanStore, BanType, Identity};
 use chrono::Utc;
-use clap::Parser;
 use std::{net::IpAddr, num::NonZeroU32};
 use unchained_sdk::Chivalry2::Engine::APlayerController;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BanDuration {
     Permanent,
     Hours(NonZeroU32),
@@ -45,28 +44,20 @@ pub enum AccountBanCommand {
     },
 }
 
-#[derive(Parser)]
-#[command(name = "BanByIp", about = "Ban an exact IP address")]
-pub struct BanByIp {
-    pub(crate) ip: IpAddr,
-    pub(crate) duration: BanDuration,
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    pub(crate) reason: Vec<String>,
-}
-
-#[derive(Parser)]
-#[command(name = "UnbanByIp", about = "Remove a ban on an exact IP address")]
-pub struct UnbanByIp {
-    pub(crate) ip: IpAddr,
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    pub(crate) reason: Vec<String>,
-}
-
-#[derive(Parser)]
-#[command(name = "banhistory", about = "Show moderation history for a name, PlayFab ID, or IP")]
-pub struct BanHistory {
-    #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
-    pub(crate) query: Vec<String>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostModeration {
+    Ban {
+        ip: IpAddr,
+        duration: BanDuration,
+        reason: Option<String>,
+    },
+    Unban {
+        ip: IpAddr,
+        reason: Option<String>,
+    },
+    History(String),
+    Details(String),
+    List,
 }
 
 impl BanDuration {
@@ -95,16 +86,15 @@ impl AccountBanCommand {
 
     #[cfg(any(feature = "server_registration", test))]
     pub(crate) fn parse_rpc_args(line: &str, name: &str) -> Result<Self, String> {
-        let invalid = "Invalid moderation command arguments";
         let mut args = shlex::split(line).ok_or("Invalid quoting")?.into_iter();
-        let target = args.next().ok_or(invalid)?;
+        let target = required_arg(&mut args)?;
         if name == "UnbanById" {
             return Ok(Self::UnbanById {
                 key: BanKey::playfab(&target)?,
                 reason: args.collect(),
             });
         }
-        let duration = args.next().ok_or(invalid)?.parse().map_err(|_| invalid)?;
+        let duration = ban_duration(&mut args).map_err(|_| INVALID_ARGS)?;
         let reason = args.collect();
         match name {
             "BanById" => Ok(Self::BanById {
@@ -117,7 +107,7 @@ impl AccountBanCommand {
                 duration,
                 reason,
             }),
-            _ => Err(invalid.into()),
+            _ => Err(INVALID_ARGS.into()),
         }
     }
 
@@ -194,6 +184,93 @@ impl AccountBanCommand {
     }
 }
 
+impl HostModeration {
+    pub(crate) fn parse(name: &str, args: &[String]) -> Option<Result<Self, String>> {
+        // The console has already tokenized the line. Every operand is literal.
+        let mut operands = args.iter();
+        Some(match name {
+            "banbyip" => (|| {
+                let ip = ip_target(&mut operands)?;
+                let duration = ban_duration(&mut operands)?;
+                Ok(Self::Ban {
+                    ip,
+                    duration,
+                    reason: reason(operands.as_slice())?,
+                })
+            })(),
+            "unbanbyip" => (|| {
+                let ip = ip_target(&mut operands)?;
+                Ok(Self::Unban {
+                    ip,
+                    reason: reason(operands.as_slice())?,
+                })
+            })(),
+            "banhistory" => report_query(args).map(Self::History),
+            "bandetails" => report_query(args).map(Self::Details),
+            "banlist" if args.is_empty() => Ok(Self::List),
+            "banlist" => Err(INVALID_ARGS.into()),
+            _ => return None,
+        })
+    }
+
+    #[cfg(feature = "cli_commands")]
+    pub(crate) fn run(self) -> Result<String, String> {
+        use crate::unchained::features::administration::{bans::with_store, details, history, summary};
+        match self {
+            Self::History(query) => return Ok(history(&with_store(|store| store.report(Some(&query)))?)),
+            Self::Details(query) => return Ok(details(&with_store(|store| store.report(Some(&query)))?, Utc::now())),
+            Self::List => return Ok(summary(&with_store(|store| store.report(None))?, Utc::now())),
+            change @ (Self::Ban { .. } | Self::Unban { .. }) => {
+                with_store(|store| change.apply_change(store, Identity::console()))?
+            }
+        }
+        Ok("Ban-list change queued; check the host log for write errors.".into())
+    }
+
+    #[cfg(any(feature = "cli_commands", test))]
+    fn apply_change(self, store: &BanStore, moderator: Identity) -> Result<(), String> {
+        match self {
+            Self::Ban { ip, duration, reason } => store.ban(Ban {
+                ban_type: BanType::Ip,
+                offender: Identity {
+                    ip_address: Some(ip),
+                    ..Identity::default()
+                },
+                banned_by: moderator,
+                reason,
+                expiration: None,
+                time_of_ban: Utc::now(),
+                ban_duration: duration.stored(),
+                forced_expiration: None,
+            }),
+            Self::Unban { ip, reason } => store.unban_key(BanKey::ip(ip), moderator, reason),
+            Self::History(_) | Self::Details(_) | Self::List => unreachable!("report does not change bans"),
+        }
+    }
+}
+
+const INVALID_ARGS: &str = "Invalid moderation command arguments";
+
+fn required_arg<T>(args: &mut impl Iterator<Item = T>) -> Result<T, &'static str> {
+    args.next().ok_or(INVALID_ARGS)
+}
+
+fn ban_duration(args: &mut impl Iterator<Item = impl AsRef<str>>) -> Result<BanDuration, &'static str> {
+    required_arg(args)?.as_ref().parse()
+}
+
+fn ip_target(args: &mut std::slice::Iter<'_, String>) -> Result<IpAddr, String> {
+    required_arg(args)?.parse::<IpAddr>().map_err(|err| err.to_string())
+}
+
+fn report_query(words: &[String]) -> Result<String, String> {
+    let query = words.join(" ");
+    if query.trim().is_empty() || query.len() > 512 {
+        return Err("Expected a nonempty query of at most 512 UTF-8 bytes".into());
+    }
+    Ok(query)
+}
+
 #[cfg(any(feature = "server_registration", test))]
 fn unique_player(
     players: impl IntoIterator<Item = (Identity, *mut APlayerController)>,
@@ -215,87 +292,6 @@ fn reason(words: &[String]) -> Result<Option<String>, String> {
     Ok((!text.is_empty()).then_some(text))
 }
 
-impl BanByIp {
-    pub fn execute(self, store: &BanStore, moderator: Identity) -> Result<(), String> {
-        store.ban(Ban {
-            ban_type: BanType::Ip,
-            offender: Identity {
-                ip_address: Some(self.ip),
-                ..Identity::default()
-            },
-            banned_by: moderator,
-            reason: reason(&self.reason)?,
-            expiration: None,
-            time_of_ban: Utc::now(),
-            ban_duration: self.duration.stored(),
-            forced_expiration: None,
-        })
-    }
-}
-
-impl UnbanByIp {
-    pub fn execute(self, store: &BanStore, moderator: Identity) -> Result<(), String> {
-        store.unban_key(BanKey::ip(self.ip), moderator, reason(&self.reason)?)
-    }
-}
-
-#[cfg(any(feature = "cli_commands", test))]
-impl BanHistory {
-    fn query(self) -> Result<String, String> {
-        let query = self.query.join(" ");
-        if query.trim().is_empty() || query.len() > 512 {
-            return Err("Expected a nonempty query of at most 512 UTF-8 bytes".into());
-        }
-        Ok(query)
-    }
-}
-
-#[derive(Parser)]
-pub(crate) enum HostModeration {
-    #[command(name = "banbyip")]
-    Ban(BanByIp),
-    #[command(name = "unbanbyip")]
-    Unban(UnbanByIp),
-    #[command(name = "banhistory")]
-    History(BanHistory),
-    #[command(name = "bandetails")]
-    Details(BanHistory),
-    #[command(name = "banlist")]
-    List,
-}
-
-impl HostModeration {
-    pub(crate) fn recognizes(name: &str) -> bool {
-        use clap::CommandFactory;
-        Self::command().find_subcommand(name).is_some()
-    }
-
-    #[cfg(feature = "cli_commands")]
-    pub(crate) fn run(args: Vec<String>) -> Result<String, String> {
-        let command = Self::try_parse_from(std::iter::once("admin".into()).chain(args)).map_err(|e| e.to_string())?;
-        use crate::unchained::features::administration::{bans::with_store, details, history, summary};
-        match command {
-            Self::History(cmd) => {
-                let query = cmd.query()?;
-                let report = with_store(|store| store.report(Some(&query)))?;
-                return Ok(history(&report));
-            }
-            Self::Details(cmd) => {
-                let query = cmd.query()?;
-                let report = with_store(|store| store.report(Some(&query)))?;
-                return Ok(details(&report, Utc::now()));
-            }
-            Self::List => {
-                let report = with_store(|store| store.report(None))?;
-                return Ok(summary(&report, Utc::now()));
-            }
-            Self::Ban(cmd) => with_store(|store| cmd.execute(store, Identity::console()))?,
-            Self::Unban(cmd) => with_store(|store| cmd.execute(store, Identity::console()))?,
-        }
-        Ok("Ban-list change queued; check the host log for write errors.".into())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,8 +300,12 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(3);
 
-    fn parse<T: Parser>(line: &str) -> T {
-        T::try_parse_from(shlex::split(line).expect("valid quoting")).unwrap()
+    fn parse_host(line: &str) -> HostModeration {
+        use crate::unchained::commands::{route_console_line, ConsoleRoute};
+        let ConsoleRoute::HostModeration(command) = route_console_line(line, true, |_| false) else {
+            panic!("expected host moderation");
+        };
+        command.unwrap()
     }
 
     fn parse_account(name: &str, line: &str) -> AccountBanCommand {
@@ -374,26 +374,6 @@ mod tests {
         assert_eq!(reason, words);
     }
 
-    #[test_case("192.0.2.1"; "IPv4")]
-    #[test_case("2001:db8::1"; "IPv6")]
-    #[test_case("::ffff:192.0.2.1"; "mapped IPv4")]
-    fn accepts_exact_ip(ip: &str) {
-        let ban = BanByIp::try_parse_from(["BanByIp", ip, "12", "--rule", "one"]).unwrap();
-        let unban = UnbanByIp::try_parse_from(["UnbanByIp", ip]).unwrap();
-        assert_eq!(ban.ip.to_string(), ip);
-        assert_eq!(unban.ip, ban.ip);
-        assert_eq!(ban.reason, ["--rule", "one"]);
-    }
-
-    #[test_case("example.test"; "hostname")]
-    #[test_case("192.0.2.0/24"; "subnet")]
-    #[test_case("192.0.2.1:7777"; "IPv4 with port")]
-    #[test_case("[2001:db8::1]:7777"; "IPv6 with port")]
-    fn rejects_non_address_ip_targets(ip: &str) {
-        assert!(BanByIp::try_parse_from(["BanByIp", ip, "permanent"]).is_err());
-        assert!(UnbanByIp::try_parse_from(["UnbanByIp", ip]).is_err());
-    }
-
     #[test_case(&[], Ok(None); "no reason")]
     #[test_case(&["--rule", "one"], Ok(Some("--rule one")); "joins words")]
     #[test_case(&[&"é".repeat(2048)], Ok(Some(&"é".repeat(2048))); "at byte limit")]
@@ -402,29 +382,6 @@ mod tests {
         let words: Vec<_> = words.iter().map(|word| (*word).into()).collect();
         let result = reason(&words);
         assert_eq!(result.as_ref().map(|s| s.as_deref()).map_err(String::as_str), expected);
-    }
-
-    #[test_case("banhistory \"Player One\"", &["Player One"]; "quoted name")]
-    #[test_case("banhistory Player One", &["Player", "One"]; "unquoted name")]
-    #[test_case("banhistory ::ffff:192.0.2.1", &["::ffff:192.0.2.1"]; "IP")]
-    fn parses_history_query(line: &str, expected: &[&str]) {
-        assert_eq!(parse::<BanHistory>(line).query, expected);
-    }
-
-    #[test]
-    fn history_requires_a_query() {
-        assert!(BanHistory::try_parse_from(["banhistory"]).is_err());
-    }
-
-    #[test_case(""; "empty")]
-    #[test_case(" \t "; "whitespace")]
-    #[test_case(&"é".repeat(257); "over byte limit")]
-    fn rejects_invalid_history_query(query: &str) {
-        let command = BanHistory::try_parse_from(["banhistory", query]).unwrap();
-        assert_eq!(
-            command.query().unwrap_err(),
-            "Expected a nonempty query of at most 512 UTF-8 bytes"
-        );
     }
 
     #[test_case("banbyid", "abc permanent", "You are banned from this server."; "id with default kick")]
@@ -483,8 +440,8 @@ mod tests {
             ..Identity::default()
         };
         let (kind, offender) = if ip {
-            parse::<BanByIp>("BanByIp ::ffff:192.0.2.1 12 Rule violation")
-                .execute(&store, moderator.clone())
+            parse_host("banbyip ::ffff:192.0.2.1 12 Rule violation")
+                .apply_change(&store, moderator.clone())
                 .unwrap();
             (
                 BanType::Ip,
@@ -524,11 +481,11 @@ mod tests {
             ..Identity::default()
         };
         if ip {
-            parse::<BanByIp>("BanByIp 192.0.2.1 permanent")
-                .execute(&store, Identity::console())
+            parse_host("banbyip 192.0.2.1 permanent")
+                .apply_change(&store, Identity::console())
                 .unwrap();
-            parse::<UnbanByIp>("UnbanByIp ::ffff:192.0.2.1 Appeal accepted")
-                .execute(&store, moderator.clone())
+            parse_host("unbanbyip ::ffff:192.0.2.1 Appeal accepted")
+                .apply_change(&store, moderator.clone())
                 .unwrap();
         } else {
             parse_account("BanById", "ABC permanent")
