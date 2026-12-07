@@ -35,11 +35,13 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         // Cache query keys and decoded append candidates across prefix trials.
         let mut keys = Vec::new();
         keys.resize_with(self.policy.equivalent.map_or(0, |_| state.pending.len()), || None);
+        // Once expired rows are excluded, a prefix keeps a match iff it keeps the last match.
+        let mut last_matches = vec![None; keys.len()];
         let mut candidates = Snapshot::default();
         // None means not yet decoded; Some tracks eligibility in the current trial.
         let mut active = vec![None; keys.len()];
         // Reserve across edits without running their callbacks out of FIFO order.
-        let mut project = |retained: &dyn Fn(usize) -> bool| {
+        let mut project = |first, expires: Option<&[bool]>| {
             let equivalent = self.policy.equivalent;
             let mut pending = entries[live.len()..].iter();
             let mut edited_live = HashSet::new();
@@ -70,21 +72,35 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                         (self.indexes)(value, &mut |key| keys.push(key));
                         keys
                     });
-                    if keys.iter().any(|key| {
-                        state
-                            .snapshot
-                            .matching_confirmed(key)
-                            .filter(|e| {
-                                let row = e.metadata.line_index;
-                                retained(row) && !edited_live.contains(&row)
+                    let confirmed = |key| {
+                        state.snapshot.matching_confirmed(key).filter(|e| {
+                            let row = e.metadata.line_index;
+                            expires.is_none_or(|expires| !expires[row]) && !edited_live.contains(&row)
+                        })
+                    };
+                    let has_confirmed = if expires.is_some() {
+                        last_matches[i]
+                            .get_or_insert_with(|| {
+                                keys.iter()
+                                    .filter_map(|key| {
+                                        confirmed(key)
+                                            .rev()
+                                            .find(|e| eq(&e.value, value))
+                                            .map(|e| e.metadata.line_index)
+                                    })
+                                    .max()
                             })
-                            .chain(
-                                candidates
-                                    .matching_confirmed(key)
-                                    .filter(|e| active[e.metadata.line_index] == Some(true)),
-                            )
-                            .any(|e| eq(&e.value, value))
-                    }) {
+                            .is_some_and(|last| last >= first)
+                    } else {
+                        keys.iter().any(|key| confirmed(key).any(|e| eq(&e.value, value)))
+                    };
+                    if has_confirmed
+                        || keys.iter().any(|key| {
+                            candidates
+                                .matching_confirmed(key)
+                                .any(|e| active[e.metadata.line_index] == Some(true) && eq(&e.value, value))
+                        })
+                    {
                         continue;
                     }
                     if active[i].is_none()
@@ -112,7 +128,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                     && bytes <= self.options.max_file_bytes.saturating_sub(end.byte_offset))
         };
         let end = position(live.last().map(|e| e.metadata), stamp.needs_separator(), 0);
-        if project(&|_| true).is_none_or(|(count, bytes)| fits(end, count, bytes)) {
+        if project(0, None).is_none_or(|(count, bytes)| fits(end, count, bytes)) {
             return Ok(());
         }
         let mut expires = vec![false; live.len()];
@@ -133,7 +149,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                 byte_length: 0,
             };
             let first = rest.first().map_or(live.len(), |entry| entry.metadata.line_index);
-            let Some((count, append_bytes)) = project(&|row| row >= first && !expires[row]) else {
+            let Some((count, append_bytes)) = project(first, Some(&expires)) else {
                 return Ok(());
             };
             // Removing a match can turn a duplicate into an append.

@@ -88,6 +88,12 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
         if self.policy.equivalent.is_none() {
             let required = if self.policy.rotation.is_some() {
                 position(None, false, line.len() as u64)
+            } else if state.pending.len() != state.pending_inserts {
+                // An older edit can change the byte offset, but not the record count.
+                RecordPosition {
+                    byte_offset: 0,
+                    ..metadata
+                }
             } else {
                 metadata
             };
@@ -236,11 +242,14 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
                     }
                 }
             }
-            if let Some(error) = &rejected_rotation {
-                completed.push(Err(InsertError::Rejected(error.clone())));
-                continue;
-            }
-            let result = append(&self.path, self.options, last, separator, line);
+            let result = append(&self.path, self.options, last, separator, line).map_err(|error| {
+                match (&rejected_rotation, error) {
+                    (Some(rotation), InsertError::MaxEntriesExceeded | InsertError::MaxFileBytesExceeded) => {
+                        InsertError::Rejected(rotation.clone())
+                    }
+                    (_, error) => error,
+                }
+            });
             let stop = match &result {
                 Ok(pos) => {
                     last = Some(*pos);
