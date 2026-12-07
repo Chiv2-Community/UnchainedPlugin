@@ -200,6 +200,63 @@ fn undecodable_queued_edit_leaves_all_matches_unchanged() {
     assert_eq!(fs::read(&path).unwrap(), b"1.0\n2.0\n3.0\n");
 }
 
+#[test]
+fn queued_edit_stops_staging_at_the_file_byte_limit() {
+    let initial = b"1\n3\n5\n7\n";
+    let options = CollectionOptions {
+        max_file_bytes: initial.len() as u64,
+        ..Default::default()
+    };
+    with_records(initial, options, |c, path| {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let edit = c
+            .update(1, move |n| {
+                counter.fetch_add(1, Ordering::Relaxed);
+                Some(100 + n)
+            })
+            .unwrap();
+        assert_eq!(
+            edit.wait(),
+            Err("update not confirmed: JSONL file exceeds size limit".into())
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+        assert_eq!(fs::read(path).unwrap(), initial);
+    });
+}
+
+#[test]
+fn queued_edit_counts_unchanged_bytes_against_the_file_byte_limit() {
+    let initial = b"1\n22\n";
+    let options = CollectionOptions {
+        max_file_bytes: initial.len() as u64,
+        ..Default::default()
+    };
+    with_records(initial, options, |c, path| {
+        let edit = c.update(1, |_| Some(1111)).unwrap();
+        assert_eq!(
+            edit.wait(),
+            Err("update not confirmed: JSONL file exceeds size limit".into())
+        );
+        assert_eq!(fs::read(path).unwrap(), initial);
+    });
+}
+
+#[test]
+fn queued_edit_allows_later_shrink_to_offset_earlier_growth() {
+    let expected = b"123456\n  2\r\n3\n4";
+    let options = CollectionOptions {
+        max_file_bytes: expected.len() as u64,
+        ..Default::default()
+    };
+    with_records(b"1\n  2\r\n12345\n4", options, |c, path| {
+        let edit = c.update(1, |&n| Some(if n == 1 { 123456 } else { 3 })).unwrap();
+        assert_eq!(edit.wait(), Ok(2));
+        assert_eq!(fs::read(path).unwrap(), expected);
+        assert_eq!(c.get_by_line(3).unwrap().unwrap().metadata.byte_offset, 14);
+    });
+}
+
 #[test_case(false; "edit")]
 #[test_case(true; "insert")]
 fn queued_write_validates_the_decoded_value(insert: bool) {
@@ -1264,6 +1321,37 @@ fn pending_insert_is_visible_and_rebased_after_a_competing_append() {
         assert_eq!(pos.line_index, 2);
         assert!(!c.get_by_line(2).unwrap().unwrap().pending);
         assert_eq!(fs::read(path).unwrap(), b"1\n2\n3\n");
+    });
+}
+
+#[test_case(b"2\n", 2; "same origin")]
+#[test_case(b"12", 3; "separator shifts the tail")]
+fn pending_tail_after_replacing_confirmed_prefix(replacement: &[u8], offset: u64) {
+    with_records(b"1\n", Default::default(), |c, path| {
+        let lock = file::try_lock(path).unwrap();
+        let first = c.insert(33).unwrap();
+        let second = c.insert(555).unwrap();
+        let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap()).unwrap();
+        temp.write_all(replacement).unwrap();
+        temp.persist(path).unwrap();
+        eventually(|| c.get_by_line(0).unwrap().unwrap().value != 1);
+        let tail = c.get_all(&1).unwrap();
+        let expected = [
+            RecordPosition {
+                line_index: 1,
+                byte_offset: offset,
+                byte_length: 3,
+            },
+            RecordPosition {
+                line_index: 2,
+                byte_offset: offset + 3,
+                byte_length: 4,
+            },
+        ];
+        assert!(tail.iter().all(|entry| entry.pending));
+        assert!(tail.iter().map(|entry| entry.metadata).eq(expected));
+        drop(lock);
+        assert_eq!([first.wait().unwrap(), second.wait().unwrap()], expected);
     });
 }
 

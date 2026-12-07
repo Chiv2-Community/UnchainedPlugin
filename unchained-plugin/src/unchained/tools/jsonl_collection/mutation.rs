@@ -2,7 +2,7 @@
 use super::*;
 use std::{
     fs::File,
-    io::{self, Write},
+    io::{self, Seek, SeekFrom, Write},
 };
 impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
     pub(super) fn rewrite_matches(
@@ -12,9 +12,15 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         edit: impl Fn(&T) -> Result<Option<Vec<u8>>, String>,
     ) -> Result<usize, String> {
         let mut edits = Vec::new();
+        let mut remaining_bytes = self.options.max_file_bytes;
+        let mut replaced_bytes = 0;
         for entry in self.state.read().snapshot.matching_confirmed(index) {
             if let Some(bytes) = edit(&entry.value)? {
                 file::decode(&bytes, self.validate)?;
+                remaining_bytes = remaining_bytes
+                    .checked_sub(bytes.len() as u64)
+                    .ok_or_else(|| format!("update not confirmed: {}", InsertError::MaxFileBytesExceeded))?;
+                replaced_bytes += entry.metadata.byte_length;
                 edits.push(Edit {
                     position: entry.metadata,
                     bytes,
@@ -22,42 +28,45 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             }
         }
         let count = edits.len();
-        if count != 0 {
-            let result = self.rewrite(edits);
-            // Replacement or directory sync can fail after publication. Read before
-            // completing the receipt or allowing the next queued write.
-            let refreshed = self.refresh(stamp, result.is_err());
-            result?;
-            refreshed.map_err(|e| format!("update not confirmed: {e}"))?;
+        if count == 0 {
+            return Ok(0);
         }
+        let result = self.rewrite(edits, replaced_bytes, remaining_bytes);
+        // Replacement or directory sync can fail after publication. Read before
+        // completing the receipt or allowing the next queued write.
+        let refreshed = self.refresh(stamp, result.is_err());
+        result?;
+        refreshed.map_err(|e| format!("update not confirmed: {e}"))?;
         Ok(count)
     }
-    fn rewrite(&self, edits: Vec<Edit>) -> Result<(), String> {
+    fn rewrite(&self, edits: Vec<Edit>, replaced_bytes: u64, remaining_bytes: u64) -> Result<(), String> {
         let rewrite = || -> io::Result<()> {
             let mut input = File::open(&self.path)?;
-            let mut output = tempfile::NamedTempFile::new_in(self.path.parent().expect("absolute path"))?;
+            let len = input.metadata()?.len();
+            // Check the final size, not the net growth of a prefix of edits.
+            let unchanged = len.checked_sub(replaced_bytes).ok_or(io::ErrorKind::InvalidData)?;
+            if unchanged > remaining_bytes {
+                return Err(io::Error::other(InsertError::MaxFileBytesExceeded));
+            }
+            let last = edits.last().expect("nonempty edits").position;
+            let tail = len
+                .checked_sub(last.byte_offset + last.byte_length)
+                .ok_or(io::ErrorKind::InvalidData)?;
+            let parent = self.path.parent().expect("absolute path");
+            let mut output = tempfile::NamedTempFile::new_in(parent)?;
             let mut at = 0;
-            let mut len = input.metadata()?.len();
             for Edit { position: pos, bytes } in edits {
-                len = len
-                    .checked_sub(pos.byte_length)
-                    .and_then(|n| n.checked_add(bytes.len() as u64))
-                    .ok_or(io::ErrorKind::InvalidData)?;
                 let skip = pos.byte_offset - at;
-                super::file::copy_bytes(&mut input, &mut output, skip)?;
-                use std::io::{Seek, SeekFrom};
+                file::copy_bytes(&mut input, &mut output, skip)?;
                 at = pos.byte_offset + pos.byte_length;
                 input.seek(SeekFrom::Start(at))?;
                 output.write_all(&bytes)?;
             }
-            if len > self.options.max_file_bytes {
-                return Err(io::Error::other("JSONL file exceeds size limit"));
-            }
-            io::copy(&mut input, &mut output)?;
+            file::copy_bytes(&mut input, &mut output, tail)?;
             drop(input);
             output.as_file().sync_all()?;
             output.persist(&self.path)?;
-            super::file::sync_parent(self.path.parent().expect("absolute path"))
+            file::sync_parent(parent)
         };
         rewrite().map_err(|e| format!("update not confirmed: {e}"))
     }
