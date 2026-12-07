@@ -79,13 +79,15 @@ fn default_and_extensionless_custom_lists_archive_separately() {
     }
 }
 
-#[test_case("ban-list.archive.jsonl"; "default archive")]
-#[test_case("custom.jsonl.custom.Archive.JSONL"; "custom archive with mixed case")]
-fn rejects_archive_filename_as_active_list(filename: &str) {
+#[test_case("ban-list.archive.jsonl", ".archive.jsonl"; "default archive")]
+#[test_case("custom.jsonl.custom.Archive.JSONL", ".archive.jsonl"; "custom archive with mixed case")]
+#[test_case("custom.jsonl.lock", ".lock"; "lock sidecar")]
+#[test_case("custom.jsonl.LoCk", ".lock"; "lock sidecar with mixed case")]
+fn rejects_reserved_filename_as_active_list(filename: &str, reserved_suffix: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(filename);
     let error = open(path, Duration::from_secs(300)).err().expect("reserved filename");
-    assert_eq!(error, "Active ban-list filenames must not end in .archive.jsonl");
+    assert_eq!(error, format!("Active ban-list filenames must not end in {reserved_suffix}"));
 }
 
 #[test]
