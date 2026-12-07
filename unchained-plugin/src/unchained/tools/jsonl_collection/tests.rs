@@ -368,6 +368,39 @@ fn equivalence_reduces_append_demand(
 }
 
 #[test]
+fn equivalent_receipts_include_separator_added_in_same_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    fs::write(&path, b"0").unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let c = Numbers::start_with_policy(
+        &path,
+        |n| [*n],
+        Default::default(),
+        |_| Ok(()),
+        |_, _, _, _| {},
+        true,
+        WritePolicy {
+            rotation: None,
+            equivalent: Some(u32::eq),
+        },
+    )
+    .unwrap();
+    let receipts = [0, 1, 0].map(|n| c.insert(n).unwrap());
+    drop(lock);
+    let positions = receipts.map(|receipt| receipt.wait().unwrap());
+    assert_eq!(fs::read(path).unwrap(), b"0\n1\n");
+    assert_eq!(
+        positions,
+        [
+            c.get_one(&0).unwrap().unwrap().metadata,
+            c.get_one(&1).unwrap().unwrap().metadata,
+            c.get_one(&0).unwrap().unwrap().metadata
+        ]
+    );
+}
+
+#[test]
 fn equivalent_insert_is_confirmed_before_rotation() {
     type Gate = (mpsc::Sender<()>, mpsc::Receiver<()>);
     static ROTATING: Mutex<Option<Gate>> = Mutex::new(None);
@@ -465,6 +498,73 @@ fn prefix_expansion_reuses_indexes() {
 }
 
 #[test]
+fn prefix_expansion_does_not_rescan_edit_buckets() {
+    use std::hash::Hasher;
+
+    const N: u32 = 64;
+    static MIDDLE_HASHES: AtomicUsize = AtomicUsize::new(0);
+    static TRAILING_HASHES: AtomicUsize = AtomicUsize::new(0);
+
+    struct Key(u32, Option<&'static AtomicUsize>);
+    impl PartialEq for Key {
+        fn eq(&self, other: &Self) -> bool {
+            self.0 == other.0
+        }
+    }
+    impl Eq for Key {}
+    impl Hash for Key {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            if let Some(counter) = self.1 {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+            self.0.hash(state);
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    let initial: String = (1..=N).map(|n| format!("{n}\n")).collect();
+    fs::write(&path, &initial).unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let mut rotation = rotation(&archive, 1);
+    rotation.expired = |_| false;
+    let c = JsonlCollection::start_with_policy(
+        &path,
+        |&n| [Key(n, None), Key(0, None)],
+        CollectionOptions {
+            max_entries: N as usize,
+            ..Default::default()
+        },
+        |_| Ok(()),
+        |_, _, _, _| {},
+        true,
+        WritePolicy {
+            equivalent: Some(u32::eq),
+            rotation: Some(rotation),
+        },
+    )
+    .unwrap();
+    let first = c.insert(N + 1).unwrap();
+    let middle = c.update(Key(N + 1, Some(&MIDDLE_HASHES)), |n| Some(n + 1)).unwrap();
+    let rest: Vec<_> = (1..N).map(|n| c.insert(n).unwrap()).collect();
+    let trailing = c.update(Key(0, Some(&TRAILING_HASHES)), |_| None).unwrap();
+    drop(lock);
+
+    assert_eq!(first.wait().unwrap().line_index, 0);
+    assert_eq!(middle.wait().unwrap(), 1);
+    for (line, receipt) in (1..N).zip(rest) {
+        assert_eq!(receipt.wait().unwrap().line_index, line as usize);
+    }
+    assert_eq!(trailing.wait().unwrap(), 0);
+    assert_eq!(fs::read_to_string(archive).unwrap(), initial);
+    assert_eq!(c.get_one(&Key(N + 2, None)).unwrap().unwrap().value, N + 2);
+    assert!(MIDDLE_HASHES.load(Ordering::Relaxed) < 10);
+    // The trailing edit key is only looked up when the edit actually runs.
+    assert_eq!(TRAILING_HASHES.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn prefix_expansion_bounds_shared_bucket_comparisons() {
     const LIVE: u32 = 2000;
     const INSERTS: u32 = 128;
@@ -512,12 +612,13 @@ fn prefix_expansion_bounds_shared_bucket_comparisons() {
     assert!(comparisons <= limit, "{comparisons} equivalence comparisons");
 }
 
-#[test_case(true, false, b"10\n7\n", b"8\n9\n1\n", [1, 2, 2]; "late predecessor saves space")]
-#[test_case(true, true, b"10\n7\n8\n", b"9\n3\n2\n", [0, 1, 2]; "edit invalidates late predecessor")]
-#[test_case(false, false, b"10\n7\n8\n", b"9\n1\n2\n", [0, 1, 2]; "equivalence requires a shared index")]
+#[test_case(true, None, b"10\n7\n", b"8\n9\n1\n", [1, 2, 2]; "late predecessor saves space")]
+#[test_case(true, Some(false), b"10\n7\n8\n", b"9\n3\n2\n", [0, 1, 2]; "later edit invalidates late predecessor")]
+#[test_case(true, Some(true), b"10\n7\n", b"8\n9\n1\n", [1, 2, 2]; "earlier edit preserves late predecessor")]
+#[test_case(false, None, b"10\n7\n8\n", b"9\n1\n2\n", [0, 1, 2]; "equivalence requires a shared index")]
 fn prefix_expansion_matches_late_predecessors(
     shared: bool,
-    edit: bool,
+    edit_before_candidate: Option<bool>,
     archived: &[u8],
     expected: &[u8],
     positions: [usize; 3],
@@ -550,14 +651,18 @@ fn prefix_expansion_matches_late_predecessors(
     .unwrap();
     // 1 becomes an append only after 10 is removed; 2 was already tested without it.
     let first = c.insert(9).unwrap();
+    let before = (edit_before_candidate == Some(true)).then(|| c.update(101, |_| Some(3)).unwrap());
     let late = c.insert(1).unwrap();
-    let edited = edit.then(|| c.update(101, |_| Some(3)).unwrap());
+    let after = (edit_before_candidate == Some(false)).then(|| c.update(101, |_| Some(3)).unwrap());
     let last = c.insert(2).unwrap();
     drop(lock);
     assert_eq!(first.wait().unwrap().line_index, positions[0]);
+    if let Some(before) = before {
+        assert_eq!(before.wait().unwrap(), 0);
+    }
     assert_eq!(late.wait().unwrap().line_index, positions[1]);
-    if let Some(edited) = edited {
-        assert_eq!(edited.wait().unwrap(), 1);
+    if let Some(after) = after {
+        assert_eq!(after.wait().unwrap(), 1);
     }
     assert_eq!(last.wait().unwrap().line_index, positions[2]);
     assert_eq!(fs::read(archive).unwrap(), archived);
@@ -849,10 +954,10 @@ fn full_insert_run_reconciles_once_and_deduplicates_in_order() {
     let values = [0, 1, 0, 1].into_iter().chain((4..N).map(|i| i / 2));
     let receipts: Vec<_> = values.map(|n| (n, c.insert(n).unwrap())).collect();
     drop(lock);
-    for (i, (value, receipt)) in receipts.into_iter().enumerate() {
+    for (value, receipt) in receipts {
         let pos = receipt.wait().unwrap();
         assert_eq!(pos.line_index, value as usize);
-        assert_eq!(pos.byte_length, value.to_string().len() as u64 + u64::from(i != 0));
+        assert_eq!(pos.byte_length, value.to_string().len() as u64 + 1);
     }
     assert!(c
         .read(|s| s.entries().iter().filter(|e| !e.pending).map(|e| e.value).eq(0..N / 2))

@@ -6,7 +6,7 @@ use super::{
 };
 use serde::de::DeserializeOwned;
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     fs::File,
     hash::Hash,
     io::{self, BufReader, Seek, SeekFrom, Write},
@@ -33,32 +33,43 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         let state = self.state.read();
         let entries = state.snapshot.entries();
         let live = &entries[..entries.len() - state.pending_inserts];
+        // Edits after the last insert cannot change append demand.
+        let queue_end = state
+            .pending
+            .iter()
+            .rposition(|op| matches!(op, Pending::Insert { .. }))
+            .expect("capacity recovery starts at an insert")
+            + 1;
+        let ops = || state.pending.iter().take(queue_end).enumerate();
         // Cache query keys and decoded append candidates across prefix trials.
         let mut keys = Vec::new();
-        keys.resize_with(self.policy.equivalent.map_or(0, |_| state.pending.len()), || None);
+        keys.resize_with(self.policy.equivalent.map_or(0, |_| queue_end), || None);
         // Once expired rows are excluded, a prefix keeps a match iff it keeps the last match.
         let mut last_matches = vec![None; keys.len()];
         let mut candidates = Snapshot::<I, std::sync::Arc<T>>::default();
-        let mut active = vec![false; keys.len()];
+        // Cutoffs are stable across trials; zero marks candidates not appended in this trial.
+        let mut active_until = vec![0; keys.len()];
+        let mut candidate_cutoffs = vec![usize::MAX; keys.len()];
         // Discovery order can differ from queue order. Zero means not yet decoded.
         let mut discovered_at = vec![0; keys.len()];
         let mut predecessors = vec![(0, Vec::new()); keys.len()];
         let mut compared_for = vec![usize::MAX; keys.len()];
         // A confirmed match is usable only before the first edit to any of its indexes.
         let mut edited_live = Vec::new();
+        let mut edits = HashMap::<&I, Vec<usize>>::new();
         if self.policy.equivalent.is_some() {
-            let mut seen = HashSet::new();
-            for (i, op) in state.pending.iter().enumerate() {
+            for (i, op) in ops() {
                 if let Pending::Update { index, .. } = op {
-                    if seen.insert(index.as_ref()) {
-                        for entry in state.snapshot.matching_confirmed(index) {
-                            if edited_live.is_empty() {
-                                edited_live.resize(live.len(), usize::MAX);
-                            }
-                            let row = entry.metadata.line_index;
-                            edited_live[row] = edited_live[row].min(i);
-                        }
+                    edits.entry(index.as_ref()).or_default().push(i);
+                }
+            }
+            for (&index, positions) in &edits {
+                for entry in state.snapshot.matching_confirmed(index) {
+                    if edited_live.is_empty() {
+                        edited_live.resize(live.len(), usize::MAX);
                     }
+                    let row = entry.metadata.line_index;
+                    edited_live[row] = edited_live[row].min(positions[0]);
                 }
             }
         }
@@ -66,19 +77,11 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         let mut project = |first, expires: Option<&[bool]>| {
             let equivalent = self.policy.equivalent;
             let mut pending = entries[live.len()..].iter();
-            active.fill(false);
+            active_until.fill(0);
             let (mut count, mut bytes) = (0, 0);
-            for (i, op) in state.pending.iter().enumerate() {
-                let (line, decoded) = match op {
-                    Pending::Insert { line, decoded } => (line, decoded),
-                    Pending::Update { index, .. } => {
-                        if equivalent.is_some() {
-                            for e in candidates.matching_confirmed(index.as_ref()) {
-                                active[e.metadata.line_index] = false;
-                            }
-                        }
-                        continue;
-                    }
+            for (i, op) in ops() {
+                let Pending::Insert { line, decoded } = op else {
+                    continue;
                 };
                 let value = &pending.next().expect("one entry per pending insert").value;
                 let metadata = position(None, false, line.len() as u64);
@@ -138,12 +141,12 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                             }
                         }
                         *scanned = candidates.entries().len();
-                        matches.iter().any(|&row| active[row])
+                        matches.iter().any(|&row| i < active_until[row])
                     } else {
                         keys.iter().any(|key| {
                             candidates
                                 .matching_confirmed(key)
-                                .any(|e| active[e.metadata.line_index] && eq(e.value.as_ref(), value))
+                                .any(|e| i < active_until[e.metadata.line_index] && eq(e.value.as_ref(), value))
                         })
                     };
                     if has_predecessor {
@@ -157,10 +160,19 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                                 line_index: i,
                                 ..metadata
                             },
+                            |key| {
+                                // Only edits after insertion can invalidate this candidate.
+                                if let Some(&edit) = edits
+                                    .get(key)
+                                    .and_then(|positions| positions.get(positions.partition_point(|&edit| edit <= i)))
+                                {
+                                    candidate_cutoffs[i] = candidate_cutoffs[i].min(edit);
+                                }
+                            },
                         );
                         discovered_at[i] = candidates.entries().len();
                     }
-                    active[i] = true;
+                    active_until[i] = candidate_cutoffs[i];
                 }
                 count += 1;
                 bytes += metadata.byte_length;
