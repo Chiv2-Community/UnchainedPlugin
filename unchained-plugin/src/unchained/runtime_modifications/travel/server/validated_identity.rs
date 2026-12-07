@@ -2,12 +2,13 @@
 use super::super::url::TravelUrl;
 use crate::unchained::{
     features::{
-        auth::{Playfab, valid_account_id_string, server::{self, AdmissionCheck, AdmissionFields, VerifiedAccount}},
+        auth::{Playfab, server::{self, AdmissionCheck, AdmissionFields, VerifiedAccount}},
         server_browser::{AUTH_UNAVAILABLE, limits::JOIN_OPTIONS_STORAGE_LIMIT},
     },
     tools::hook_globals::{cli_args, globals},
 };
 use crate::unchained::features::auth::identity::OnlinePlayerId;
+use crate::unchained::tools::playfab_id;
 use std::{cell::RefCell, time::{Duration, Instant}};
 use unchained_sdk::Chivalry2::{
     Engine::{
@@ -57,7 +58,7 @@ unsafe fn restore_same_account(mode: *mut AGameMode, controller: *mut APlayerCon
     // Login assigned this ID before SetPlayer/PostLogin reached the lookup.
     let account = unsafe { ATBLPlayerState::from_ptr((*controller).base.player_state) }
         .and_then(|state| unsafe { state.playfab_oss_unique_id.to_native_string() });
-    let Some(account) = account.filter(|account| valid_account_id_string(account)) else {
+    let Some(account) = account.filter(|account| playfab_id::valid_account_id_string(account)) else {
         return false;
     };
     // Keep UE's restore/override/reactivation behavior, but never let its

@@ -91,12 +91,6 @@ impl Identity {
         }
     }
 
-    pub(super) fn player_key(&self) -> Option<BanKey> {
-        self.playfab_id
-            .clone()
-            .map(BanKey::Playfab)
-            .or_else(|| self.ip_address.map(BanKey::ip))
-    }
 
     pub(super) fn normalize(&mut self) -> Result<(), &'static str> {
         self.ip_address = self.ip_address.map(|ip| ip.to_canonical());

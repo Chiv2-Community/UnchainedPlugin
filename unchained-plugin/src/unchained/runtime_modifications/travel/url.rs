@@ -1,5 +1,5 @@
 //! Native URL parsing and serialization for admission hooks.
-use crate::unchained::features::auth::valid_account_id_string;
+use crate::unchained::tools::playfab_id;
 use crate::unchained::features::server_browser::limits::*;
 use server_browser_client_sdk::{admission::AdmissionError, playfab::admission_ticket};
 use std::net::{IpAddr, SocketAddr};
@@ -77,8 +77,8 @@ impl TravelUrl {
     /// # Safety
     /// Initialized native bindings; game-thread only.
     pub unsafe fn playfab_id(&self) -> Result<Option<String>, AdmissionError> {
-        let account = unsafe { self.option("PlayFabId=", crate::unchained::tools::playfab_id::MAX_LEN) }?;
-        if account.as_deref().is_some_and(|id| !valid_account_id_string(id)) {
+        let account = unsafe { self.option("PlayFabId=", playfab_id::MAX_LEN) }?;
+        if account.as_deref().is_some_and(|id| !playfab_id::valid_account_id_string(id)) {
             return Err(AdmissionError::Rejected);
         }
         Ok(account)
@@ -99,15 +99,16 @@ impl TravelUrl {
         account: &str,
         ticket: &str,
     ) -> Option<FString> {
-        if !admission_ticket(ticket) || !valid_account_id_string(account) {
+        if !admission_ticket(ticket) {
             return None;
         }
+        let account = playfab_id::normalize(account).ok()?;
         self.furl.protocol = FString::from("unreal");
         self.furl.host = FString::from(target.ip().to_string().as_str());
         self.furl.port = i32::from(target.port());
         // UE AddOption replaces an existing key case-insensitively.
         unsafe {
-            self.add_option("PlayFabId", &account.to_ascii_uppercase());
+            self.add_option("PlayFabId", &account);
             self.add_option("UnofficialTicket", ticket);
         }
         let url = unsafe { self.furl.to_native_string() };
