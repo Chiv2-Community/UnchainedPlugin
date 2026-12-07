@@ -5,8 +5,8 @@ use crate::unchained::features::events::EVENT_SYSTEM;
 #[cfg(feature = "server_registration")]
 use crate::unchained::features::auth::server::AdmissionCheck;
 use crate::unchained::{
-    features::{administration::bans, peer_address},
-    tools::hook_globals::cli_args,
+    features::administration::bans,
+    tools::{hook_globals::cli_args, peer_address},
 };
 use crate::unchained::tools::hook_globals::globals;
 use unchained_macros_core::{register_patch, Patch};

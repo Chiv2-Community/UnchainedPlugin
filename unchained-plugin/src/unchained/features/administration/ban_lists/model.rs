@@ -1,5 +1,5 @@
 //! Shared JSONL bans with explicit account or exact-IP enforcement.
-use crate::unchained::features::playfab_id;
+use crate::unchained::tools::playfab_id;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;

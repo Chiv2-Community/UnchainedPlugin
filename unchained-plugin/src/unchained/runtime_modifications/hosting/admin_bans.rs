@@ -1,11 +1,11 @@
 //! Route remote account moderation through the authorized native RPC.
 use crate::unchained::{
-    features::{
-        administration::{bans, Identity},
+    features::administration::{bans, Identity},
+    modules::administration::{AccountBanCommand, PlayerKick},
+    tools::{
+        hook_globals::{cli_args, globals},
         peer_address,
     },
-    modules::administration::{AccountBanCommand, PlayerKick},
-    tools::hook_globals::{cli_args, globals},
 };
 use clap::Parser;
 use unchained_sdk::Chivalry2::{
