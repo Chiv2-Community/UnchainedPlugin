@@ -163,15 +163,27 @@ impl FileStamp {
 }
 
 pub(super) fn try_lock(path: &Path) -> io::Result<File> {
+    let lock = open_lock(path)?;
+    lock.try_lock()?;
+    Ok(lock)
+}
+
+pub(super) fn open_lock(path: &Path) -> io::Result<File> {
     // Atomic replacement changes the data file's identity. Keep its lock at a stable path.
-    let lock = OpenOptions::new()
+    OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path.with_added_extension("lock"))?;
-    lock.try_lock()?;
-    Ok(lock)
+        .open(path.with_added_extension("lock"))
+}
+
+pub(super) fn sync_parent(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 /// Missing data is distinct from an invalid path or an unavailable parent directory.
 pub(super) fn open_data_file(path: &Path) -> io::Result<Option<File>> {

@@ -1,14 +1,13 @@
 use super::{
-    file::{copy_bytes, ends_with_newline, open_data_file, FileIdentity},
-    mutation::LockedWrite,
-    pending::{check, position, Pending},
-    CollectionData, FileStamp, JsonlCollection, JsonlEntry,
+    file::{copy_bytes, ends_with_newline, open_data_file, open_lock, sync_parent, FileIdentity},
+    pending::{check, Pending},
+    CollectionData, FileStamp, JsonlCollection, JsonlEntry, RecordPosition,
 };
 use serde::de::DeserializeOwned;
 use std::{
     fs::File,
     hash::Hash,
-    io::{self, BufReader, Write},
+    io::{self, BufReader, Seek, SeekFrom, Write},
     path::Path,
 };
 use tempfile::NamedTempFile;
@@ -25,53 +24,143 @@ pub struct RotationPolicy<T> {
 }
 
 impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
-    pub(super) fn recover_capacity(&self, stamp: &mut FileStamp) -> Result<(), RotateError> {
+    pub(super) fn recover_capacity(&self, stamp: &mut FileStamp, source_lock: &File) -> Result<(), RotateError> {
         let Some(policy) = &self.policy.rotation else {
             return Ok(());
         };
         let state = self.state.read();
-        let pending_count = state.pending_inserts;
-        let mut empty = None;
-        let mut lengths = Vec::new();
-        for pending in &state.pending {
-            let Pending::Insert { line, .. } = pending else { break };
-            let len = line.len() as u64;
-            let next = position(empty, false, len);
-            // Do not evict the entire file for a batch that could never fit in it.
-            if check(self.options, next).is_err() {
-                break;
-            }
-            lengths.push(len);
-            empty = Some(next);
-        }
-        drop(state);
-        let fits = |stamp: &FileStamp| {
-            let mut last = self.last_position();
-            for (i, len) in lengths.iter().enumerate() {
-                let next = position(last, i == 0 && stamp.needs_separator(), *len);
-                if check(self.options, next).is_err() {
-                    return false;
-                }
-                last = Some(next);
-            }
-            true
+        // Edits are FIFO barriers for writes, not for counting queued inserts.
+        let (count, bytes) = state.pending.iter().fold((0, 0), |(count, bytes), p| match p {
+            Pending::Insert { line, .. } => (count + 1, bytes + line.len() as u64),
+            Pending::Update { .. } => (count, bytes),
+        });
+        let entries = state.snapshot.entries();
+        let live = &entries[..entries.len() - state.pending_inserts];
+        let fits = |live_count, live_bytes, separator| {
+            check(
+                self.options,
+                RecordPosition {
+                    line_index: live_count + count - 1,
+                    byte_offset: live_bytes,
+                    byte_length: bytes + u64::from(separator),
+                },
+            )
+            .is_ok()
         };
-        if fits(stamp) {
+        let live_bytes = live
+            .last()
+            .map_or(0, |e| e.metadata.byte_offset + e.metadata.byte_length);
+        if fits(live.len(), live_bytes, stamp.needs_separator()) || !fits(0, 0, false) {
+            // If even an empty file cannot fit the queue, let the writer try
+            // its head without evicting anything.
             return Ok(());
         }
-        LockedWrite { data: self, stamp }.rotate(&policy.archive, |entry| (policy.expired)(&entry.value))?;
-        if !fits(stamp) {
-            let count = policy.minimum_prefix.max(pending_count);
-            let moved =
-                LockedWrite { data: self, stamp }.rotate(&policy.archive, |entry| entry.metadata.line_index < count)?;
-            if moved > 0 {
-                log::warn!(
-                    "Archived the first {moved} records from {} to make room",
-                    self.path.display()
-                );
-            }
+        let (expired, retained): (Vec<_>, Vec<_>) = live.iter().partition(|entry| (policy.expired)(&entry.value));
+        let fits_retained = |retained: &[&JsonlEntry<T>]| {
+            fits(
+                retained.len(),
+                retained.iter().map(|e| e.metadata.byte_length).sum(),
+                stamp.needs_separator() && retained.last().is_some_and(|e| e.metadata.line_index + 1 == live.len()),
+            )
+        };
+        let prefix = if fits_retained(&retained) {
+            0
+        } else {
+            policy.minimum_prefix.max(count).min(retained.len())
+        };
+        if !fits_retained(&retained[prefix..]) {
+            return Ok(());
+        }
+        let selected = expired
+            .into_iter()
+            .chain(retained.into_iter().take(prefix))
+            .map(|e| e.metadata)
+            .collect();
+        drop(state);
+        self.rotate_selected(stamp, source_lock, &policy.archive, selected)?;
+        if prefix != 0 {
+            log::warn!(
+                "Archived the first {prefix} unexpired records from {} to make room",
+                self.path.display()
+            );
         }
         Ok(())
+    }
+
+    fn rotate_selected(
+        &self,
+        stamp: &mut FileStamp,
+        source_lock: &File,
+        destination: &Path,
+        mut selected: Vec<RecordPosition>,
+    ) -> Result<usize, RotateError> {
+        let source = &self.path;
+        let dest = std::path::absolute(destination)?;
+        for path in [source, &dest] {
+            if path.file_name().is_none() || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lock")) {
+                return Err(io::Error::other("expected a data file, not a directory or sidecar path").into());
+            }
+        }
+        if selected.is_empty() {
+            return Ok(0);
+        }
+
+        let dest_lock = open_lock(&dest)?;
+        if FileIdentity::of(source_lock, &source_lock.metadata()?)?
+            == FileIdentity::of(&dest_lock, &dest_lock.metadata()?)?
+        {
+            return Err(io::Error::other("source and destination use the same sidecar").into());
+        }
+        dest_lock.try_lock().map_err(io::Error::from)?;
+        let source_parent = source.parent().unwrap();
+        let dest_parent = dest.parent().unwrap();
+        let input = File::open(source)?;
+        let mut archive = NamedTempFile::new_in(dest_parent)?;
+        if let Some(mut old) = open_data_file(&dest)? {
+            if FileIdentity::of(&input, &input.metadata()?)? == FileIdentity::of(&old, &old.metadata()?)? {
+                return Err(io::Error::other("source and destination refer to the same file").into());
+            }
+            let end = io::copy(&mut old, &mut archive)?;
+            if !ends_with_newline(&mut old, end)? {
+                archive.write_all(b"\n")?;
+            }
+        }
+        let mut input = BufReader::new(input);
+        // Keep archive order (expired, then prefix); partition the source in file order.
+        let unterminated = stamp.needs_separator().then(|| self.last_position()).flatten();
+        let mut offset = 0;
+        let mut separator = false;
+        for pos in &selected {
+            if separator {
+                archive.write_all(b"\n")?;
+            }
+            if offset != pos.byte_offset {
+                input.seek(SeekFrom::Start(pos.byte_offset))?;
+            }
+            copy_bytes(&mut input, &mut archive, pos.byte_length)?;
+            offset = pos.byte_offset + pos.byte_length;
+            separator = Some(*pos) == unterminated;
+        }
+        selected.sort_unstable_by_key(|pos| pos.line_index);
+        input.rewind()?;
+        let mut retained = NamedTempFile::new_in(source_parent)?;
+        let mut offset = 0;
+        for pos in &selected {
+            copy_bytes(&mut input, &mut retained, pos.byte_offset - offset)?;
+            offset = pos.byte_offset + pos.byte_length;
+            input.seek(SeekFrom::Start(offset))?;
+        }
+        io::copy(&mut input, &mut retained)?;
+        drop(input);
+        archive.as_file().sync_all()?;
+        retained.as_file().sync_all()?;
+        archive.persist(&dest).map_err(|e| e.error)?;
+        sync_parent(dest_parent).map_err(RotateError::Archived)?;
+        retained.persist(source).map_err(|e| RotateError::Archived(e.error))?;
+        self.refresh(stamp, true)
+            .map_err(|e| RotateError::Moved(io::Error::other(e)))?;
+        sync_parent(source_parent).map_err(RotateError::Moved)?;
+        Ok(selected.len())
     }
 }
 
@@ -105,87 +194,20 @@ impl From<io::Error> for RotateError {
 pub(super) fn rotate<I: Eq + Hash, T: DeserializeOwned>(
     collection: &JsonlCollection<I, T>,
     destination: &Path,
-    predicate: impl FnMut(&JsonlEntry<T>) -> bool,
+    mut predicate: impl FnMut(&JsonlEntry<T>) -> bool,
 ) -> Result<usize, RotateError> {
     let data = &collection.inner;
-    let _source_lock = super::file::try_lock(&data.path)?;
+    let source_lock = super::file::try_lock(&data.path)?;
     let mut stamp = data.file.lock();
     data.refresh(&mut stamp, false).map_err(io::Error::other)?;
-    LockedWrite {
-        data,
-        stamp: &mut stamp,
-    }
-    .rotate(destination, predicate)
-}
-
-impl<I: Eq + Hash, T: DeserializeOwned> LockedWrite<'_, I, T> {
-    pub(crate) fn rotate(
-        &mut self,
-        destination: &Path,
-        mut predicate: impl FnMut(&JsonlEntry<T>) -> bool,
-    ) -> Result<usize, RotateError> {
-        let source = &self.data.path;
-        let dest = std::path::absolute(destination)?;
-        for path in [source, &dest] {
-            if path.file_name().is_none() || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lock")) {
-                return Err(io::Error::other("expected a data file, not a directory or sidecar path").into());
-            }
-        }
-        let selected: Vec<_> = self
-            .data
-            .state
-            .read()
-            .snapshot
-            .entries()
-            .iter()
-            .filter(|e| !e.pending && predicate(e))
-            .map(|e| e.metadata)
-            .collect();
-        if selected.is_empty() {
-            return Ok(0);
-        }
-
-        let _dest_lock = super::file::try_lock(&dest)?;
-        let source_parent = source.parent().unwrap();
-        let dest_parent = dest.parent().unwrap();
-        let input = File::open(source)?;
-        let mut archive = NamedTempFile::new_in(dest_parent)?;
-        if let Some(mut old) = open_data_file(&dest)? {
-            if FileIdentity::of(&input, &input.metadata()?)? == FileIdentity::of(&old, &old.metadata()?)? {
-                return Err(io::Error::other("source and destination refer to the same file").into());
-            }
-            let end = io::copy(&mut old, &mut archive)?;
-            if !ends_with_newline(&mut old, end)? {
-                archive.write_all(b"\n")?;
-            }
-        }
-        let mut input = BufReader::new(input);
-        let mut retained = NamedTempFile::new_in(source_parent)?;
-        let mut offset = 0;
-        for pos in &selected {
-            copy_bytes(&mut input, &mut retained, pos.byte_offset - offset)?;
-            copy_bytes(&mut input, &mut archive, pos.byte_length)?;
-            offset = pos.byte_offset + pos.byte_length;
-        }
-        io::copy(&mut input, &mut retained)?;
-        drop(input);
-        archive.as_file().sync_all()?;
-        retained.as_file().sync_all()?;
-        archive.persist(&dest).map_err(|e| e.error)?;
-        sync_parent(dest_parent).map_err(RotateError::Archived)?;
-        retained.persist(source).map_err(|e| RotateError::Archived(e.error))?;
-        self.data
-            .refresh(self.stamp, true)
-            .map_err(|e| RotateError::Moved(io::Error::other(e)))?;
-        sync_parent(source_parent).map_err(RotateError::Moved)?;
-        Ok(selected.len())
-    }
-}
-
-fn sync_parent(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    File::open(path)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
+    let selected = data
+        .state
+        .read()
+        .snapshot
+        .entries()
+        .iter()
+        .filter(|e| !e.pending && predicate(e))
+        .map(|e| e.metadata)
+        .collect();
+    data.rotate_selected(&mut stamp, &source_lock, destination, selected)
 }
