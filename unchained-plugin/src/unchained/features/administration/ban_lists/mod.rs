@@ -150,7 +150,7 @@ fn open_with_options(path: PathBuf, options: jsonl::CollectionOptions) -> Result
             archive: if default_name {
                 path.with_file_name("ban-list.archive.jsonl")
             } else {
-                path.with_added_extension("archive.jsonl")
+                path.with_added_extension("custom.archive.jsonl")
             },
             expired: |ban: &Ban| ban.effective_expiration().is_some_and(|end| end <= Utc::now()),
             minimum_prefix: MINIMUM_ARCHIVE_PREFIX,

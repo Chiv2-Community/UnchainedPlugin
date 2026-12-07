@@ -86,14 +86,9 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
         }
         // With equivalence, only the locked worker can decide whether this insert needs space.
         if self.policy.equivalent.is_none() {
-            let required = if self.policy.rotation.is_some() {
+            let required = if self.policy.rotation.is_some() || state.pending.len() != state.pending_inserts {
+                // An older edit can change bytes and whether earlier inserts fit.
                 position(None, false, line.len() as u64)
-            } else if state.pending.len() != state.pending_inserts {
-                // An older edit can change the byte offset, but not the record count.
-                RecordPosition {
-                    byte_offset: 0,
-                    ..metadata
-                }
             } else {
                 metadata
             };

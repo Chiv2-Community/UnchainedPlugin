@@ -8,8 +8,8 @@ fn account_ban(id: &str) -> Ban {
     record
 }
 
-#[test_case(true, "custom.jsonl", "custom.jsonl.archive.jsonl"; "entry count")]
-#[test_case(false, "custom.json", "custom.json.archive.jsonl"; "file size")]
+#[test_case(true, "custom.jsonl", "custom.jsonl.custom.archive.jsonl"; "entry count")]
+#[test_case(false, "custom.json", "custom.json.custom.archive.jsonl"; "file size")]
 #[test_case(true, NAME, "ban-list.archive.jsonl"; "default archive name")]
 fn archives_expired_bans_before_live_bans(count_limit: bool, filename: &str, archive: &str) {
     let dir = tempfile::tempdir().unwrap();
@@ -47,8 +47,40 @@ fn archives_expired_bans_before_live_bans(count_limit: bool, filename: &str, arc
     assert_eq!(store.snapshot().unwrap(), [ban(), future, account_ban("003")]);
 }
 
+#[test]
+fn default_and_extensionless_custom_lists_archive_separately() {
+    let dir = tempfile::tempdir().unwrap();
+    let lists = [
+        (NAME, "ban-list.archive.jsonl", "DEF"),
+        ("ban-list", "ban-list.custom.archive.jsonl", "001"),
+    ]
+    .map(|(filename, archive, id)| {
+        let path = dir.path().join(filename);
+        let mut expired = account_ban(id);
+        expired.expiration = Some(expired.time_of_ban);
+        write_json_lines(&path, [&expired]).unwrap();
+        let options = CollectionOptions {
+            max_entries: 1,
+            ..Default::default()
+        };
+        (open_with_options(path, options).unwrap(), archive, expired)
+    });
+
+    for (store, _, _) in &lists {
+        store.ban(ban()).unwrap();
+        store.flush(WAIT).unwrap();
+    }
+    for (_, archive, expired) in lists {
+        let archived: Vec<Ban> = serde_jsonlines::json_lines(dir.path().join(archive))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(archived, [expired], "{archive}");
+    }
+}
+
 #[test_case("ban-list.archive.jsonl"; "default archive")]
-#[test_case("custom.jsonl.Archive.JSONL"; "custom archive with mixed case")]
+#[test_case("custom.jsonl.custom.Archive.JSONL"; "custom archive with mixed case")]
 fn rejects_archive_filename_as_active_list(filename: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(filename);
