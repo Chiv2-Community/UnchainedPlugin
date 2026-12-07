@@ -9,7 +9,7 @@ use super::{
 };
 use serde::de::DeserializeOwned;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     hash::Hash,
     io::{self, BufReader, Seek, SeekFrom, Write},
@@ -65,28 +65,28 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
     ) -> Vec<PlannedInsert> {
         let mut plan = Vec::new();
         let mut pending = state.snapshot.pending().iter();
-        let mut candidates: HashMap<I, Vec<(usize, &T, usize)>> = HashMap::new();
-        let mut edits = HashMap::<&I, Vec<usize>>::new();
-        let mut live_cutoffs = HashMap::new();
+        let mut candidates: HashMap<I, Vec<(usize, &T)>> = HashMap::new();
+        let mut edited_keys = HashSet::new();
+        let mut edited_live = HashSet::new();
+        let mut edited_candidates = HashSet::new();
         let last = state
             .pending
             .iter()
             .rposition(|op| matches!(op, Pending::Insert { .. }))
             .unwrap();
-        for (i, op) in state.pending.iter().take(last).enumerate() {
-            if let Pending::Update { index, .. } = op {
-                edits.entry(index).or_default().push(i);
-            }
-        }
-        for (&key, times) in &edits {
-            for entry in state.snapshot.matching_confirmed(key) {
-                let cutoff = live_cutoffs.entry(entry.metadata.line_index).or_insert(times[0]);
-                *cutoff = (*cutoff).min(times[0]);
-            }
-        }
-        for (i, op) in state.pending.iter().enumerate() {
-            let Pending::Insert { line, decoded } = op else {
-                continue;
+        for op in state.pending.iter().take(last + 1) {
+            let (line, decoded) = match op {
+                Pending::Insert { line, decoded } => (line, decoded),
+                Pending::Update { index, .. } => {
+                    // Only earlier candidates can be affected; don't run the edit twice.
+                    if edited_keys.insert(index.as_ref()) {
+                        edited_live.extend(state.snapshot.matching_confirmed(index).map(|e| e.metadata.line_index));
+                    }
+                    if let Some(bucket) = candidates.remove(index.as_ref()) {
+                        edited_candidates.extend(bucket.into_iter().map(|(n, _)| n));
+                    }
+                    continue;
+                }
             };
             let value = &pending.next().unwrap().value;
             let bytes = line.len() as u64;
@@ -100,7 +100,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
             (self.indexes)(value, &mut |key| {
                 for entry in state.snapshot.matching_confirmed(&key).rev() {
                     let row = entry.metadata.line_index;
-                    if live_cutoffs.get(&row).is_some_and(|&cutoff| cutoff <= i) || !eq(&entry.value, value) {
+                    if edited_live.contains(&row) || !eq(&entry.value, value) {
                         continue;
                     }
                     insert.last_live = insert.last_live.max(Some(row));
@@ -110,31 +110,18 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
                     }
                 }
                 if let Some(bucket) = candidates.get(&key) {
-                    insert.predecessors.extend(
-                        bucket
-                            .iter()
-                            .filter_map(|&(n, previous, until)| (i < until && eq(previous, value)).then_some(n)),
-                    );
+                    insert.predecessors.extend(bucket.iter().filter_map(|&(n, previous)| {
+                        (!edited_candidates.contains(&n) && eq(previous, value)).then_some(n)
+                    }));
                 }
             });
             insert.predecessors.sort_unstable();
             insert.predecessors.dedup();
             // Queries use the enqueued value; a prior append matches by its decoded value.
             let decoded = decoded.as_deref().expect("equivalence requires a decoded candidate");
-            let mut keys = Vec::new();
-            (self.indexes)(decoded, &mut |key| keys.push(key));
-            let until = keys
-                .iter()
-                .filter_map(|key| {
-                    let times = edits.get(key)?;
-                    times.get(times.partition_point(|&t| t <= i))
-                })
-                .copied()
-                .min()
-                .unwrap_or(usize::MAX);
-            for key in keys {
-                candidates.entry(key).or_default().push((plan.len(), decoded, until));
-            }
+            (self.indexes)(decoded, &mut |key| {
+                candidates.entry(key).or_default().push((plan.len(), decoded))
+            });
             plan.push(insert);
         }
         plan
@@ -276,14 +263,12 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         selected.sort_unstable_by_key(|pos| pos.line_index);
         input.rewind()?;
         let mut retained = NamedTempFile::new_in(source_parent)?;
-        let mut offset = 0;
-        for span in selected.chunk_by(|a, b| a.byte_offset + a.byte_length == b.byte_offset) {
-            copy_bytes(&mut input, &mut retained, span[0].byte_offset - offset)?;
-            let last = span[span.len() - 1];
-            offset = last.byte_offset + last.byte_length;
-            input.seek(SeekFrom::Start(offset))?;
-        }
-        io::copy(&mut input, &mut retained)?;
+        super::file::copy_with_edits(
+            &mut input,
+            &mut retained,
+            source_meta.len(),
+            selected.iter().map(|&pos| (pos, &[][..])),
+        )?;
         drop(input);
         sync_replacement(archive.as_file(), archive_meta.as_ref())?;
         sync_replacement(retained.as_file(), Some(&source_meta))?;

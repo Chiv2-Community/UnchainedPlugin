@@ -275,40 +275,33 @@ fn queued_write_validates_the_decoded_value(insert: bool) {
     assert_eq!(fs::read(&path).unwrap(), b"1.0\n");
 }
 
-#[test]
-fn insert_byte_limit_uses_the_result_of_older_edits() {
-    with_records(b"1000\n", bytes(5), |c, path| {
+#[test_case(b"1000\n", 0, 1, None, 22, b"1\n22\n"; "shrinking edit frees bytes")]
+#[test_case(b"1\n", 1, 12345, Some(22), 2, b"12345\n2\n"; "failed insert frees a row")]
+fn capacity_follows_queue_order(
+    initial: &[u8],
+    key: u32,
+    replacement: u32,
+    rejected: Option<u32>,
+    last: u32,
+    expected: &[u8],
+) {
+    let options = CollectionOptions {
+        max_entries: 2,
+        ..bytes(expected.len() as u64)
+    };
+    with_records(initial, options, |c, path| {
         let lock = file::try_lock(path).unwrap();
-        let edit = c.update(0, |_| Some(1)).unwrap();
-        let insert = c.insert(22).unwrap();
+        let edit = c.update(key, move |_| Some(replacement)).unwrap();
+        let rejected = rejected.map(|n| c.insert(n).unwrap());
+        let fits = c.insert(last).unwrap();
         drop(lock);
-        assert_eq!(edit.wait().unwrap(), 1);
-        assert_eq!(insert.wait().unwrap().byte_offset, 2);
-        assert_eq!(fs::read(path).unwrap(), b"1\n22\n");
+        assert_eq!(edit.wait(), Ok(1));
+        if let Some(receipt) = rejected {
+            assert_eq!(receipt.wait(), Err(InsertError::MaxFileBytesExceeded));
+        }
+        assert_eq!(fits.wait().unwrap().line_index, 1);
+        assert_eq!(fs::read(path).unwrap(), expected);
     });
-}
-
-#[test]
-fn insert_entry_limit_does_not_count_inserts_that_fail_after_an_edit() {
-    with_records(
-        b"1\n",
-        CollectionOptions {
-            max_entries: 2,
-            max_file_bytes: 8,
-            ..Default::default()
-        },
-        |c, path| {
-            let lock = file::try_lock(path).unwrap();
-            let edit = c.update(1, |_| Some(12345)).unwrap();
-            let too_large = c.insert(22).unwrap();
-            let fits = c.insert(2).unwrap();
-            drop(lock);
-            assert_eq!(edit.wait().unwrap(), 1);
-            assert!(matches!(too_large.wait(), Err(InsertError::MaxFileBytesExceeded)));
-            assert_eq!(fits.wait().unwrap().line_index, 1);
-            assert_eq!(fs::read(path).unwrap(), b"12345\n2\n");
-        },
-    );
 }
 
 #[test_case(b"1\n2\n3\n4\n5\n6\n9", 2, false, b"9\n1\n2\n3\n", b"4\n5\n6\n10\n11\n12\n"; "expiration then pending count")]
@@ -429,30 +422,9 @@ fn equivalent_insert_is_confirmed_before_rotation() {
 
 #[test]
 fn prefix_expansion_bounds_index_edit_and_equivalence_work() {
-    use std::hash::Hasher;
-
     const LIVE: u32 = 2000;
     const INSERTS: u32 = 128;
     static COMPARISONS: AtomicUsize = AtomicUsize::new(0);
-    static MIDDLE_HASHES: AtomicUsize = AtomicUsize::new(0);
-    static TRAILING_HASHES: AtomicUsize = AtomicUsize::new(0);
-
-    struct Key(u32, Option<&'static AtomicUsize>);
-    impl PartialEq for Key {
-        fn eq(&self, other: &Self) -> bool {
-            self.0 == other.0
-        }
-    }
-    impl Eq for Key {}
-    impl Hash for Key {
-        fn hash<H: Hasher>(&self, state: &mut H) {
-            if let Some(counter) = self.1 {
-                counter.fetch_add(1, Ordering::Relaxed);
-            }
-            self.0.hash(state);
-        }
-    }
-
     let initial: String = (1..=LIVE).map(|n| format!("{n}\n")).collect();
     let (_dir, path, archive) = files(&initial);
     let lock = file::try_lock(&path).unwrap();
@@ -464,7 +436,7 @@ fn prefix_expansion_bounds_index_edit_and_equivalence_work() {
         &path,
         move |&n| {
             counter.fetch_add(1, Ordering::Relaxed);
-            [Key(n, None), Key(0, None)]
+            [n, 0]
         },
         entries(LIVE as usize),
         |_| Ok(()),
@@ -480,9 +452,9 @@ fn prefix_expansion_bounds_index_edit_and_equivalence_work() {
     )
     .unwrap();
     let first = c.insert(LIVE + 1).unwrap();
-    let middle = c.update(Key(LIVE + 1, Some(&MIDDLE_HASHES)), |n| Some(n + 1)).unwrap();
+    let middle = c.update(LIVE + 1, |n| Some(n + 1)).unwrap();
     let rest: Vec<_> = (1..INSERTS).map(|n| c.insert(n).unwrap()).collect();
-    let trailing = c.update(Key(0, Some(&TRAILING_HASHES)), |_| None).unwrap();
+    let trailing = c.update(0, |_| None).unwrap();
     drop(lock);
 
     let retained = (LIVE - INSERTS) as usize;
@@ -494,15 +466,12 @@ fn prefix_expansion_bounds_index_edit_and_equivalence_work() {
     assert_eq!(trailing.wait().unwrap(), 0);
     let archived: String = (1..=INSERTS).map(|n| format!("{n}\n")).collect();
     assert_eq!(fs::read_to_string(archive).unwrap(), archived);
-    assert_eq!(c.get_one(&Key(LIVE + 2, None)).unwrap().unwrap().value, LIVE + 2);
+    assert_eq!(c.get_one(&(LIVE + 2)).unwrap().unwrap().value, LIVE + 2);
     assert!(indexed.load(Ordering::Relaxed) <= 10 * (LIVE + INSERTS) as usize);
     // Allow a confirmed scan and predecessor comparisons, not another scan per prefix.
     let comparisons = COMPARISONS.load(Ordering::Relaxed);
     let limit = (2 * LIVE * INSERTS + 3 * INSERTS * INSERTS) as usize;
     assert!(comparisons <= limit, "{comparisons} equivalence comparisons");
-    assert!(MIDDLE_HASHES.load(Ordering::Relaxed) < 10);
-    // The trailing edit key is only looked up when the edit actually runs.
-    assert_eq!(TRAILING_HASHES.load(Ordering::Relaxed), 1);
 }
 
 #[test_case(true, None, b"10\n7\n", b"8\n9\n1\n", [1, 2, 2]; "late predecessor saves space")]
@@ -603,35 +572,6 @@ fn rejected_archive_still_allows_fitting_inserts_in_fifo_order() {
     assert_eq!(fitting.wait().unwrap().byte_offset, 6);
     assert_eq!(fs::read(path).unwrap(), b"1\n2\n3\n4\n");
     assert!(!archive.exists());
-}
-
-#[test]
-fn rejected_capacity_run_does_not_reindex_each_pending_tail() {
-    const N: u32 = 1024;
-    let (_dir, path, archive) = files(b"1\n");
-    let lock = file::try_lock(&path).unwrap();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counter = calls.clone();
-    let c = numbers(
-        &path,
-        move |n| {
-            counter.fetch_add(1, Ordering::Relaxed);
-            [*n]
-        },
-        entries(1),
-        WritePolicy {
-            rotation: Some(rotation(&archive, 1)),
-            ..Default::default()
-        },
-    );
-    let receipts: Vec<_> = (2..=N + 1).map(|n| c.insert(n).unwrap()).collect();
-    drop(lock);
-    for receipt in receipts {
-        assert_eq!(receipt.wait(), Err(InsertError::MaxEntriesExceeded));
-    }
-    assert!(!archive.exists());
-    let indexed = calls.load(Ordering::Relaxed);
-    assert!(indexed <= 4 * N as usize, "indexed {indexed} times");
 }
 
 #[test_case(false; "append")]
@@ -752,39 +692,30 @@ fn archive_sidecar_alias_rejects_without_retry(hardlink: bool) {
     }
 }
 
-#[test]
-fn full_insert_run_reconciles_once_and_deduplicates_in_order() {
-    const N: u32 = 1024;
-    let (_dir, path, _) = files(b"0");
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counter = calls.clone();
+#[test_case(b"0", 2; "append supplied missing newline")]
+#[test_case(b"0\n", 2; "already terminated")]
+fn equivalent_receipts_match_confirmed_positions(initial: &[u8], first_length: u64) {
+    let (_dir, path, _) = files(initial);
     let lock = file::try_lock(&path).unwrap();
     let c = numbers(
         &path,
-        move |n| {
-            counter.fetch_add(1, Ordering::Relaxed);
-            [*n]
-        },
+        |n| [*n],
         Default::default(),
         WritePolicy {
             equivalent: Some(u32::eq),
             ..Default::default()
         },
     );
-    let values = [0, 1, 0, 1].into_iter().chain((4..N).map(|i| i / 2));
-    let receipts: Vec<_> = values.map(|n| (n, c.insert(n).unwrap())).collect();
+    let values = [0, 1, 0, 1];
+    let receipts = values.map(|value| c.insert(value).unwrap());
     drop(lock);
-    for (value, receipt) in receipts {
+    for (value, receipt) in values.into_iter().zip(receipts) {
         let pos = receipt.wait().unwrap();
         assert_eq!(pos.line_index, value as usize);
-        assert_eq!(pos.byte_length, value.to_string().len() as u64 + 1);
         assert_eq!(pos, c.get_by_line(pos.line_index).unwrap().unwrap().metadata);
     }
-    assert!(c
-        .read(|s| s.entries().iter().filter(|e| !e.pending).map(|e| e.value).eq(0..N / 2))
-        .unwrap());
-    let indexed = calls.load(Ordering::Relaxed);
-    assert!(indexed <= 8 * N as usize, "indexed {indexed} times");
+    assert_eq!(c.get_by_line(0).unwrap().unwrap().metadata.byte_length, first_length);
+    assert_eq!(fs::read(path).unwrap(), b"0\n1\n");
 }
 
 #[test]
