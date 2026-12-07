@@ -4,7 +4,6 @@ use crate::unchained::{
     modules::administration::{AccountBanCommand, PlayerKick},
     tools::{hook_globals::cli_args, peer_address},
 };
-use clap::Parser;
 use unchained_sdk::Chivalry2::{
     Engine::{AGameModeBase, APlayerController, FString, InvariantText, UNetConnection, UObjectType, UWorld},
     TBL::{ATBLGameState, ATBLPlayerController, ATBLPlayerState},
@@ -31,7 +30,7 @@ unsafe fn server_admin_cmd(controller: *mut ATBLPlayerController, command: *cons
 }
 
 unsafe fn execute(moderator: &APlayerController, line: &str, name: &str) -> Result<(), String> {
-    let command = parse_command(line, name)?;
+    let command = AccountBanCommand::parse_rpc_args(line, name)?;
     let (world, players) = if matches!(command, AccountBanCommand::UnbanById { .. }) {
         (None, None)
     } else {
@@ -52,12 +51,6 @@ unsafe fn execute(moderator: &APlayerController, line: &str, name: &str) -> Resu
         swarn!("{name}: ban queued, but player {player_name:?} (PlayFab ID: {playfab_id}) could not be kicked");
     }
     Ok(())
-}
-
-fn parse_command(line: &str, name: &str) -> Result<AccountBanCommand, String> {
-    let args = shlex::split(line).ok_or("Invalid quoting")?;
-    let args = ["admin", name].into_iter().chain(args.iter().map(String::as_str));
-    AccountBanCommand::try_parse_from(args).map_err(|_| "Invalid moderation command arguments".into())
 }
 
 unsafe fn kick_player(world: &UWorld, kick: &PlayerKick) -> bool {

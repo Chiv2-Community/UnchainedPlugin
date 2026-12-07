@@ -6,7 +6,6 @@ use std::{net::IpAddr, sync::Mutex};
 static STORE: Mutex<Option<BanStore>> = Mutex::new(None);
 const UNAVAILABLE: &str = "Server ban list unavailable. Please try again.";
 
-#[cfg(any(feature = "server_registration", feature = "cli_commands"))]
 pub(crate) fn with_store<T>(action: impl FnOnce(&BanStore) -> Result<T, String>) -> Result<T, String> {
     let store = STORE.lock().map_err(|_| UNAVAILABLE)?;
     action(store.as_ref().ok_or(UNAVAILABLE)?)
@@ -49,9 +48,9 @@ pub(crate) fn check_verified(
 
 fn check(account: Option<&str>, peer: Option<IpAddr>) -> Result<(), String> {
     let peer = peer.ok_or("Missing network peer address")?;
-    let store = STORE.lock().map_err(|_| UNAVAILABLE)?;
-    let store = store.as_ref().ok_or(UNAVAILABLE)?;
-    ban_lists::denial_message(store, account, peer, chrono::Utc::now())
-        .map_err(|_| UNAVAILABLE)?
-        .map_or(Ok(()), Err)
+    with_store(|store| {
+        ban_lists::denial_message(store, account, peer, chrono::Utc::now())
+            .map_err(|_| UNAVAILABLE)?
+            .map_or(Ok(()), Err)
+    })
 }
