@@ -193,6 +193,13 @@ pub(super) fn ends_with_newline(file: &mut File, end: u64) -> io::Result<bool> {
     Ok(byte == [b'\n'])
 }
 
+pub(super) fn copy_bytes(input: &mut impl Read, output: &mut impl io::Write, len: u64) -> io::Result<()> {
+    if io::copy(&mut input.take(len), output)? != len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
 fn read_records<T: DeserializeOwned>(
     limits: CollectionOptions,
     validate: fn(&mut T) -> Result<(), &'static str>,

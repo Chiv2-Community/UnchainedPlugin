@@ -3,6 +3,114 @@ use std::{fs, io::Write, path::Path, thread};
 use test_case::test_case;
 
 type Numbers = JsonlCollection<u32, u32>;
+
+#[test]
+fn queued_edit_preserves_other_bytes_and_runs_between_inserts() {
+    with_records(b"  8  \n", Default::default(), |c, path| {
+        let lock = file::try_lock(path).unwrap();
+        let first = c.insert(1).unwrap();
+        let update = c.update(1, |n| Some(n + 10)).unwrap();
+        let last = c.insert(3).unwrap();
+        assert_eq!(
+            c.get_all(&1).unwrap().into_iter().map(|e| e.value).collect::<Vec<_>>(),
+            [1, 3]
+        );
+        drop(lock);
+        first.wait().unwrap();
+        assert_eq!(update.wait().unwrap(), 1);
+        last.wait().unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"  8  \n11\n3\n");
+    });
+}
+
+#[test_case(1, [9, 1, 2, 3].as_slice(), [4, 5, 6, 10, 11, 12].as_slice(); "falls back to pending count")]
+#[test_case(3, [9, 9, 9].as_slice(), [1, 2, 3, 4, 10, 11, 12].as_slice(); "expiration alone is enough")]
+fn capacity_rechecks_entire_pending_batch(expired: usize, expected_archive: &[u32], expected_live: &[u32]) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    serde_jsonlines::write_json_lines(&path, (1..=7 - expired as u32).chain(std::iter::repeat_n(9, expired))).unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let c = Numbers::start_with_policy(
+        &path,
+        |n| [*n],
+        CollectionOptions {
+            max_entries: 7,
+            ..Default::default()
+        },
+        |_| Ok(()),
+        |_, _, _, _| {},
+        true,
+        WritePolicy {
+            rotation: Some(RotationPolicy {
+                archive: archive.clone(),
+                expired: |n| *n == 9,
+                minimum_prefix: 2,
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let receipts = [10, 11, 12].map(|n| c.insert(n).unwrap());
+    drop(lock);
+    for receipt in receipts {
+        receipt.wait().unwrap();
+    }
+    let values = |path: &Path| {
+        serde_jsonlines::json_lines(path)
+            .unwrap()
+            .collect::<Result<Vec<u32>, _>>()
+            .unwrap()
+    };
+    assert_eq!(values(&archive), expected_archive);
+    assert_eq!(values(&path), expected_live);
+}
+
+#[test]
+fn write_failure_does_not_block_reads_or_later_writes() {
+    with_records(b"1\n", Default::default(), |c, path| {
+        let lock = path.with_added_extension("lock");
+        fs::create_dir(&lock).unwrap();
+        assert!(c.insert(2).unwrap().wait().is_err());
+        assert_eq!(c.get_one(&1).unwrap().unwrap().value, 1);
+        assert!(c.get_one(&0).unwrap().is_none());
+        fs::remove_dir(lock).unwrap();
+        c.insert(2).unwrap().wait().unwrap();
+        c.flush(Duration::from_secs(2)).unwrap();
+    });
+}
+
+#[test]
+fn insert_too_large_for_empty_file_does_not_rotate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    fs::write(&path, b"1\n").unwrap();
+    let c = Numbers::start_with_policy(
+        &path,
+        |n| [*n],
+        CollectionOptions {
+            max_file_bytes: 2,
+            ..Default::default()
+        },
+        |_| Ok(()),
+        |_, _, _, _| {},
+        true,
+        WritePolicy {
+            rotation: Some(RotationPolicy {
+                archive: archive.clone(),
+                expired: |_| true,
+                minimum_prefix: 1000,
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(c.insert(123).unwrap_err(), InsertError::MaxFileBytesExceeded);
+    assert!(!archive.exists());
+    assert_eq!(fs::read(path).unwrap(), b"1\n");
+}
+
 fn with_records(bytes: &[u8], options: CollectionOptions, test: impl FnOnce(&Numbers, &Path)) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("records");

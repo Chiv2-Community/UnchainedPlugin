@@ -1,4 +1,4 @@
-use super::Inner;
+use super::{pending::Pass, CollectionData};
 use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
 use serde::de::DeserializeOwned;
 use std::{
@@ -45,7 +45,7 @@ impl Drop for WatchTask {
 }
 
 pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static>(
-    shared: Arc<Inner<I, T>>,
+    shared: Arc<CollectionData<I, T>>,
     interval: Duration,
     wait: bool,
 ) -> Result<WatchTask, String> {
@@ -53,25 +53,41 @@ pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + 
     let task = WatchTask::spawn(async move {
         let wake = shared.wake.clone();
         let rescan = Arc::new(AtomicBool::new(false));
+        let file_event = Arc::new(AtomicBool::new(false));
         let mut watcher = None;
         let mut ready = Some(ready);
         loop {
-            let delay = block_in_place(|| {
+            let pass = block_in_place(|| {
+                file_event.store(false, Ordering::Release);
                 let force = rescan.swap(false, Ordering::AcqRel);
                 if force || watcher.is_none() {
-                    watcher = watch_file(&shared.path, wake.clone(), rescan.clone(), None).ok();
+                    watcher = watch_file(&shared.path, wake.clone(), rescan.clone(), file_event.clone()).ok();
                 }
                 let mut file = shared.file.lock();
-                if shared.sync_pass(&mut file, force) {
-                    Duration::from_millis(100)
-                } else {
-                    interval
-                }
+                shared.sync_pass(&mut file, force)
             });
             if let Some(tx) = ready.take() {
                 let _ = tx.send(());
             }
-            let _ = tokio::time::timeout(delay, wake.notified()).await;
+            match pass {
+                Pass::More => tokio::task::yield_now().await,
+                Pass::LoadFailed => {
+                    let _ = tokio::time::timeout(interval, async {
+                        while !file_event.load(Ordering::Acquire) {
+                            wake.notified().await;
+                        }
+                    })
+                    .await;
+                }
+                Pass::Busy | Pass::Idle => {
+                    let delay = if matches!(pass, Pass::Busy) {
+                        Duration::from_millis(100)
+                    } else {
+                        interval
+                    };
+                    let _ = tokio::time::timeout(delay, wake.notified()).await;
+                }
+            }
         }
     });
     if wait {
@@ -80,11 +96,11 @@ pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + 
     Ok(task)
 }
 
-pub(crate) fn watch_file(
+fn watch_file(
     path: &Path,
     wake: Arc<Notify>,
     failed: Arc<AtomicBool>,
-    file_event: Option<Arc<AtomicBool>>,
+    file_event: Arc<AtomicBool>,
 ) -> notify::Result<notify::RecommendedWatcher> {
     use notify::Watcher;
     let parent = path.parent().expect("absolute file path");
@@ -99,9 +115,7 @@ pub(crate) fn watch_file(
             }
             _ => failed.store(true, Ordering::Release),
         }
-        if let Some(flag) = &file_event {
-            flag.store(true, Ordering::Release);
-        }
+        file_event.store(true, Ordering::Release);
         wake.notify_one();
     })?;
     watcher.watch(parent, notify::RecursiveMode::NonRecursive)?;

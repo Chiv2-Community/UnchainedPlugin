@@ -1,6 +1,8 @@
 use super::*;
 use std::{fs::OpenOptions, io::Write, sync::mpsc};
 
+const MAX_PENDING: usize = 1024;
+
 /// Completion of one locally visible insert. Dropping the receipt does not cancel it.
 #[derive(Debug)]
 pub struct InsertReceipt {
@@ -13,9 +15,37 @@ impl InsertReceipt {
             .unwrap_or_else(|_| Err(InsertError::Unconfirmed("collection closed before confirmation".into())))
     }
 }
-pub(super) struct Pending {
-    line: Arc<[u8]>,
-    pub(super) done: mpsc::Sender<Result<RecordPosition, InsertError>>,
+/// Completion of a queued update. Dropping the receipt does not cancel it.
+#[derive(Debug)]
+pub struct UpdateReceipt {
+    result: mpsc::Receiver<Result<usize, String>>,
+}
+impl UpdateReceipt {
+    /// Wait for the confirmed number of rewritten records.
+    pub fn wait(self) -> Result<usize, String> {
+        watch::wait_for(&self.result).map_err(|_| "collection closed before update confirmation".to_string())?
+    }
+}
+
+type Edit<T> = dyn Fn(&T) -> Result<Option<Vec<u8>>, String> + Send + Sync;
+
+pub(super) enum Pending<I, T> {
+    Insert {
+        line: Arc<[u8]>,
+        done: mpsc::Sender<Result<RecordPosition, InsertError>>,
+    },
+    Update {
+        index: Arc<I>,
+        edit: Arc<Edit<T>>,
+        done: mpsc::Sender<Result<usize, String>>,
+    },
+}
+
+pub(super) enum Pass {
+    Idle,
+    More,
+    Busy,
+    LoadFailed,
 }
 impl<I: Hash + Eq, T> CollectionState<I, T> {
     pub(super) fn project(&self, len: u64) -> RecordPosition {
@@ -26,19 +56,35 @@ impl<I: Hash + Eq, T> CollectionState<I, T> {
             len,
         )
     }
+
+    fn reserve_write(&mut self) -> Result<(), String> {
+        if self.pending.len() >= MAX_PENDING {
+            return Err("JSONL write queue is full".into());
+        }
+        if self.pending.is_empty() {
+            self.write_error = None;
+        }
+        Ok(())
+    }
 }
-impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
+impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
     pub(super) fn enqueue(&self, value: T) -> Result<InsertReceipt, InsertError>
     where
         T: Serialize,
     {
         let line: Arc<[u8]> = self.options.encode(&value)?.into();
         let mut state = self.state.write();
-        if let Some(e) = &state.load_error {
-            return Err(InsertError::Rejected(e.clone()));
-        }
         let metadata = state.project(line.len() as u64);
-        check(self.options, metadata)?;
+        if self.policy.rotation.is_some() {
+            // Never queue (and later rotate for) a record that cannot fit by itself.
+            check(self.options, position(None, false, line.len() as u64))?;
+        } else {
+            if let Some(e) = &state.load_error {
+                return Err(InsertError::Rejected(e.clone()));
+            }
+            check(self.options, metadata)?;
+        }
+        state.reserve_write().map_err(InsertError::Rejected)?;
         let (done, result) = mpsc::channel();
         state.snapshot.push(
             JsonlEntry {
@@ -48,61 +94,137 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
             },
             &*self.indexes,
         );
-        state.pending.push_back(Pending { line, done });
+        state.pending.push_back(Pending::Insert { line, done });
+        state.pending_inserts += 1;
         drop(state);
         self.wake.notify_one();
         Ok(InsertReceipt { result })
     }
-    /// Return true only for lock contention. Other failures are reported on the receipts.
-    pub(super) fn sync_pass(&self, file: &mut FileStamp, force: bool) -> bool {
+
+    pub(super) fn enqueue_update(
+        &self,
+        index: I,
+        edit: impl Fn(&T) -> Result<Option<Vec<u8>>, String> + Send + Sync + 'static,
+    ) -> Result<UpdateReceipt, String> {
+        let (done, result) = mpsc::channel();
+        let mut state = self.state.write();
+        state.reserve_write()?;
+        state.pending.push_back(Pending::Update {
+            index: Arc::new(index),
+            edit: Arc::new(edit),
+            done,
+        });
+        drop(state);
+        self.wake.notify_one();
+        Ok(UpdateReceipt { result })
+    }
+
+    pub(super) fn sync_pass(&self, file: &mut FileStamp, force: bool) -> Pass {
         if self.state.read().pending.is_empty() {
-            let _ = self.refresh(file, force);
-            return false;
+            return if self.refresh(file, force).is_ok() {
+                Pass::Idle
+            } else {
+                Pass::LoadFailed
+            };
         }
         let guard = file::try_lock(&self.path);
         // Read even if another writer holds the lock; refresh under it if we acquired it.
         if self.refresh(file, force).is_err() {
-            return false;
+            return Pass::LoadFailed;
         }
-        let _guard = match guard {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
-            Err(e) => {
-                let errors = (0..self.state.read().pending.len())
-                    .map(|_| Err(InsertError::Rejected(e.to_string())))
-                    .collect();
-                let _ = self.reconcile(file, false, errors);
-                return false;
+        if guard
+            .as_ref()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+        {
+            return Pass::Busy;
+        }
+        let state = self.state.read();
+        match state.pending.front().expect("only the watcher drains writes") {
+            Pending::Insert { line, .. } => {
+                let line = line.clone();
+                let entries = state.snapshot.entries();
+                let value = &entries[entries.len() - state.pending_inserts].value;
+                let same = self.confirmed_equivalent(&state.snapshot, value);
+                drop(state);
+                let result = match (&guard, same) {
+                    (Err(e), _) => Err(InsertError::Rejected(e.to_string())),
+                    (Ok(_), Some(pos)) => Ok(pos),
+                    (Ok(_), None) => {
+                        if let Err(e) = self.recover_capacity(file) {
+                            if matches!(&e, RotateError::Rejected(e) if e.kind() == std::io::ErrorKind::WouldBlock) {
+                                return Pass::Busy;
+                            }
+                            let _ = self.reconcile(file, false, Some(Err(InsertError::Rejected(e.to_string()))));
+                            return self.after_write();
+                        }
+                        append(
+                            &self.path,
+                            self.options,
+                            self.last_position(),
+                            file.needs_separator(),
+                            &line,
+                        )
+                    }
+                };
+                let _ = self.reconcile(file, false, Some(result));
             }
-        };
-        let lines: Vec<_> = self.state.read().pending.iter().map(|p| p.line.clone()).collect();
-        let mut last = self.last_position();
-        let mut separator = file.needs_separator();
-        let mut completed = Vec::new();
-        for line in lines {
-            let result = append(&self.path, self.options, last, separator, &line);
-            if let Ok(pos) = result {
-                last = Some(pos);
-                separator = false;
-            }
-            let ambiguous = matches!(result, Err(InsertError::Unconfirmed(_)));
-            completed.push(result);
-            if ambiguous {
-                break;
+            Pending::Update { index, edit, .. } => {
+                let (index, edit) = (index.clone(), edit.clone());
+                drop(state);
+                let result = match &guard {
+                    Ok(_) => self.rewrite_matches(&index, &*edit).and_then(|count| {
+                        self.refresh(file, false)
+                            .map_err(|e| format!("update not confirmed: {e}"))?;
+                        Ok(count)
+                    }),
+                    Err(e) => Err(e.to_string()),
+                };
+                let mut state = self.state.write();
+                let Some(Pending::Update { done, .. }) = state.pending.pop_front() else {
+                    unreachable!("completed update must be the first queued write");
+                };
+                self.record_write_error(&mut state, &result);
+                let _ = done.send(result);
+                drop(state);
+                self.notify_progress();
             }
         }
-        let _ = self.reconcile(file, false, completed);
-        false
+        self.after_write()
+    }
+
+    fn after_write(&self) -> Pass {
+        let state = self.state.read();
+        if state.load_error.is_some() {
+            Pass::LoadFailed
+        } else if state.pending.is_empty() {
+            Pass::Idle
+        } else {
+            Pass::More
+        }
+    }
+
+    fn confirmed_equivalent(&self, snapshot: &Snapshot<I, T>, value: &T) -> Option<RecordPosition> {
+        let equivalent = self.policy.equivalent?;
+        let mut found = None;
+        (self.indexes)(value, &mut |index| {
+            if found.is_none() {
+                found = snapshot
+                    .matching(&index)
+                    .find(|entry| !entry.pending && equivalent(&entry.value, value))
+                    .map(|entry| entry.metadata);
+            }
+        });
+        found
     }
 }
-fn position(last: Option<RecordPosition>, separator: bool, length: u64) -> RecordPosition {
+pub(super) fn position(last: Option<RecordPosition>, separator: bool, length: u64) -> RecordPosition {
     RecordPosition {
         line_index: last.map_or(0, |p| p.line_index + 1),
         byte_offset: last.map_or(0, |p| p.byte_offset + p.byte_length + u64::from(separator)),
         byte_length: length,
     }
 }
-fn check(options: CollectionOptions, pos: RecordPosition) -> Result<(), InsertError> {
+pub(super) fn check(options: CollectionOptions, pos: RecordPosition) -> Result<(), InsertError> {
     if pos.line_index >= options.max_entries {
         return Err(InsertError::MaxEntriesExceeded);
     }
@@ -111,7 +233,7 @@ fn check(options: CollectionOptions, pos: RecordPosition) -> Result<(), InsertEr
     }
     Ok(())
 }
-pub(super) fn append(
+fn append(
     path: &Path,
     options: CollectionOptions,
     last: Option<RecordPosition>,
