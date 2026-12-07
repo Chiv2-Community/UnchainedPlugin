@@ -1,6 +1,6 @@
 use super::{
     file::{ends_with_newline, open_data_file, FileIdentity},
-    sidecar, JsonlCollection, JsonlEntry,
+    JsonlCollection, JsonlEntry,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -64,7 +64,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
                 return Err(io::Error::other("expected a data file, not a directory or sidecar path").into());
             }
         }
-        let _source_lock = lock(source)?;
+        let _source_lock = super::file::try_lock(source)?;
         let mut stamp = self.inner.file.lock();
         self.inner.refresh(&mut stamp, false).map_err(io::Error::other)?;
         let selected: Vec<_> = self
@@ -81,7 +81,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             return Ok(0);
         }
 
-        let _dest_lock = lock(&dest)?;
+        let _dest_lock = super::file::try_lock(&dest)?;
         let source_parent = source.parent().unwrap();
         let dest_parent = dest.parent().unwrap();
         let input = File::open(source)?;
@@ -116,12 +116,6 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         sync_parent(source_parent).map_err(RotateError::Moved)?;
         Ok(selected.len())
     }
-}
-
-fn lock(path: &Path) -> io::Result<File> {
-    let lock = sidecar(path)?;
-    lock.try_lock()?;
-    Ok(lock)
 }
 
 fn copy_bytes(input: &mut impl Read, output: &mut impl Write, len: u64) -> io::Result<()> {

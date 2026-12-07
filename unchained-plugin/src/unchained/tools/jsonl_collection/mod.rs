@@ -34,7 +34,6 @@ mod rotate;
 pub use rotate::RotateError;
 mod snapshot;
 mod watch;
-use file::sidecar;
 use file::FileStamp;
 use parking_lot::{Mutex, RwLock};
 use serde::{de::DeserializeOwned, Serialize};

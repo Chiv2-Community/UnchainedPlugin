@@ -54,39 +54,34 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
         Ok(InsertReceipt { result })
     }
     /// Return true only for lock contention. Other failures are reported on the receipts.
-    pub(super) fn write_pending(&self, file: &mut FileStamp) -> bool {
-        let lines: Vec<_> = self.state.read().pending.iter().map(|p| p.line.clone()).collect();
-        if lines.is_empty() {
+    pub(super) fn sync_pass(&self, file: &mut FileStamp, force: bool) -> bool {
+        if self.state.read().pending.is_empty() {
+            let _ = self.refresh(file, force);
             return false;
         }
-        let guard = sidecar(&self.path).and_then(|f| {
-            f.try_lock()?;
-            Ok(f)
-        });
+        let guard = file::try_lock(&self.path);
+        // Read even if another writer holds the lock; refresh under it if we acquired it.
+        if self.refresh(file, force).is_err() {
+            return false;
+        }
         let _guard = match guard {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
             Err(e) => {
-                let errors = lines
-                    .iter()
+                let errors = (0..self.state.read().pending.len())
                     .map(|_| Err(InsertError::Rejected(e.to_string())))
                     .collect();
                 let _ = self.reconcile(file, false, errors);
                 return false;
             }
         };
-        if self.refresh(file, false).is_err() {
-            return false;
-        }
+        let lines: Vec<_> = self.state.read().pending.iter().map(|p| p.line.clone()).collect();
         let mut last = self.last_position();
         let mut separator = file.needs_separator();
         let mut completed = Vec::new();
         for line in lines {
-            let pos = position(last, separator, line.len() as u64);
-            let result = check(self.options, pos)
-                .and_then(|()| append(&self.path, separator, &line))
-                .map(|()| pos);
-            if result.is_ok() {
+            let result = append(&self.path, self.options, last, separator, &line);
+            if let Ok(pos) = result {
                 last = Some(pos);
                 separator = false;
             }
@@ -116,7 +111,15 @@ fn check(options: CollectionOptions, pos: RecordPosition) -> Result<(), InsertEr
     }
     Ok(())
 }
-fn append(path: &Path, separator: bool, line: &[u8]) -> Result<(), InsertError> {
+pub(super) fn append(
+    path: &Path,
+    options: CollectionOptions,
+    last: Option<RecordPosition>,
+    separator: bool,
+    line: &[u8],
+) -> Result<RecordPosition, InsertError> {
+    let pos = position(last, separator, line.len() as u64);
+    check(options, pos)?;
     let mut out = OpenOptions::new()
         .create(true)
         .append(true)
@@ -129,5 +132,6 @@ fn append(path: &Path, separator: bool, line: &[u8]) -> Result<(), InsertError> 
         out.write_all(line)?;
         out.sync_all()
     };
-    write().map_err(|e| InsertError::Unconfirmed(e.to_string()))
+    write().map_err(|e| InsertError::Unconfirmed(e.to_string()))?;
+    Ok(pos)
 }

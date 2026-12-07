@@ -153,19 +153,13 @@ fn rejected_rotation_preserves_source(dest: &str) {
 #[test]
 fn pending_insert_is_visible_and_rebased_after_a_competing_append() {
     with_records(b"1\n", Default::default(), |c, path| {
-        let lock = sidecar(path).unwrap();
-        lock.lock().unwrap();
+        let lock = file::try_lock(path).unwrap();
         let receipt = c.insert(3).unwrap();
         let entry = c.get_one(&1).unwrap().unwrap();
         assert!(entry.pending);
         assert_eq!(entry.value, 3);
         assert_eq!(fs::read(path).unwrap(), b"1\n");
-        fs::OpenOptions::new()
-            .append(true)
-            .open(path)
-            .unwrap()
-            .write_all(b"2\n")
-            .unwrap();
+        serde_jsonlines::append_json_lines(path, [2]).unwrap();
         drop(lock);
         let pos = receipt.wait().unwrap();
         assert_eq!(pos.line_index, 2);
@@ -183,15 +177,9 @@ fn writer_rechecks_capacity_after_competing_append() {
             ..Default::default()
         },
         |c, path| {
-            let lock = sidecar(path).unwrap();
-            lock.lock().unwrap();
+            let lock = file::try_lock(path).unwrap();
             let receipt = c.insert(3).unwrap();
-            fs::OpenOptions::new()
-                .append(true)
-                .open(path)
-                .unwrap()
-                .write_all(b"2\n")
-                .unwrap();
+            serde_jsonlines::append_json_lines(path, [2]).unwrap();
             drop(lock);
             assert_eq!(receipt.wait(), Err(InsertError::MaxEntriesExceeded));
             assert!(c.find(|e| e.value == 3).unwrap().is_none());

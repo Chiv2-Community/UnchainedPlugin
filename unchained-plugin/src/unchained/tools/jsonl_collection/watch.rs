@@ -62,7 +62,7 @@ pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + 
                     watcher = watch_file(&shared.path, wake.clone(), rescan.clone(), None).ok();
                 }
                 let mut file = shared.file.lock();
-                if shared.refresh(&mut file, force).is_ok() && shared.write_pending(&mut file) {
+                if shared.sync_pass(&mut file, force) {
                     Duration::from_millis(100)
                 } else {
                     interval
