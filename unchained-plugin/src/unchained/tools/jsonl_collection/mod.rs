@@ -301,7 +301,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
                 snapshot: Snapshot::default(),
             }),
         });
-        let watch = watch::start(inner.clone(), options.check_interval, wait)?;
+        let watch = watch::start(inner.clone(), wait)?;
         Ok(Self { inner, _watch: watch })
     }
 }
@@ -361,8 +361,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
             return Ok(());
         }
         let mut state = self.state.write();
-        let confirmed = completed.len();
-        state.snapshot.discard_pending(confirmed, &*self.indexes);
+        state.snapshot.discard_pending(completed.len(), &*self.indexes);
         let separator = file.needs_separator();
         let replaced = matches!(&update, Ok(file::Update::Replace(_)));
         let loaded = match update {

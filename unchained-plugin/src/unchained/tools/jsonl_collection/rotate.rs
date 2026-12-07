@@ -90,7 +90,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
             };
             let value = &pending.next().unwrap().value;
             let bytes = line.len() as u64;
-            if self.options.max_entries == 0 || bytes > self.options.max_file_bytes {
+            if bytes > self.options.max_file_bytes {
                 continue;
             }
             let mut insert = PlannedInsert {
@@ -136,22 +136,17 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         let state = self.state.read();
         let live = state.snapshot.confirmed();
         let fits = |rows, size, (count, bytes): (usize, u64)| {
-            count == 0
-                || (count <= self.options.max_entries.saturating_sub(rows)
-                    && bytes <= self.options.max_file_bytes.saturating_sub(size))
+            count <= self.options.max_entries.saturating_sub(rows)
+                && bytes <= self.options.max_file_bytes.saturating_sub(size)
         };
-        let live_bytes = live
-            .last()
-            .map_or(0, |e| e.metadata.byte_offset + e.metadata.byte_length)
-            + u64::from(stamp.needs_separator());
-        // If even the undeduplicated batch fits, no capacity planning is needed.
-        let demand = (
-            state.snapshot.pending().len(),
-            state.snapshot.pending().iter().map(|e| e.metadata.byte_length).sum(),
-        );
-        if fits(live.len(), live_bytes, demand) {
+        // The projected tail includes all inserts and the separator after an unterminated file.
+        let pending = state.snapshot.pending();
+        let last = pending.last().expect("rotation requires a pending insert").metadata;
+        if super::pending::check(self.options, last).is_ok() {
             return Ok(());
         }
+        let live_bytes = pending[0].metadata.byte_offset;
+        let demand = (pending.len(), last.byte_offset + last.byte_length - live_bytes);
         let expires: Vec<_> = live.iter().map(|e| (policy.expired)(&e.value)).collect();
         let plan = self.policy.equivalent.map(|eq| self.plan_inserts(&state, &expires, eq));
         let demand_for = |first| plan.as_deref().map_or(demand, |plan| append_demand(plan, first));
@@ -185,9 +180,6 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
             .chain(retained.into_iter().take(prefix))
             .map(|e| e.metadata)
             .collect::<Vec<_>>();
-        if selected.is_empty() {
-            return Ok(());
-        }
         if let Some(error) = &state.rotation_error {
             return Err(io::Error::other(error.clone()).into());
         }
@@ -263,7 +255,6 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
             separator = Some(*pos) == unterminated;
         }
         selected.sort_unstable_by_key(|pos| pos.line_index);
-        input.rewind()?;
         let mut retained = NamedTempFile::new_in(source_parent)?;
         super::file::copy_with_edits(
             &mut input,
