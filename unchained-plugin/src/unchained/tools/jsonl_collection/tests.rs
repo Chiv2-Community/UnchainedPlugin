@@ -52,6 +52,29 @@ fn insert_byte_limit_uses_the_result_of_older_edits() {
     );
 }
 
+#[test]
+fn insert_entry_limit_does_not_count_inserts_that_fail_after_an_edit() {
+    with_records(
+        b"1\n",
+        CollectionOptions {
+            max_entries: 2,
+            max_file_bytes: 8,
+            ..Default::default()
+        },
+        |c, path| {
+            let lock = file::try_lock(path).unwrap();
+            let edit = c.update(1, |_| Some(12345)).unwrap();
+            let too_large = c.insert(22).unwrap();
+            let fits = c.insert(2).unwrap();
+            drop(lock);
+            assert_eq!(edit.wait().unwrap(), 1);
+            assert!(matches!(too_large.wait(), Err(InsertError::MaxFileBytesExceeded)));
+            assert_eq!(fits.wait().unwrap().line_index, 1);
+            assert_eq!(fs::read(path).unwrap(), b"12345\n2\n");
+        },
+    );
+}
+
 #[test_case(b"1\n2\n3\n4\n5\n6\n9", 2, false, b"9\n1\n2\n3\n", b"4\n5\n6\n10\n11\n12\n"; "expiration then pending count")]
 #[test_case(b"1\n2\n3\n4\n9\n9\n9", 2, false, b"9\n9\n9", b"1\n2\n3\n4\n10\n11\n12\n"; "expiration alone")]
 #[test_case(b"1\n2\n3\n4\n5\n6\n", 2, true, b"1\n2\n3\n", b"4\n5\n6\n10\n11\n12\n"; "counts inserts across queued edits")]
@@ -97,6 +120,7 @@ fn capacity_rechecks_entire_pending_batch(
 #[test_case(b"1\n", 2, &[2, 2], Some(2), b"1\n", b"3\n2\n", &[0, 1]; "edit can invalidate equivalence")]
 #[test_case(b"1\n", 1, &[1], None, b"", b"1\n", &[0]; "existing equivalent without rotation")]
 #[test_case(b"1\n2\n3\n", 3, &[4, 2], None, b"1\n", b"2\n3\n4\n", &[2, 0]; "retained equivalent reduces prefix")]
+#[test_case(b"1\n2\n3\n", 4, &[4, 2], Some(2), b"1\n2\n", b"3\n4\n2\n", &[1, 2]; "edit invalidates a confirmed equivalent")]
 #[test_case(b"1\n2\n3\n4\n", 4, &[5, 6, 2], None, b"1\n2\n3\n", b"4\n5\n6\n2\n", &[1, 2, 3]; "removed equivalent expands prefix")]
 #[test_case(b"9\n1\n", 2, &[2, 9], None, b"9\n1\n", b"2\n9\n", &[0, 1]; "expired equivalent needs appending")]
 fn equivalence_reduces_append_demand(
