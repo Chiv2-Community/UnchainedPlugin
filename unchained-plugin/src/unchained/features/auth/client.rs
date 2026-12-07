@@ -45,7 +45,7 @@ pub(crate) unsafe fn controller_account(controller: *mut APlayerController) -> O
     let controller = unsafe { controller.cast::<AController>().as_ref() }?;
     let state = unsafe { ATBLPlayerState::from_ptr(controller.player_state) }?;
     let account = unsafe { state.playfab_oss_unique_id.to_native_string() }?;
-    super::super::playfab_id::normalize(&account).ok()
+    crate::unchained::tools::playfab_id::normalize(&account).ok()
 }
 
 #[cfg(test)]
