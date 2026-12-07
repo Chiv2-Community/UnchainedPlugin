@@ -31,16 +31,16 @@ pub enum AccountBanCommand {
     BanById {
         id: String,
         duration: BanDuration,
-        reason: Vec<String>,
+        reason: Option<String>,
     },
     BanByName {
         name: String,
         duration: BanDuration,
-        reason: Vec<String>,
+        reason: Option<String>,
     },
     UnbanById {
         key: BanKey,
-        reason: Vec<String>,
+        reason: Option<String>,
     },
 }
 
@@ -91,21 +91,20 @@ impl AccountBanCommand {
         if name == "UnbanById" {
             return Ok(Self::UnbanById {
                 key: BanKey::playfab(&target)?,
-                reason: args.collect(),
+                reason: reason(args.as_slice())?,
             });
         }
         let duration = ban_duration(&mut args).map_err(|_| INVALID_ARGS)?;
-        let reason = args.collect();
         match name {
             "BanById" => Ok(Self::BanById {
                 id: crate::unchained::tools::playfab_id::normalize(&target)?,
                 duration,
-                reason,
+                reason: reason(args.as_slice())?,
             }),
             "BanByName" => Ok(Self::BanByName {
                 name: target,
                 duration,
-                reason,
+                reason: reason(args.as_slice())?,
             }),
             _ => Err(INVALID_ARGS.into()),
         }
@@ -119,12 +118,7 @@ impl AccountBanCommand {
         connected_players: impl IntoIterator<Item = (Identity, *mut APlayerController)>,
     ) -> Result<Option<PlayerKick>, String> {
         let (offender, connected_player, duration, reason) = match self {
-            Self::BanById {
-                id,
-                duration,
-                reason: words,
-            } => {
-                let reason = reason(&words)?;
+            Self::BanById { id, duration, reason } => {
                 let (offender, player) = match unique_player(connected_players, |identity| {
                     identity
                         .playfab_id
@@ -142,12 +136,7 @@ impl AccountBanCommand {
                 };
                 (offender, player, duration, reason)
             }
-            Self::BanByName {
-                name,
-                duration,
-                reason: words,
-            } => {
-                let reason = reason(&words)?;
+            Self::BanByName { name, duration, reason } => {
                 let (offender, player) = unique_player(connected_players, |identity| {
                     identity
                         .name
@@ -157,8 +146,8 @@ impl AccountBanCommand {
                 .ok_or("No connected player matched that name")?;
                 (offender, Some(player), duration, reason)
             }
-            Self::UnbanById { key, reason: words } => {
-                store.unban_key(key, moderator, reason(&words)?)?;
+            Self::UnbanById { key, reason } => {
+                store.unban_key(key, moderator, reason)?;
                 return Ok(None);
             }
         };
@@ -346,6 +335,9 @@ mod tests {
     #[test_case("BanById", "ABC -- permanent", "Invalid moderation command arguments"; "id ban duration must not shift")]
     #[test_case("BanByName", r#""Player One" "--" permanent"#, "Invalid moderation command arguments"; "name ban duration must not shift")]
     #[test_case("BanById", r#"ABC 12 "unterminated"#, "Invalid quoting"; "malformed quoting")]
+    #[test_case("BanById", &format!("ABC 12 {}", "é".repeat(2049)), "Reason exceeds 4096 UTF-8 bytes"; "overlong id ban reason")]
+    #[test_case("BanByName", &format!("Player 12 {}", "é".repeat(2049)), "Reason exceeds 4096 UTF-8 bytes"; "overlong name ban reason")]
+    #[test_case("UnbanById", &format!("ABC {}", "é".repeat(2049)), "Reason exceeds 4096 UTF-8 bytes"; "overlong unban reason")]
     fn rejects_invalid_account_arguments(name: &str, line: &str, error: &str) {
         assert_eq!(AccountBanCommand::parse_rpc_args(line, name).err().as_deref(), Some(error));
     }
@@ -354,24 +346,24 @@ mod tests {
     #[test_case("BanByName", r#""Player One" 24 -- "Rule  #3""#; "name")]
     #[test_case("UnbanById", r#"ABC -- "Rule  #3""#; "unban")]
     fn preserves_literal_account_reason(name: &str, line: &str) {
-        let words = match AccountBanCommand::parse_rpc_args(line, name).unwrap() {
+        let reason = match AccountBanCommand::parse_rpc_args(line, name).unwrap() {
             AccountBanCommand::BanById { reason, .. }
             | AccountBanCommand::BanByName { reason, .. }
             | AccountBanCommand::UnbanById { reason, .. } => reason,
         };
-        assert_eq!(reason(&words).unwrap().as_deref(), Some("-- Rule  #3"));
+        assert_eq!(reason.as_deref(), Some("-- Rule  #3"));
     }
 
-    #[test_case(r#""-Player One" 12 --rule one"#, "-Player One", &["--rule", "one"]; "hyphenated name")]
-    #[test_case(r#""--" 12 permanent --rule one"#, "--", &["permanent", "--rule", "one"]; "literal terminator")]
-    fn parses_quoted_player_name(line: &str, target: &str, words: &[&str]) {
+    #[test_case(r#""-Player One" 12 --rule one"#, "-Player One", "--rule one"; "hyphenated name")]
+    #[test_case(r#""--" 12 permanent --rule one"#, "--", "permanent --rule one"; "literal terminator")]
+    fn parses_quoted_player_name(line: &str, target: &str, expected_reason: &str) {
         let command = AccountBanCommand::parse_rpc_args(line, "BanByName").unwrap();
         let AccountBanCommand::BanByName { name, duration, reason } = command else {
             panic!("expected BanByName");
         };
         assert_eq!(name, target);
         assert_eq!(duration.stored().as_deref(), Some("12 hours"));
-        assert_eq!(reason, words);
+        assert_eq!(reason.as_deref(), Some(expected_reason));
     }
 
     #[test_case(&[], Ok(None); "no reason")]
