@@ -79,6 +79,12 @@ pub struct CLIArgs {
 
     #[arg(long = "use-backend-banlist", hide = true)]
     pub legacy_backend_banlist: bool,
+    /// Override the shared host-local ban-list file path.
+    #[arg(long)]
+    pub ban_list_file: Option<std::path::PathBuf>,
+    /// Seconds between fallback checks for missed ban-list changes.
+    #[arg(long, default_value = "300")]
+    pub ban_list_check_interval_secs: std::num::NonZeroU32,
 
     #[arg(
         long = "server-browser-backend",
@@ -209,7 +215,7 @@ impl std::fmt::Debug for CLIArgs {
             server_mods, ini_overrides, is_unchained, rcon_port, apply_desync_patch,
             #[cfg(feature = "move-autonomous-desync")]
             tick_actor_patch,
-            legacy_backend_banlist, is_headless, next_map, launched_profile,
+            legacy_backend_banlist, ban_list_file, ban_list_check_interval_secs, is_headless, next_map, launched_profile,
             unchained_profile_location, playable_listen, register, no_validate_players, server_browser_backend: _,
             local_ip, server_password, platform, saved_dir_suffix, log4rs_yaml, attach_stdio, force_colored_stdout, no_spawn_console,
             game_server_ping_port, game_server_query_port, game_port, mod_map_batch, mod_asset_registry_only,
@@ -220,6 +226,8 @@ impl std::fmt::Debug for CLIArgs {
         let mut debug = f.debug_struct("CLIArgs");
         debug
             .field("legacy_backend_banlist", legacy_backend_banlist)
+            .field("ban_list_file", ban_list_file)
+            .field("ban_list_check_interval_secs", ban_list_check_interval_secs)
             .field("server_mods", server_mods)
             .field("ini_overrides", &format_args!("[REDACTED; {} files]", ini_overrides.len()))
             .field("is_unchained", is_unchained)

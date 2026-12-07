@@ -46,6 +46,7 @@ name = "game_admission"
 path = "game_admission.rs"
 
 [dev-dependencies]
+log.workspace = true
 base64.workspace = true
 jsonwebtoken = { version = "9.3", default-features = false }
 rsa = "0.9"

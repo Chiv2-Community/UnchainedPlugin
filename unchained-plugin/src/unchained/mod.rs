@@ -10,6 +10,7 @@ pub mod modules;
 pub mod resolver_cache;
 pub mod runtime_modifications;
 pub mod scan;
+pub(crate) mod saved_dir;
 #[cfg(windows)]
 pub(crate) mod seh;
 pub(crate) mod startup;

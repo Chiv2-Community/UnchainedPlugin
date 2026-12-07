@@ -3,7 +3,11 @@
 use crate::unchained::events::models::{GameEvent, Join, Leave};
 use crate::unchained::features::events::EVENT_SYSTEM;
 #[cfg(feature = "server_registration")]
-use crate::unchained::{features::auth::server::AdmissionCheck, tools::hook_globals::cli_args};
+use crate::unchained::features::auth::server::AdmissionCheck;
+use crate::unchained::{
+    features::{administration::bans, peer_address},
+    tools::hook_globals::cli_args,
+};
 use crate::unchained::tools::hook_globals::globals;
 use unchained_macros_core::{register_patch, Patch};
 use unchained_sdk::Chivalry2::Engine::AController;
@@ -20,8 +24,7 @@ use unchained_sdk::Chivalry2::TBL::ATBLGameMode;
 #[register_patch(AllowAlternateBackend)]
 static ALLOW_ALTERNATE_BACKEND: Patch = Patch::bytes(0x4D, &[0x90, 0xE9]);
 
-#[cfg(feature = "server_registration")]
-#[unchained_macros_core::bind_func_detour(ATBLGameMode::PreLogin, || !cli_args().no_validate_players)]
+#[unchained_macros_core::bind_func_detour(ATBLGameMode::PreLogin, || cli_args().is_server())]
 pub(crate) unsafe fn pre_login_detour(
     this: *mut ATBLGameMode,
     options: *const FString,
@@ -30,11 +33,19 @@ pub(crate) unsafe fn pre_login_detour(
     error_message: *mut FString,
 ) {
     strace!("Entering PreLogin admission check");
-    if let Err(reason) = unsafe { super::validated_identity::check_admission(options, AdmissionCheck::Verify) } {
-        swarn!("PreLogin admission rejected: {reason}");
-        if let Some(error) = unsafe { error_message.as_mut() } {
-            *error = FString::from(reason);
-        }
+    let peer = unsafe { address.as_ref() }
+        .and_then(|addr| addr.copy_to_string_bounded(128).ok())
+        .and_then(|addr| peer_address::parse_ip(&addr));
+    #[cfg(feature = "server_registration")]
+    let admission = if cli_args().no_validate_players {
+        bans::check(None, peer)
+    } else {
+        unsafe { super::validated_identity::check_admission(options, AdmissionCheck::Verify, peer) }.map(|_| ())
+    };
+    #[cfg(not(feature = "server_registration"))]
+    let admission = bans::check(None, peer);
+    if let Err(reason) = admission {
+        super::report_rejection("PreLogin", &reason, unsafe { error_message.as_mut() });
         return;
     }
 
@@ -52,6 +63,12 @@ unsafe fn login_detour(
     error: *mut FString,
 ) -> *mut APlayerController {
     let network_player = unsafe { UNetConnection::from_ptr(player) }.is_some();
+    if network_player && cli_args().is_server() && cli_args().no_validate_players {
+        if let Err(reason) = bans::check(None, unsafe { peer_address::connection_ip(player) }) {
+            super::report_rejection("Login", &reason, unsafe { error.as_mut() });
+            return std::ptr::null_mut();
+        }
+    }
     #[cfg(feature = "server_registration")]
     let controller = if !cli_args().no_validate_players
         && !player.is_null()

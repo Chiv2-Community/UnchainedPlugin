@@ -1,0 +1,238 @@
+use super::{
+    denial_message,
+    model::{Ban, BanType, ForcedExpiration, Identity},
+    open, render, BanStore, NAME,
+};
+use chrono::{DateTime, TimeDelta, Utc};
+use serde_jsonlines::{append_json_lines, write_json_lines};
+use std::{
+    fs, thread,
+    time::{Duration, Instant},
+};
+use test_case::test_case;
+
+const WAIT: Duration = Duration::from_secs(3);
+
+fn time(text: &str) -> DateTime<Utc> {
+    text.parse().unwrap()
+}
+
+fn ban() -> Ban {
+    Ban {
+        ban_type: BanType::Account,
+        offender: Identity {
+            name: Some("Player One".into()),
+            playfab_id: Some("ABC".into()),
+            ip_address: Some("192.0.2.1".parse().unwrap()),
+            ..Identity::default()
+        },
+        banned_by: Identity {
+            name: Some("Server Console".into()),
+            ..Identity::default()
+        },
+        reason: Some("Rule violation".into()),
+        expiration: None,
+        time_of_ban: time("2026-01-30T00:00:00Z"),
+        ban_duration: None,
+        forced_expiration: None,
+    }
+}
+
+#[test_case(None, None, "Server Console."; "console without reason")]
+#[test_case(Some("Moderator"), Some("Rule\nviolation"), "Moderator (DEF): Rule violation."; "moderator with reason")]
+fn formats_ban_addition(admin: Option<&str>, reason: Option<&str>, ending: &str) {
+    let mut record = ban();
+    record.ban_duration = Some("12 hours".into());
+    record.reason = reason.map(str::to_owned);
+    record.normalize().unwrap();
+    if let Some(name) = admin {
+        record.banned_by = Identity {
+            name: Some(name.into()),
+            playfab_id: Some("DEF".into()),
+            ..Identity::default()
+        };
+    }
+    assert_eq!(
+        render::ban_added(&record),
+        format!("User Player One (ABC) banned for 12h by {ending}")
+    );
+}
+
+#[test]
+fn appended_ban_is_enforced_alongside_existing_bans() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(NAME);
+    write_json_lines(&path, [ban()]).unwrap();
+    let store = open(path.clone(), Duration::from_secs(300)).unwrap();
+    eventually(|| is_banned(&store, "ABC", Utc::now()) == Ok(true));
+    let mut next = ban();
+    next.offender.playfab_id = Some("DEF".into());
+    append_json_lines(&path, [&next]).unwrap();
+    eventually(|| is_banned(&store, "DEF", Utc::now()) == Ok(true));
+    assert_eq!(is_banned(&store, "ABC", Utc::now()), Ok(true));
+}
+
+fn is_banned(store: &BanStore, id: &str, now: DateTime<Utc>) -> Result<bool, String> {
+    denial_message(store, Some(id), std::net::Ipv4Addr::LOCALHOST.into(), now).map(|r| r.is_some())
+}
+
+fn eventually(mut predicate: impl FnMut() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !predicate() {
+        assert!(Instant::now() < deadline, "ban-list watcher did not converge");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test_case(None, Ok(None); "permanent")]
+#[test_case(Some("12 hours"), Ok(Some(12)); "timed")]
+#[test_case(Some("invalid"), Err("invalid ban duration"); "invalid")]
+fn normalizes_duration(text: Option<&str>, expected: Result<Option<i64>, &str>) {
+    let mut record = ban();
+    record.ban_duration = text.map(str::to_owned);
+    let created = record.time_of_ban;
+    let expiry = record
+        .normalize()
+        .map(|()| record.expiration.map(|end| (end - created).num_hours()));
+    assert_eq!(expiry, expected);
+}
+
+#[test_case(1, 2, 1; "forced expiry cannot extend ban")]
+#[test_case(2, 1, 1; "forced expiry shortens ban")]
+fn earliest_expiration_wins(natural: i64, forced: i64, effective: i64) {
+    let mut record = ban();
+    let created = record.time_of_ban;
+    let after = |hours| created + TimeDelta::hours(hours);
+    record.expiration = Some(after(natural));
+    record.forced_expiration = Some(ForcedExpiration {
+        date: after(forced),
+        expired_by: Identity::default(),
+        reason: None,
+    });
+    let end = after(effective);
+    assert!(record.is_active(end - TimeDelta::seconds(1)));
+    assert!(!record.is_active(end));
+}
+
+#[test_case(BanType::Account, "offender PlayFab ID is required"; "account")]
+#[test_case(BanType::Ip, "offender IP address is required"; "ip")]
+fn rejects_missing_target(kind: BanType, error: &str) {
+    let mut record = ban();
+    record.ban_type = kind;
+    record.offender = Identity::default();
+    assert_eq!(record.normalize(), Err(error));
+}
+
+#[test]
+fn legacy_record_defaults_to_account_ban() {
+    let mut legacy = serde_json::to_value(ban()).unwrap();
+    legacy.as_object_mut().unwrap().remove("ban_type");
+    assert_eq!(
+        serde_json::from_value::<Ban>(legacy).unwrap().ban_type,
+        BanType::Account
+    );
+}
+
+#[test_case(-1, None, Err("forced expiration precedes ban creation"); "early date")]
+#[test_case(0, Some("not-an-id"), Err("invalid PlayFab ID"); "invalid actor")]
+#[test_case(0, Some("ABC"), Ok(()); "valid audit data")]
+fn validates_forced_expiration(hours: i64, actor: Option<&str>, expected: Result<(), &str>) {
+    let mut record = ban();
+    record.forced_expiration = Some(ForcedExpiration {
+        date: record.time_of_ban + TimeDelta::hours(hours),
+        expired_by: Identity {
+            playfab_id: actor.map(str::to_owned),
+            ..Identity::default()
+        },
+        reason: None,
+    });
+    assert_eq!(record.normalize(), expected);
+}
+
+#[test]
+fn bad_record_blocks_admission_until_repaired() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(NAME);
+    write_json_lines(&path, [ban()]).unwrap();
+    let store = open(path.clone(), Duration::from_secs(300)).unwrap();
+    eventually(|| is_banned(&store, "ABC", Utc::now()) == Ok(true));
+    // A valid first record must not make a partially malformed snapshot usable.
+    let bad = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    fs::write(
+        bad.path(),
+        format!("{}\n{{broken\n", serde_json::to_string(&ban()).unwrap()),
+    )
+    .unwrap();
+    bad.persist(&path).unwrap();
+    eventually(|| is_banned(&store, "DEF", Utc::now()).is_err_and(|e| e.contains("line 2")));
+    let repaired = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    write_json_lines(repaired.path(), [ban()]).unwrap();
+    repaired.persist(path).unwrap();
+    eventually(|| is_banned(&store, "DEF", Utc::now()) == Ok(false));
+    assert_eq!(is_banned(&store, "ABC", Utc::now()), Ok(true));
+}
+
+fn state_with(bans: impl IntoIterator<Item = Ban>) -> (tempfile::TempDir, BanStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(NAME);
+    write_json_lines(&path, bans).unwrap();
+    let store = open(path, Duration::from_secs(300)).unwrap();
+    eventually(|| is_banned(&store, "ABC", Utc::now()).is_ok());
+    (dir, store)
+}
+
+#[test_case(BanType::Account, "DEF", "192.0.2.1", false; "audit IP is not enforced")]
+#[test_case(BanType::Ip, "DEF", "::ffff:192.0.2.1", true; "mapped IP match")]
+#[test_case(BanType::Ip, "ABC", "192.0.2.9", false; "IP ban ignores account")]
+fn enforces_only_the_ban_target(kind: BanType, account: &str, ip: &str, expected: bool) {
+    let mut record = ban();
+    record.ban_type = kind;
+    record.reason = None;
+    let now = record.time_of_ban + TimeDelta::hours(1);
+    let (_dir, state) = state_with([record]);
+    assert_eq!(
+        denial_message(&state, Some(account), ip.parse().unwrap(), now).map(|ban| ban.is_some()),
+        Ok(expected)
+    );
+}
+
+#[test_case(Some("abc"), Some("You are banned from this server. Reason: Account ban"); "account takes precedence")]
+#[test_case(Some("DEF"), Some("You are banned from this server. Reason: IP ban"); "IP fallback")]
+#[test_case(None, Some("You are banned from this server. Reason: IP ban"); "no verified account")]
+fn returns_the_enforced_ban_reason(account: Option<&str>, expected: Option<&str>) {
+    let mut account_ban = ban();
+    account_ban.reason = Some("Account ban".into());
+    let mut ip_ban = ban();
+    ip_ban.ban_type = BanType::Ip;
+    ip_ban.reason = Some("IP ban".into());
+    let (_dir, state) = state_with([account_ban, ip_ban]);
+
+    let matched = denial_message(&state, account, "192.0.2.1".parse().unwrap(), Utc::now()).unwrap();
+    assert_eq!(matched.as_deref(), expected);
+}
+
+#[test]
+fn newest_active_ban_wins_even_if_an_older_record_comes_last() {
+    let mut newest = ban();
+    newest.time_of_ban += TimeDelta::hours(1);
+    newest.reason = Some("Newer reason".into());
+    let now = newest.time_of_ban;
+    let mut inactive = newest.clone();
+    inactive.time_of_ban += TimeDelta::hours(1);
+    inactive.reason = Some("Future reason".into());
+    let (_dir, state) = state_with([newest, inactive, ban()]);
+    assert_eq!(
+        denial_message(&state, Some("ABC"), "192.0.2.1".parse().unwrap(), now)
+            .unwrap()
+            .as_deref(),
+        Some("You are banned from this server. Reason: Newer reason")
+    );
+}
+
+#[test_case(None, "You are banned from this server."; "no reason")]
+#[test_case(Some(" \0\n"), "You are banned from this server."; "blank reason")]
+#[test_case(Some("Rule violation"), "You are banned from this server. Reason: Rule violation"; "reason")]
+#[test_case(Some("Rule\nviolation\0"), "You are banned from this server. Reason: Rule violation"; "control characters")]
+fn displays_ban_reason(reason: Option<&str>, expected: &str) {
+    assert_eq!(render::denial_message(reason), expected);
+}

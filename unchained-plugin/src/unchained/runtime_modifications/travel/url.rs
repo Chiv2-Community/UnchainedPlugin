@@ -77,7 +77,7 @@ impl TravelUrl {
     /// # Safety
     /// Initialized native bindings; game-thread only.
     pub unsafe fn playfab_id(&self) -> Result<Option<String>, AdmissionError> {
-        let account = unsafe { self.option("PlayFabId=", PLAYFAB_ID_CONTENT_LIMIT) }?;
+        let account = unsafe { self.option("PlayFabId=", crate::unchained::features::playfab_id::MAX_LEN) }?;
         if account.as_deref().is_some_and(|id| !valid_account(id)) {
             return Err(AdmissionError::Rejected);
         }

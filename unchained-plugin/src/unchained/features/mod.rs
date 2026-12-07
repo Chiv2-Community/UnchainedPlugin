@@ -5,6 +5,7 @@ pub mod rcon;
 #[cfg(feature = "server_registration")]
 pub(crate) mod auth;
 pub(crate) mod server_browser;
+pub(crate) mod administration;
 #[cfg(feature="mod_management")]
 #[macro_use]
 pub mod mod_management;
@@ -20,5 +21,7 @@ pub mod discord;
 pub use discord::DiscordConfig;
 pub use discord::initialize_discord_system;
 pub mod native_chat;
+pub(crate) mod peer_address;
+pub(crate) mod playfab_id;
 
 pub mod config_overrides;

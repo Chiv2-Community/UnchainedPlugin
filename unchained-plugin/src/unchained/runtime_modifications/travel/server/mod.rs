@@ -2,6 +2,13 @@ mod connections;
 #[cfg(feature = "server_registration")]
 mod validated_identity;
 
+fn report_rejection(phase: &str, reason: &str, error: Option<&mut unchained_sdk::Chivalry2::Engine::FString>) {
+    swarn!("{phase} admission rejected: {reason}");
+    if let Some(error) = error {
+        *error = reason.into();
+    }
+}
+
 #[cfg(feature = "server_registration")]
 fn merge_inactive_players<T: Eq>(original: impl Iterator<Item = (T, bool)>, mut native: Vec<T>) -> Vec<T> {
     let mut merged = Vec::new();

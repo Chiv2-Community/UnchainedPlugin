@@ -64,8 +64,10 @@ loading_screen_texture_fallback = [] # GetDataForMap: if no config is injected/f
 
 [dependencies]
 tempfile.workspace = true
+chrono.workspace = true
 notify.workspace = true
 serde-jsonlines.workspace = true
+humantime.workspace = true
 tabled.workspace = true
 unchained-log4rs.workspace = true
 unchained-sdk.workspace = true
