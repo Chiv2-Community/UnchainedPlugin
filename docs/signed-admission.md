@@ -161,8 +161,9 @@ must use fresh registration UUIDs.
 - **Use a different file:** Set `--ban-list-file <path>` to the full file path.
 - **Share a ban list:** Set `--ban-list-file` on each server to point to the same
   file. Each server must be able to read it.
-- **Missed updates:** The server checks for missed file changes every five minutes
-  by default. Set `--ban-list-check-interval-secs <seconds>` to change that interval.
+- **If servers using the same file keep falling out of sync:** Lower
+  `--ban-list-check-interval-secs` from its default of 300 seconds. For example,
+  `--ban-list-check-interval-secs 60` checks for missed changes once a minute.
 
 ## Credential handling
 
