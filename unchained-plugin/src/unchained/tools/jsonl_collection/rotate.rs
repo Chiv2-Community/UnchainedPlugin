@@ -1,7 +1,7 @@
 use super::{
     file::{copy_bytes, ends_with_newline, open_data_file, open_lock, sync_parent, FileIdentity},
     pending::{check, position, Pending},
-    CollectionData, CollectionState, FileStamp, JsonlCollection, JsonlEntry, RecordPosition, Snapshot,
+    CollectionData, FileStamp, JsonlCollection, JsonlEntry, RecordPosition, Snapshot,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -25,23 +25,102 @@ pub struct RotationPolicy<T> {
 }
 
 impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
-    pub(super) fn recover_capacity(
-        &self,
-        stamp: &mut FileStamp,
-        source_lock: &File,
-        skip: usize,
-    ) -> Result<(), RotateError> {
+    pub(super) fn recover_capacity(&self, stamp: &mut FileStamp, source_lock: &File) -> Result<(), RotateError> {
         let Some(policy) = &self.policy.rotation else {
             return Ok(());
         };
         let state = self.state.read();
         let entries = state.snapshot.entries();
         let live = &entries[..entries.len() - state.pending_inserts];
+        // Cache query keys and decoded append candidates across prefix trials.
+        let mut keys = Vec::new();
+        keys.resize_with(self.policy.equivalent.map_or(0, |_| state.pending.len()), || None);
+        let mut candidates = Snapshot::default();
+        // None means not yet decoded; Some tracks eligibility in the current trial.
+        let mut active = vec![None; keys.len()];
+        // Reserve across edits without running their callbacks out of FIFO order.
+        let mut project = |retained: &dyn Fn(usize) -> bool| {
+            let equivalent = self.policy.equivalent;
+            let mut pending = entries[live.len()..].iter();
+            let mut edited_live = HashSet::new();
+            active.iter_mut().flatten().for_each(|active| *active = false);
+            let (mut count, mut bytes) = (0, 0);
+            for (i, op) in state.pending.iter().enumerate() {
+                let line = match op {
+                    Pending::Insert { line, .. } => line,
+                    Pending::Update { index, .. } => {
+                        if equivalent.is_some() {
+                            // Don't assume a match survives an edit to any of its indexes.
+                            edited_live.extend(state.snapshot.matching_confirmed(index).map(|e| e.metadata.line_index));
+                            for e in candidates.matching_confirmed(index.as_ref()) {
+                                active[e.metadata.line_index] = Some(false);
+                            }
+                        }
+                        continue;
+                    }
+                };
+                let value = &pending.next().expect("one entry per pending insert").value;
+                let metadata = position(None, false, line.len() as u64);
+                if check(self.options, metadata).is_err() {
+                    continue;
+                }
+                if let Some(eq) = equivalent {
+                    let keys = keys[i].get_or_insert_with(|| {
+                        let mut keys = Vec::new();
+                        (self.indexes)(value, &mut |key| keys.push(key));
+                        keys
+                    });
+                    if keys.iter().any(|key| {
+                        state
+                            .snapshot
+                            .matching_confirmed(key)
+                            .filter(|e| {
+                                let row = e.metadata.line_index;
+                                retained(row) && !edited_live.contains(&row)
+                            })
+                            .chain(
+                                candidates
+                                    .matching_confirmed(key)
+                                    .filter(|e| active[e.metadata.line_index] == Some(true)),
+                            )
+                            .any(|e| eq(&e.value, value))
+                    }) {
+                        continue;
+                    }
+                    if active[i].is_none()
+                        && !self.index_append(
+                            &mut candidates,
+                            line,
+                            RecordPosition {
+                                line_index: i,
+                                ..metadata
+                            },
+                        )
+                    {
+                        return None;
+                    }
+                    active[i] = Some(true);
+                }
+                count += 1;
+                bytes += metadata.byte_length;
+            }
+            Some((count, bytes))
+        };
+        let fits = |end: RecordPosition, count, bytes| {
+            count == 0
+                || (count <= self.options.max_entries.saturating_sub(end.line_index)
+                    && bytes <= self.options.max_file_bytes.saturating_sub(end.byte_offset))
+        };
         let end = position(live.last().map(|e| e.metadata), stamp.needs_separator(), 0);
-        if !matches!(self.project_appends(&state, skip, end, |_| true), Some((_, false))) {
+        if project(&|_| true).is_none_or(|(count, bytes)| fits(end, count, bytes)) {
             return Ok(());
         }
-        let (expired, retained): (Vec<_>, Vec<_>) = live.iter().partition(|entry| (policy.expired)(&entry.value));
+        let mut expires = vec![false; live.len()];
+        let (expired, retained): (Vec<_>, Vec<_>) = live.iter().partition(|entry| {
+            let expired = (policy.expired)(&entry.value);
+            expires[entry.metadata.line_index] = expired;
+            expired
+        });
         let mut prefix = 0;
         let mut bytes = retained.iter().map(|e| e.metadata.byte_length).sum::<u64>();
         loop {
@@ -53,16 +132,13 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                 byte_offset: bytes + u64::from(separator),
                 byte_length: 0,
             };
-            let Some((count, fits)) = self.project_appends(&state, skip, end, |entry| {
-                rest.first()
-                    .is_some_and(|first| entry.metadata.line_index >= first.metadata.line_index)
-                    && !(policy.expired)(&entry.value)
-            }) else {
+            let first = rest.first().map_or(live.len(), |entry| entry.metadata.line_index);
+            let Some((count, append_bytes)) = project(&|row| row >= first && !expires[row]) else {
                 return Ok(());
             };
             // Removing a match can turn a duplicate into an append.
             let required = policy.minimum_prefix.max(count).min(retained.len());
-            if fits && (prefix == 0 || required <= prefix) {
+            if fits(end, count, append_bytes) && (prefix == 0 || required <= prefix) {
                 break;
             }
             if required <= prefix {
@@ -184,72 +260,6 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             self.state.write().rotation_error = Some(format!("automatic rotation disabled: {error}"));
         })?;
         Ok(selected.len())
-    }
-}
-
-impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
-    // Reserve for inserts across edits without running user edits out of FIFO order.
-    fn project_appends(
-        &self,
-        state: &CollectionState<I, T>,
-        skip: usize,
-        mut end: RecordPosition,
-        retained: impl Fn(&JsonlEntry<T>) -> bool,
-    ) -> Option<(usize, bool)> {
-        let mut pending = state
-            .snapshot
-            .entries()
-            .iter()
-            .rev()
-            .take(state.pending_inserts)
-            .rev()
-            .skip(skip);
-        let mut count = 0;
-        let mut fits = true;
-        let mut appended = Snapshot::default();
-        let mut edited_live = HashSet::new();
-        let mut edited_appended = HashSet::new();
-        for op in state.pending.iter().skip(skip) {
-            let line = match op {
-                Pending::Insert { line, .. } => line,
-                Pending::Update { index, .. } => {
-                    if self.policy.equivalent.is_some() {
-                        // Don't assume that a match survives a queued edit to its index.
-                        edited_live.extend(
-                            state
-                                .snapshot
-                                .matching(index)
-                                .take_while(|e| !e.pending)
-                                .map(|e| e.metadata.line_index),
-                        );
-                        edited_appended.extend(appended.matching(index.as_ref()).map(|e| e.metadata.line_index));
-                    }
-                    continue;
-                }
-            };
-            let value = &pending.next().expect("one entry per pending insert").value;
-            if self
-                .equivalent_position(
-                    &state.snapshot,
-                    value,
-                    &appended,
-                    |e| !edited_live.contains(&e.metadata.line_index) && retained(e),
-                    |e| !edited_appended.contains(&e.metadata.line_index),
-                )
-                .is_some()
-                || check(self.options, position(None, false, line.len() as u64)).is_err()
-            {
-                continue;
-            }
-            count += 1;
-            end.byte_length = line.len() as u64;
-            fits &= check(self.options, end).is_ok();
-            if self.policy.equivalent.is_some() && !self.index_append(&mut appended, line, end) {
-                return None;
-            }
-            end = position(Some(end), false, 0);
-        }
-        Some((count, fits))
     }
 }
 
