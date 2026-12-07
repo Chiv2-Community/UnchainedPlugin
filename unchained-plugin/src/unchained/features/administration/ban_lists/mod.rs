@@ -23,10 +23,7 @@ pub struct BanStore(Records);
 
 impl BanStore {
     pub fn ban(&self, ban: Ban) -> Result<(), String> {
-        self.0.insert(ban).map(drop).map_err(|error| {
-            log::error!("Cannot insert ban: {error}");
-            error.to_string()
-        })
+        self.0.insert(ban).map(drop).map_err(|error| error.to_string())
     }
 
     pub fn unban_key(&self, key: BanKey, expired_by: Identity, reason: Option<String>) -> Result<(), String> {
@@ -135,9 +132,26 @@ pub(super) fn denial_message(
 }
 
 fn open_with_options(path: PathBuf, options: jsonl::CollectionOptions) -> Result<BanStore, String> {
+    const ARCHIVE_SUFFIX: &[u8] = b".archive.jsonl";
+    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+    let filename = path
+        .file_name()
+        .ok_or("Expected a ban-list filename")?
+        .as_encoded_bytes();
+    if filename
+        .last_chunk::<{ ARCHIVE_SUFFIX.len() }>()
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(ARCHIVE_SUFFIX))
+    {
+        return Err("Active ban-list filenames must not end in .archive.jsonl".into());
+    }
+    let default_name = filename == NAME.as_bytes() || (cfg!(windows) && filename.eq_ignore_ascii_case(NAME.as_bytes()));
     let policy = jsonl::WritePolicy {
         rotation: Some(jsonl::RotationPolicy {
-            archive: path.with_extension("archive.jsonl"),
+            archive: if default_name {
+                path.with_file_name("ban-list.archive.jsonl")
+            } else {
+                path.with_added_extension("archive.jsonl")
+            },
             expired: |ban: &Ban| ban.effective_expiration().is_some_and(|end| end <= Utc::now()),
             minimum_prefix: MINIMUM_ARCHIVE_PREFIX,
         }),

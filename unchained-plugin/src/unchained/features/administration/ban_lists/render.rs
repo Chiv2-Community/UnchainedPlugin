@@ -20,13 +20,6 @@ pub(super) fn select<'a>(mut entries: impl Iterator<Item = &'a Ban>, query: Opti
         let total = rows.len() + entries.count();
         return BanReport { rows, total };
     };
-    if query.trim().is_empty() {
-        return BanReport {
-            rows: Vec::new(),
-            total: 0,
-        };
-    }
-
     let ip = query.parse::<IpAddr>().ok().map(|ip| ip.to_canonical());
     let mut total = 0;
     let rows = entries

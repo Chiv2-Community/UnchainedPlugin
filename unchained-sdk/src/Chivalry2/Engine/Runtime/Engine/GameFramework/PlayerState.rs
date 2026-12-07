@@ -83,9 +83,21 @@ impl APlayerState {
     /// # Safety
     /// This must be a live native player state, and the native callable must be initialized.
     pub unsafe fn get_player_name(&self) -> String {
+        self.player_name().to_string()
+    }
+
+    /// Copy the native player name, bounded in UTF-16 storage units including its terminator.
+    ///
+    /// # Safety
+    /// This must be a live native player state, and the native callable must be initialized.
+    pub unsafe fn get_player_name_bounded(&self, max_code_units: usize) -> Option<String> {
+        self.player_name().copy_to_string_bounded(max_code_units).ok()
+    }
+
+    unsafe fn player_name(&self) -> FString {
         let mut name = FString::new();
         (self as *const Self).GetPlayerName(&mut name);
-        name.to_string()
+        name
     }
 }
 

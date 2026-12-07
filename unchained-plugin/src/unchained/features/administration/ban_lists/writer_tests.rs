@@ -8,11 +8,12 @@ fn account_ban(id: &str) -> Ban {
     record
 }
 
-#[test_case(true; "entry count")]
-#[test_case(false; "file size")]
-fn archives_expired_bans_before_live_bans(count_limit: bool) {
+#[test_case(true, "custom.jsonl", "custom.jsonl.archive.jsonl"; "entry count")]
+#[test_case(false, "custom.json", "custom.json.archive.jsonl"; "file size")]
+#[test_case(true, NAME, "ban-list.archive.jsonl"; "default archive name")]
+fn archives_expired_bans_before_live_bans(count_limit: bool, filename: &str, archive: &str) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("custom.jsonl");
+    let path = dir.path().join(filename);
     let mut expired = account_ban("DEF");
     expired.expiration = Some(expired.time_of_ban);
     let mut forced = account_ban("001");
@@ -38,12 +39,21 @@ fn archives_expired_bans_before_live_bans(count_limit: bool) {
     let store = open_with_options(path.clone(), options).unwrap();
     store.ban(account_ban("003")).unwrap();
     store.flush(WAIT).unwrap();
-    let archived: Vec<Ban> = serde_jsonlines::json_lines(path.with_extension("archive.jsonl"))
+    let archived: Vec<Ban> = serde_jsonlines::json_lines(dir.path().join(archive))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(archived, [expired, forced]);
     assert_eq!(store.snapshot().unwrap(), [ban(), future, account_ban("003")]);
+}
+
+#[test_case("ban-list.archive.jsonl"; "default archive")]
+#[test_case("custom.jsonl.Archive.JSONL"; "custom archive with mixed case")]
+fn rejects_archive_filename_as_active_list(filename: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(filename);
+    let error = open(path, Duration::from_secs(300)).err().expect("reserved filename");
+    assert_eq!(error, "Active ban-list filenames must not end in .archive.jsonl");
 }
 
 #[test]
