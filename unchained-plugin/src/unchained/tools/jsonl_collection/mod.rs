@@ -102,7 +102,7 @@ impl std::error::Error for InsertError {}
 
 /// A live, indexed view of a JSONL file. Queries read memory; dropping it stops the watcher.
 pub struct JsonlCollection<I, T> {
-    inner: Arc<CollectionData<I, T>>,
+    inner: Arc<Inner<I, T>>,
     _watch: watch::WatchTask,
 }
 
@@ -162,9 +162,6 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         T: Serialize,
     {
         (self.inner.validate)(&mut value).map_err(|e| InsertError::Rejected(e.into()))?;
-        if self.inner.progress.lock().stopped {
-            return Err(InsertError::Rejected("JSONL worker stopped".into()));
-        }
         self.inner.enqueue(value)
     }
     /// Queue an edit of all confirmed matches. The edit runs on the writer
@@ -178,9 +175,6 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
     where
         T: Serialize,
     {
-        if self.inner.progress.lock().stopped {
-            return Err("JSONL worker stopped".into());
-        }
         let validate = self.inner.validate;
         let options = self.inner.options;
         self.inner.enqueue_update(index, move |value| {
@@ -307,7 +301,31 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         if path.file_name().is_none() || options.check_interval.is_zero() {
             return Err("expected a filename and positive refresh interval".into());
         }
-        let inner = Arc::new(CollectionData::new(path, indexes, validate, observe, options, policy));
+        let inner = Arc::new(Inner {
+            path,
+            indexes: Box::new(move |v, emit| indexes(v).into_iter().for_each(emit)),
+            validate,
+            observe,
+            wake: Default::default(),
+            file: Mutex::new(FileStamp::default()),
+            options,
+            policy,
+            progress: Mutex::new(Progress {
+                load_error: Some("loading".into()),
+                write_error: None,
+                receipts: VecDeque::new(),
+                stopped: false,
+            }),
+            updated: Default::default(),
+            #[cfg(test)]
+            fail_remove_after_archive: Default::default(),
+            state: RwLock::new(CollectionState {
+                pending: Default::default(),
+                rotation_error: None,
+                needs_separator: false,
+                snapshot: Snapshot::default(),
+            }),
+        });
         let watch = watch::start(inner.clone(), options.check_interval, wait)?;
         Ok(Self { inner, _watch: watch })
     }
@@ -334,7 +352,7 @@ struct Progress {
     stopped: bool,
 }
 
-struct CollectionData<I, T> {
+struct Inner<I, T> {
     path: PathBuf,
     indexes: Box<Indexer<I, T>>,
     validate: Validator<T>,
@@ -349,41 +367,7 @@ struct CollectionData<I, T> {
     #[cfg(test)]
     fail_remove_after_archive: std::sync::atomic::AtomicBool,
 }
-impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
-    fn new<V: IntoIterator<Item = I>>(
-        path: PathBuf,
-        indexes: impl Fn(&T) -> V + Send + Sync + 'static,
-        validate: Validator<T>,
-        observe: Observer<I, T>,
-        options: CollectionOptions,
-        policy: WritePolicy<T>,
-    ) -> Self {
-        Self {
-            path,
-            indexes: Box::new(move |v, emit| indexes(v).into_iter().for_each(emit)),
-            validate,
-            observe,
-            wake: Default::default(),
-            file: Mutex::new(FileStamp::default()),
-            options,
-            policy,
-            progress: Mutex::new(Progress {
-                load_error: Some("loading".into()),
-                write_error: None,
-                receipts: VecDeque::new(),
-                stopped: false,
-            }),
-            updated: Default::default(),
-            #[cfg(test)]
-            fail_remove_after_archive: Default::default(),
-            state: RwLock::new(CollectionState {
-                pending: Default::default(),
-                rotation_error: None,
-                needs_separator: false,
-                snapshot: Snapshot::default(),
-            }),
-        }
-    }
+impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
     fn read<R>(&self, f: impl FnOnce(&Snapshot<I, T>) -> R) -> Result<R, String> {
         let state = self.state.read();
         let error = {

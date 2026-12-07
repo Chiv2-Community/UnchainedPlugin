@@ -66,7 +66,7 @@ impl<I: Hash + Eq, T> CollectionState<I, T> {
         Ok(())
     }
 }
-impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
+impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
     pub(super) fn enqueue(&self, value: T) -> Result<InsertReceipt, InsertError>
     where
         T: Serialize,
@@ -257,7 +257,14 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
                     separator = false;
                     // Match only confirmed values, including decoded writes from this run.
                     if let Some(value) = decoded {
-                        self.index_append(&mut appended, value, *pos, |_| {});
+                        appended.push(
+                            JsonlEntry {
+                                pending: false,
+                                value,
+                                metadata: *pos,
+                            },
+                            |v, emit| (self.indexes)(v, emit),
+                        );
                     }
                     false
                 }
@@ -304,28 +311,6 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
             }
         });
         found
-    }
-
-    pub(super) fn index_append(
-        &self,
-        appended: &mut Snapshot<I, Arc<T>>,
-        value: Arc<T>,
-        metadata: RecordPosition,
-        mut inspect_index: impl FnMut(&I),
-    ) {
-        appended.push(
-            JsonlEntry {
-                pending: false,
-                value,
-                metadata,
-            },
-            |value, emit| {
-                (self.indexes)(value, &mut |key| {
-                    inspect_index(&key);
-                    emit(key);
-                });
-            },
-        );
     }
 }
 

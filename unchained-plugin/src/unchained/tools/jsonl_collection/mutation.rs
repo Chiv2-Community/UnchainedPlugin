@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io::{self, Seek, SeekFrom, Write},
 };
-impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
+impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
     pub(super) fn rewrite_matches(
         &self,
         stamp: &mut FileStamp,
