@@ -407,7 +407,13 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         }
         let mut state = self.state.write();
         let n = state.pending_inserts;
-        let mut tail = state.snapshot.detach_pending(n, &*self.indexes).into_iter();
+        let tail = if matches!(update, Ok(file::Update::Unchanged)) {
+            state.snapshot.discard_pending(n, completed.len(), &*self.indexes);
+            Vec::new()
+        } else {
+            state.snapshot.detach_pending(n)
+        };
+        let confirmed = completed.len();
         let loaded = match update {
             Ok(file::Update::Replace(entries)) => {
                 (self.observe)(&state.snapshot, &entries, true, startup);
@@ -436,7 +442,6 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                 unreachable!("completed insert must be the first queued write");
             };
             state.pending_inserts -= 1;
-            tail.next();
             let result = result.and_then(|pos| {
                 loaded
                     .as_ref()
@@ -446,7 +451,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             self.record_write_error(&mut state, &result);
             let _ = done.send(result);
         }
-        for mut entry in tail {
+        for mut entry in tail.into_iter().skip(confirmed) {
             entry.metadata = state.project(entry.metadata.byte_length);
             state.snapshot.push(entry, &*self.indexes);
         }

@@ -12,7 +12,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         edit: impl Fn(&T) -> Result<Option<Vec<u8>>, String>,
     ) -> Result<usize, String> {
         let mut edits = Vec::new();
-        for entry in self.state.read().snapshot.matching(index).filter(|e| !e.pending) {
+        for entry in self.state.read().snapshot.matching_confirmed(index) {
             if let Some(bytes) = edit(&entry.value)? {
                 edits.push(Edit {
                     position: entry.metadata,

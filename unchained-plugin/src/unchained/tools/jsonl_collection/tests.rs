@@ -3,7 +3,10 @@ use std::{
     fs,
     io::Write,
     path::Path,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
 };
 use test_case::test_case;
@@ -126,6 +129,103 @@ fn equivalence_reduces_append_demand(
 }
 
 #[test]
+fn equivalent_insert_is_confirmed_before_rotation() {
+    type Gate = (mpsc::Sender<()>, mpsc::Receiver<()>);
+    static ROTATING: Mutex<Option<Gate>> = Mutex::new(None);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    fs::write(&path, b"1\n2\n").unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let mut rotation = rotation(&archive, 1);
+    rotation.expired = |_| {
+        if let Some((started, resume)) = ROTATING.lock().take() {
+            started.send(()).unwrap();
+            let _ = resume.recv();
+        }
+        false
+    };
+    let c = Numbers::start_with_policy(
+        &path,
+        |n| [*n],
+        CollectionOptions {
+            max_entries: 2,
+            ..Default::default()
+        },
+        |_| Ok(()),
+        |_, _, _, _| {},
+        true,
+        WritePolicy {
+            equivalent: Some(u32::eq),
+            rotation: Some(rotation),
+        },
+    )
+    .unwrap();
+    let first = c.insert(1).unwrap();
+    let second = c.insert(3).unwrap();
+    let (started, rotating) = mpsc::channel();
+    let (resume, paused) = mpsc::channel::<()>();
+    *ROTATING.lock() = Some((started, paused));
+    let (done, receipt) = mpsc::channel();
+    let waiter = thread::spawn(move || done.send(first.wait()));
+    drop(lock);
+    rotating.recv_timeout(Duration::from_secs(3)).unwrap();
+    let first = receipt.recv_timeout(Duration::from_secs(3));
+    drop(resume);
+    assert_eq!(first.unwrap().unwrap().line_index, 0);
+    waiter.join().unwrap().unwrap();
+    assert_eq!(second.wait().unwrap().line_index, 1);
+    assert_eq!(fs::read(archive).unwrap(), b"1\n");
+    assert_eq!(fs::read(path).unwrap(), b"2\n3\n");
+}
+
+#[test]
+fn prefix_expansion_reuses_indexes() {
+    const N: u32 = 512;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    let initial: String = (1..=N).map(|n| format!("{n}\n")).collect();
+    fs::write(&path, &initial).unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let mut rotation = rotation(&archive, 1);
+    rotation.expired = |_| false;
+    let c = Numbers::start_with_policy(
+        &path,
+        move |n| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            [*n]
+        },
+        CollectionOptions {
+            max_entries: N as usize,
+            ..Default::default()
+        },
+        |_| Ok(()),
+        |_, _, _, _| {},
+        true,
+        WritePolicy {
+            equivalent: Some(u32::eq),
+            rotation: Some(rotation),
+        },
+    )
+    .unwrap();
+    // Every extra removed record turns one queued duplicate into an append.
+    let receipts: Vec<_> = std::iter::once(N + 1)
+        .chain(1..N)
+        .map(|n| c.insert(n).unwrap())
+        .collect();
+    drop(lock);
+    for (line, receipt) in receipts.into_iter().enumerate() {
+        assert_eq!(receipt.wait().unwrap().line_index, line);
+    }
+    assert_eq!(fs::read_to_string(archive).unwrap(), initial);
+    let indexed = calls.load(Ordering::Relaxed);
+    assert!(indexed <= 10 * N as usize, "indexed {indexed} times");
+}
+
+#[test]
 fn partial_publication_blocks_further_automatic_rotation() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("live");
@@ -187,6 +287,80 @@ fn rejected_capacity_run_does_not_reindex_each_pending_tail() {
         assert_eq!(receipt.wait(), Err(InsertError::MaxEntriesExceeded));
     }
     assert!(!archive.exists());
+    let indexed = calls.load(Ordering::Relaxed);
+    assert!(indexed <= 4 * N as usize, "indexed {indexed} times");
+}
+
+#[test]
+fn interleaved_rejections_keep_the_remaining_pending_indexes() {
+    const N: u32 = 512;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    fs::write(&path, b"1").unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let c = Numbers::start_with_policy(
+        &path,
+        move |n| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            [*n, 0, *n]
+        },
+        CollectionOptions {
+            max_entries: 1,
+            ..Default::default()
+        },
+        |_| Ok(()),
+        |_, _, _, _| {},
+        true,
+        WritePolicy {
+            rotation: Some(rotation(&archive, 1)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (started, editing) = mpsc::channel();
+    let (resume, paused) = mpsc::channel::<()>();
+    let paused = Mutex::new(paused);
+    let first = c.insert(20).unwrap();
+    let edit = c
+        .update(1, move |_| {
+            started.send(()).unwrap();
+            let _ = paused.lock().recv();
+            None
+        })
+        .unwrap();
+    let rest: Vec<_> = (21..=N + 19)
+        .map(|n| (c.insert(n).unwrap(), c.update(1, |_| None).unwrap()))
+        .collect();
+    drop(lock);
+    editing.recv_timeout(Duration::from_secs(3)).unwrap();
+    let matches = c.get_all(&0).unwrap();
+    drop(resume);
+    assert_eq!(matches.len(), N as usize);
+    assert_eq!(matches[1].value, 21);
+    assert_eq!(
+        matches[1].metadata,
+        RecordPosition {
+            line_index: 1,
+            byte_offset: 2,
+            byte_length: 3
+        }
+    );
+    assert_eq!(first.wait(), Err(InsertError::MaxEntriesExceeded));
+    assert_eq!(edit.wait().unwrap(), 0);
+    for (i, (insert, edit)) in rest.into_iter().enumerate() {
+        if i == N as usize - 2 {
+            // The last insert fits after rotating the remaining confirmed record.
+            assert_eq!(insert.wait().unwrap().line_index, 0);
+        } else {
+            assert_eq!(insert.wait(), Err(InsertError::MaxEntriesExceeded));
+        }
+        assert_eq!(edit.wait().unwrap(), 0);
+    }
+    assert_eq!(c.get_all(&0).unwrap()[0].value, N + 19);
+    assert_eq!(fs::read(archive).unwrap(), b"1");
     let indexed = calls.load(Ordering::Relaxed);
     assert!(indexed <= 4 * N as usize, "indexed {indexed} times");
 }
