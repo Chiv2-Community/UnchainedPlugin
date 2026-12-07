@@ -4,7 +4,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_jsonlines::BufReadExt;
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, BufReader, Read, Seek, SeekFrom, Write},
+    io::{self, BufReader, Read, Seek, SeekFrom},
     path::Path,
     time::SystemTime,
 };
@@ -143,34 +143,8 @@ impl FileStamp {
             Update::Replace(entries)
         })
     }
-    // Caller holds the sidecar lock and reconciled the snapshot under that lock.
-    pub(super) fn append<T: Serialize>(
-        &self,
-        path: &Path,
-        limits: CollectionOptions,
-        last: Option<RecordPosition>,
-        value: &T,
-    ) -> Result<(), InsertError> {
-        let end = last.map_or(0, |p| p.byte_offset + p.byte_length);
-        let count = last.map_or(0, |p| p.line_index + 1);
-        let mut line = limits.encode(value)?;
-        if end != 0 && matches!(self, Self::Present { terminated: false, .. }) {
-            line.insert(0, b'\n');
-        }
-        if count >= limits.max_entries {
-            return Err(InsertError::MaxEntriesExceeded);
-        }
-        if line.len() as u64 > limits.max_file_bytes - end {
-            return Err(InsertError::MaxFileBytesExceeded);
-        }
-        let mut file = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(path)
-            .map_err(|e| InsertError::Rejected(e.to_string()))?;
-        file.write_all(&line)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| InsertError::Unconfirmed(e.to_string()))
+    pub(super) fn needs_separator(&self) -> bool {
+        matches!(self, Self::Present { terminated: false, .. })
     }
 }
 
@@ -227,6 +201,7 @@ fn read_records<T: DeserializeOwned>(
         let mut value = record.map_err(|e| format!("line {line}: invalid JSONL record: {e}"))?;
         validate(&mut value).map_err(|e| format!("line {line}: {e}"))?;
         entries.push(JsonlEntry {
+            pending: false,
             value,
             metadata: RecordPosition {
                 line_index: line - 1,

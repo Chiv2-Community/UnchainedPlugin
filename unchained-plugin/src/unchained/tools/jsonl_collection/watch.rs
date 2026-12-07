@@ -51,22 +51,27 @@ pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + 
 ) -> Result<WatchTask, String> {
     let (ready, initial) = mpsc::channel();
     let task = WatchTask::spawn(async move {
-        let wake = Arc::new(Notify::new());
+        let wake = shared.wake.clone();
         let rescan = Arc::new(AtomicBool::new(false));
         let mut watcher = None;
         let mut ready = Some(ready);
         loop {
-            block_in_place(|| {
+            let delay = block_in_place(|| {
                 let force = rescan.swap(false, Ordering::AcqRel);
                 if force || watcher.is_none() {
                     watcher = watch_file(&shared.path, wake.clone(), rescan.clone(), None).ok();
                 }
-                let _ = shared.refresh(&mut shared.file.lock(), force);
+                let mut file = shared.file.lock();
+                if shared.refresh(&mut file, force).is_ok() && shared.write_pending(&mut file) {
+                    Duration::from_millis(100)
+                } else {
+                    interval
+                }
             });
             if let Some(tx) = ready.take() {
                 let _ = tx.send(());
             }
-            let _ = tokio::time::timeout(interval, wake.notified()).await;
+            let _ = tokio::time::timeout(delay, wake.notified()).await;
         }
     });
     if wait {
@@ -104,7 +109,7 @@ pub(crate) fn watch_file(
 }
 
 /// Synchronous callers may themselves be running on a Tokio worker.
-fn wait_for<T>(receiver: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvError> {
+pub(super) fn wait_for<T>(receiver: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvError> {
     if tokio::runtime::Handle::try_current()
         .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
     {

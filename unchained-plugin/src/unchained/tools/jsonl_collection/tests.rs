@@ -36,7 +36,7 @@ fn many_returns_matches_in_file_order(query: fn(&Numbers) -> Result<Vec<JsonlEnt
 #[test_case(b"1",2; "missing separator")]
 fn insert_publishes_actual_byte_ranges(initial: &[u8], offset: u64) {
     with_records(initial, Default::default(), |c, _| {
-        let position = c.insert(22).unwrap();
+        let position = c.insert(22).unwrap().wait().unwrap();
         assert_eq!(
             position,
             RecordPosition {
@@ -74,8 +74,8 @@ fn competing_collections_append_distinct_lines() {
     let a = open();
     let b = open();
     thread::scope(|s| {
-        let x = s.spawn(|| a.insert(1).unwrap());
-        let second = b.insert(2).unwrap();
+        let x = s.spawn(|| a.insert(1).unwrap().wait().unwrap());
+        let second = b.insert(2).unwrap().wait().unwrap();
         assert_ne!(x.join().unwrap().line_index, second.line_index);
     });
     assert_eq!(open().filter(|_| true).unwrap().len(), 2);
@@ -86,7 +86,7 @@ fn competing_collections_append_distinct_lines() {
 #[test_case(CollectionOptions{max_line_bytes:1,..Default::default()},InsertError::EntryLineByteLimitExceeded; "line bytes")]
 fn rejected_insert_leaves_file_unchanged(options: CollectionOptions, expected: InsertError) {
     with_records(b"1\n", options, |c, path| {
-        assert_eq!(c.insert(22), Err(expected));
+        assert_eq!(c.insert(22).unwrap_err(), expected);
         assert_eq!(fs::read(path).unwrap(), b"1\n");
     });
 }
@@ -148,4 +148,53 @@ fn rejected_rotation_preserves_source(dest: &str) {
         ));
         assert_eq!(fs::read(path).unwrap(), b"2\n");
     });
+}
+
+#[test]
+fn pending_insert_is_visible_and_rebased_after_a_competing_append() {
+    with_records(b"1\n", Default::default(), |c, path| {
+        let lock = sidecar(path).unwrap();
+        lock.lock().unwrap();
+        let receipt = c.insert(3).unwrap();
+        let entry = c.get_one(&1).unwrap().unwrap();
+        assert!(entry.pending);
+        assert_eq!(entry.value, 3);
+        assert_eq!(fs::read(path).unwrap(), b"1\n");
+        fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(b"2\n")
+            .unwrap();
+        drop(lock);
+        let pos = receipt.wait().unwrap();
+        assert_eq!(pos.line_index, 2);
+        assert!(!c.get_by_line(2).unwrap().unwrap().pending);
+        assert_eq!(fs::read(path).unwrap(), b"1\n2\n3\n");
+    });
+}
+
+#[test]
+fn writer_rechecks_capacity_after_competing_append() {
+    with_records(
+        b"1\n",
+        CollectionOptions {
+            max_entries: 2,
+            ..Default::default()
+        },
+        |c, path| {
+            let lock = sidecar(path).unwrap();
+            lock.lock().unwrap();
+            let receipt = c.insert(3).unwrap();
+            fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .unwrap()
+                .write_all(b"2\n")
+                .unwrap();
+            drop(lock);
+            assert_eq!(receipt.wait(), Err(InsertError::MaxEntriesExceeded));
+            assert!(c.find(|e| e.value == 3).unwrap().is_none());
+        },
+    );
 }

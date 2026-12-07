@@ -46,6 +46,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
     /// An existing destination must be a regular JSONL file. Its bytes are preserved and
     /// the moved records are appended, inserting a separating LF if needed. Archive size
     /// is independent of the source limits. No matches leave both data files unchanged.
+    /// Only confirmed records can be rotated. Wait on insert receipts to include pending records.
     /// On success, source positions and the index reflect the remaining records.
     ///
     /// Uses both sidecar locks; contention returns [`RotateError::Rejected`]. Each file
@@ -73,7 +74,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             .snapshot
             .entries()
             .iter()
-            .filter(|e| predicate(e))
+            .filter(|e| !e.pending && predicate(e))
             .map(|e| e.metadata)
             .collect();
         if selected.is_empty() {

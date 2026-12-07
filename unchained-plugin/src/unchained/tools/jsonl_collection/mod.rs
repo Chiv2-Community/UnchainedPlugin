@@ -2,7 +2,8 @@
 //! value from each record. Multiple records can have the same index value.
 //! Single-result queries prefer the last matching line; multi-result queries
 //! return matches in file order. A replacement establishes a new order and
-//! invalidates previously returned positions.
+//! invalidates previously returned positions. Locally queued entries follow confirmed
+//! entries. Their positions are provisional until the insert receipt confirms persistence.
 //!
 //! [`JsonlCollection::open`] uses the default limits and refresh interval.
 //! Pass [`CollectionOptions`] to [`JsonlCollection::open_with_options`] to
@@ -20,12 +21,15 @@
 //!     ..Default::default()
 //! };
 //! let records = JsonlCollection::open_with_options("scores.jsonl", |score: &u32| *score, options)?;
-//! let position = records.insert(42)?;
+//! let position = records.insert(42)?.wait()?;
 //! assert_eq!(records.get_one(&42)?.unwrap().metadata, position);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 #![warn(missing_docs)]
 mod file;
+mod pending;
+pub use pending::InsertReceipt;
+use pending::Pending;
 mod rotate;
 pub use rotate::RotateError;
 mod snapshot;
@@ -124,29 +128,19 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             None => Ok(f(&state.snapshot)),
         }
     }
-    /// Append and sync one record under the sibling `.lock` file, then publish its position.
-    /// Cooperating writers serialize; an interrupted append is not crash-atomic.
-    pub fn insert(&self, mut value: T) -> Result<RecordPosition, InsertError>
+    /// Publish an insert in memory and enqueue it for the background writer. No file I/O.
+    /// Pending entries follow confirmed records; their positions can change on refresh.
+    /// Keep the collection alive and wait on the receipt when durability matters.
+    /// Dropping the collection cancels outstanding work; a crash can lose pending entries.
+    pub fn insert(&self, mut value: T) -> Result<InsertReceipt, InsertError>
     where
         T: Serialize,
     {
         (self.inner.validate)(&mut value).map_err(|e| InsertError::Rejected(e.into()))?;
-        let guard = sidecar(&self.inner.path)
-            .and_then(|f| {
-                f.lock()?;
-                Ok(f)
-            })
-            .map_err(|e| InsertError::Rejected(e.to_string()))?;
-        let mut file = self.inner.file.lock();
-        self.inner.refresh(&mut file, false).map_err(InsertError::Rejected)?;
-        let result = file.append(&self.inner.path, self.inner.options, self.inner.last_position(), &value);
-        let loaded = self.inner.refresh(&mut file, false);
-        drop(guard);
-        result?;
-        loaded.map_err(InsertError::Unconfirmed)?;
-        self.inner
-            .last_position()
-            .ok_or_else(|| InsertError::Unconfirmed("record missing after append".into()))
+        if self.watch.stopped() {
+            return Err(InsertError::Rejected("JSONL worker stopped".into()));
+        }
+        self.inner.enqueue(value)
     }
 }
 impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Clone + Send + Sync + 'static> JsonlCollection<I, T> {
@@ -207,10 +201,13 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             index_of,
             validate,
             observe,
+            wake: Default::default(),
             file: Mutex::new(FileStamp::default()),
             options,
             state: RwLock::new(CollectionState {
                 snapshot: Snapshot::default(),
+                pending: Default::default(),
+                needs_separator: false,
                 load_error: Some("loading".into()),
             }),
         });
@@ -226,6 +223,8 @@ type Observer<I, T> = fn(&Snapshot<I, T>, &[JsonlEntry<T>], bool, bool);
 struct CollectionState<I, T> {
     snapshot: Snapshot<I, T>,
     load_error: Option<String>,
+    pending: std::collections::VecDeque<Pending>,
+    needs_separator: bool,
 }
 
 struct Inner<I, T> {
@@ -233,50 +232,75 @@ struct Inner<I, T> {
     index_of: fn(&T) -> I,
     validate: Validator<T>,
     observe: Observer<I, T>,
+    wake: Arc<tokio::sync::Notify>,
     file: Mutex<FileStamp>,
     options: CollectionOptions,
     state: RwLock<CollectionState<I, T>>,
 }
 impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
     fn last_position(&self) -> Option<RecordPosition> {
-        self.state.read().snapshot.entries().last().map(|e| e.metadata)
+        let state = self.state.read();
+        let entries = state.snapshot.entries();
+        entries[..entries.len() - state.pending.len()]
+            .last()
+            .map(|e| e.metadata)
     }
     fn refresh(&self, file: &mut FileStamp, force: bool) -> Result<(), String> {
+        self.reconcile(file, force, Vec::new())
+    }
+    fn reconcile(
+        &self,
+        file: &mut FileStamp,
+        force: bool,
+        completed: Vec<Result<RecordPosition, InsertError>>,
+    ) -> Result<(), String> {
         let full = force || self.state.read().load_error.is_some();
         let startup = matches!(file, FileStamp::Unloaded);
-        match file.read_changes(&self.path, self.options, self.last_position(), full, self.validate) {
+        let update = file.read_changes(&self.path, self.options, self.last_position(), full, self.validate);
+        if completed.is_empty() && matches!(update, Ok(file::Update::Unchanged)) {
+            return Ok(());
+        }
+        let mut state = self.state.write();
+        let n = state.pending.len();
+        let mut tail = state.snapshot.detach_pending(n, self.index_of).into_iter();
+        let loaded = match update {
             Ok(file::Update::Replace(entries)) => {
-                (self.observe)(&self.state.read().snapshot, &entries, true, startup);
+                (self.observe)(&state.snapshot, &entries, true, startup);
                 let mut next = Snapshot::default();
                 next.extend(entries, self.index_of);
-                // Drop large old snapshots outside the admission read lock.
-                let previous = std::mem::replace(
-                    &mut *self.state.write(),
-                    CollectionState {
-                        snapshot: next,
-                        load_error: None,
-                    },
-                );
-                drop(previous);
+                state.snapshot = next;
                 Ok(())
             }
             Ok(file::Update::Append(entries)) => {
-                (self.observe)(&self.state.read().snapshot, &entries, false, false);
-                let mut state = self.state.write();
+                (self.observe)(&state.snapshot, &entries, false, false);
                 state.snapshot.extend(entries, self.index_of);
-                state.load_error = None;
                 Ok(())
             }
             Ok(file::Update::Unchanged) => Ok(()),
             Err(e) => {
-                let mut state = self.state.write();
                 if state.load_error.as_ref() != Some(&e) {
                     log::error!("Cannot load {}: {e}", self.path.display());
                 }
-                state.load_error = Some(e.clone());
                 Err(e)
             }
+        };
+        state.load_error = loaded.as_ref().err().cloned();
+        state.needs_separator = file.needs_separator();
+        for result in completed {
+            let item = state.pending.pop_front().expect("pending insert");
+            tail.next();
+            let _ = item.done.send(result.and_then(|pos| {
+                loaded
+                    .as_ref()
+                    .map(|_| pos)
+                    .map_err(|e| InsertError::Unconfirmed(e.clone()))
+            }));
         }
+        for mut entry in tail {
+            entry.metadata = state.project(entry.metadata.byte_length);
+            state.snapshot.push(entry, self.index_of);
+        }
+        loaded
     }
 }
 
