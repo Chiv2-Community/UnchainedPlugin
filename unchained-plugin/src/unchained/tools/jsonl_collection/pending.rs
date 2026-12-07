@@ -227,24 +227,25 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
                         separator = file.needs_separator();
                         unterminated = separator.then_some(last).flatten();
                     }
-                    Err(RotateError::Rejected(e)) if e.kind() == io::ErrorKind::WouldBlock => {
-                        return None;
-                    }
-                    Err(e @ RotateError::Rejected(_)) => rejected_rotation = Some(e.to_string()),
+                    Err(e @ RotateError::Rejected(_)) => rejected_rotation = Some(e),
                     Err(e) => {
                         completed.push(Err(InsertError::Unconfirmed(e.to_string())));
                         break;
                     }
                 }
             }
-            let result = append(&self.path, self.options, last, separator, line).map_err(|error| {
-                match (&rejected_rotation, error) {
-                    (Some(rotation), InsertError::MaxEntriesExceeded | InsertError::MaxFileBytesExceeded) => {
-                        InsertError::Rejected(rotation.clone())
-                    }
-                    (_, error) => error,
-                }
-            });
+            let pos = position(last, separator, line.len() as u64);
+            if let Err(error) = check(self.options, pos) {
+                let error = match &rejected_rotation {
+                    // Confirm the fitting prefix before retrying this insert.
+                    Some(RotateError::Rejected(e)) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Some(rotation) => InsertError::Rejected(rotation.to_string()),
+                    None => error,
+                };
+                completed.push(Err(error));
+                continue;
+            }
+            let result = append(&self.path, separator, line).map(|()| pos);
             let stop = match &result {
                 Ok(pos) => {
                     last = Some(*pos);
@@ -260,7 +261,7 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
                 break;
             }
         }
-        Some(completed)
+        (!completed.is_empty()).then_some(completed)
     }
 
     fn after_write(&self) -> Pass {
@@ -294,12 +295,9 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
     }
 
     pub(super) fn index_append(&self, appended: &mut Snapshot<I, T>, line: &[u8], metadata: RecordPosition) -> bool {
-        let Ok(mut value) = serde_json::from_slice(line) else {
+        let Ok(value) = file::decode(line, self.validate) else {
             return false;
         };
-        if (self.validate)(&mut value).is_err() {
-            return false;
-        }
         appended.push(
             JsonlEntry {
                 pending: false,
@@ -327,15 +325,7 @@ pub(super) fn check(options: CollectionOptions, pos: RecordPosition) -> Result<(
     }
     Ok(())
 }
-fn append(
-    path: &Path,
-    options: CollectionOptions,
-    last: Option<RecordPosition>,
-    separator: bool,
-    line: &[u8],
-) -> Result<RecordPosition, InsertError> {
-    let pos = position(last, separator, line.len() as u64);
-    check(options, pos)?;
+fn append(path: &Path, separator: bool, line: &[u8]) -> Result<(), InsertError> {
     let mut out = OpenOptions::new()
         .create(true)
         .append(true)
@@ -348,6 +338,5 @@ fn append(
         out.write_all(line)?;
         out.sync_all()
     };
-    write().map_err(|e| InsertError::Unconfirmed(e.to_string()))?;
-    Ok(pos)
+    write().map_err(|e| InsertError::Unconfirmed(e.to_string()))
 }
