@@ -205,14 +205,15 @@ bans, IP address for IP bans). Keep those records for audit, then restart the
 hosts.
 
 When a new ban would exceed the file's record or size limit, the server moves
-all expired bans to `ban-list.archive.jsonl`. If the pending bans still won't
-fit, it moves the first 1,000 remaining records, or the number of pending bans
-if that's larger. If fewer records remain, it moves all of them.
-**Archived bans are no longer enforced.** For a custom filename, the server
-appends `.archive.jsonl` to the full filename (for example,
-`custom.jsonl.archive.jsonl`). Active ban-list filenames must not end in
-`.archive.jsonl`, regardless of case. An oversized record is rejected without
-archiving any bans.
+all expired bans to an archive. If the pending bans still won't fit, it moves
+the first 1,000 remaining records, or the number of pending bans if that's
+larger. If fewer records remain, it moves all of them.
+**Archived bans are no longer enforced.** The default list (`ban-list.jsonl`)
+uses `ban-list.archive.jsonl`. For a custom list, the server appends
+`.custom.archive.jsonl` to the full filename (for example,
+`ban-list.custom.archive.jsonl` for `ban-list`). Active ban-list filenames must
+not end in `.archive.jsonl`, regardless of case. An oversized record is
+rejected without archiving any bans.
 
 ## Credential handling
 
