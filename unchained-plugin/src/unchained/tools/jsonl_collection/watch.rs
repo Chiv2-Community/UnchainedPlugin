@@ -87,6 +87,21 @@ pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + 
     Ok(task)
 }
 
+pub(super) fn wait_for<T>(receiver: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvError> {
+    blocking_wait(|| receiver.recv())
+}
+
+/// Synchronous callers may themselves be running on a Tokio worker.
+pub(super) fn blocking_wait<T>(wait: impl FnOnce() -> T) -> T {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        block_in_place(wait)
+    } else {
+        wait()
+    }
+}
+
 struct WorkerExit<I, T> {
     shared: Arc<CollectionData<I, T>>,
     _done: mpsc::Sender<()>,
@@ -125,15 +140,4 @@ fn watch_file(
     })?;
     watcher.watch(parent, notify::RecursiveMode::NonRecursive)?;
     Ok(watcher)
-}
-
-/// Synchronous callers may themselves be running on a Tokio worker.
-pub(super) fn wait_for<T>(receiver: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvError> {
-    if tokio::runtime::Handle::try_current()
-        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
-    {
-        block_in_place(|| receiver.recv())
-    } else {
-        receiver.recv()
-    }
 }
