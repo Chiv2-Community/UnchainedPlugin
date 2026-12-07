@@ -76,20 +76,7 @@ fn competing_collections_append_distinct_lines() {
 
 #[test]
 fn custom_limits_apply_to_inserts_and_external_records() {
-    for limits in [
-        CollectionLimits {
-            max_entries: 1,
-            ..Default::default()
-        },
-        CollectionLimits {
-            max_file_bytes: 2,
-            ..Default::default()
-        },
-        CollectionLimits {
-            max_line_bytes: 1,
-            ..Default::default()
-        },
-    ] {
+    let check = |limits, expected| {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("records");
         let open = || {
@@ -105,10 +92,81 @@ fn custom_limits_apply_to_inserts_and_external_records() {
         };
         let small = open();
         small.insert(1).unwrap();
-        assert!(matches!(small.insert(22), Err(InsertError::Rejected(_))));
+        assert_eq!(small.insert(22), Err(expected));
         assert_eq!(fs::read(&path).unwrap(), b"1\n");
         let larger = JsonlCollection::open(&path, |v: &u32| *v).unwrap();
         larger.insert(22).unwrap();
         assert!(open().get_one(&1).is_err());
+    };
+    check(
+        CollectionLimits {
+            max_entries: 1,
+            ..Default::default()
+        },
+        InsertError::MaxEntriesExceeded,
+    );
+    check(
+        CollectionLimits {
+            max_file_bytes: 2,
+            ..Default::default()
+        },
+        InsertError::MaxFileBytesExceeded,
+    );
+    check(
+        CollectionLimits {
+            max_line_bytes: 1,
+            ..Default::default()
+        },
+        InsertError::EntryLineByteLimitExceeded,
+    );
+}
+
+#[test]
+fn rotation_preserves_bytes_and_reclaims_capacity() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    fs::write(&source, b" 1\r\n2\n3\n4").unwrap();
+    fs::write(&archive, b"0").unwrap();
+    let collection = JsonlCollection::open_with_options(
+        &source,
+        |v: &u32| v % 2,
+        CollectionOptions {
+            limits: CollectionLimits {
+                max_entries: 4,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(collection.insert(5), Err(InsertError::MaxEntriesExceeded));
+    assert_eq!(collection.rotate(&archive, |e| e.value % 2 == 1).unwrap(), 2);
+    assert_eq!(fs::read(&archive).unwrap(), b"0\n 1\r\n3\n");
+    assert_eq!(fs::read(&source).unwrap(), b"2\n4");
+    assert!(collection.get_one(&1).unwrap().is_none());
+    assert_eq!(collection.get_by_line(1).unwrap().unwrap().metadata.byte_offset, 2);
+    assert_eq!(collection.insert(5).unwrap().line_index, 2);
+    assert_eq!(collection.rotate(&archive, |e| e.metadata.line_index < 2).unwrap(), 2);
+    assert_eq!(fs::read(&archive).unwrap(), b"0\n 1\r\n3\n2\n4\n");
+    assert_eq!(fs::read(&source).unwrap(), b"5\n");
+    assert_eq!(collection.rotate(&archive, |_| true).unwrap(), 1);
+    assert!(collection.get_by_line(0).unwrap().is_none());
+    let unused = dir.path().join("unused");
+    assert_eq!(collection.rotate(&unused, |_| true).unwrap(), 0);
+    assert!(!unused.exists());
+}
+#[test]
+fn rotation_rejects_aliases_and_unavailable_archives_without_removing_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("live");
+    let alias = dir.path().join("alias");
+    fs::write(&source, b"2\n").unwrap();
+    fs::hard_link(&source, &alias).unwrap();
+    let c = JsonlCollection::open(&source, |n: &u32| *n).unwrap();
+    for dest in [alias, source.clone(), dir.path().join("absent/archive")] {
+        assert!(matches!(c.rotate(dest, |_| true), Err(RotateError::Rejected(_))));
     }
+    assert_eq!(fs::read(&source).unwrap(), b"2\n");
+    assert_eq!(c.get_by_line(0).unwrap().unwrap().value, 2);
 }

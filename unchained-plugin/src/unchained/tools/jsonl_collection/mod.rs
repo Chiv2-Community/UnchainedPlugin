@@ -24,6 +24,8 @@
 //! ```
 #![warn(missing_docs)]
 mod file;
+mod rotate;
+pub use rotate::RotateError;
 mod snapshot;
 #[cfg(test)]
 mod tests;
@@ -77,8 +79,14 @@ impl Default for CollectionOptions {
     }
 }
 /// Outcome of an unsuccessful insert.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum InsertError {
+    /// Adding a record would exceed `max_entries`.
+    MaxEntriesExceeded,
+    /// The serialized record, excluding its LF, exceeds `max_line_bytes`.
+    EntryLineByteLimitExceeded,
+    /// The resulting file, including required line separators, would exceed `max_file_bytes`.
+    MaxFileBytesExceeded,
     /// Rejected before any record bytes were written.
     Rejected(String),
     /// Some or all bytes may have reached disk. Reconcile before retrying.
@@ -88,6 +96,9 @@ pub enum InsertError {
 impl std::fmt::Display for InsertError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::MaxEntriesExceeded => f.write_str("JSONL entry count exceeds limit"),
+            Self::EntryLineByteLimitExceeded => f.write_str("JSONL record exceeds size limit"),
+            Self::MaxFileBytesExceeded => f.write_str("JSONL file exceeds size limit"),
             Self::Rejected(e) => write!(f, "insert rejected: {e}"),
             Self::Unconfirmed(e) => write!(f, "insert not confirmed: {e}"),
         }

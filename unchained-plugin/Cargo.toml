@@ -63,6 +63,7 @@ move-autonomous-desync = ["unchained-sdk/move-autonomous-desync"]
 loading_screen_texture_fallback = [] # GetDataForMap: if no config is injected/found, patch only the texture FName
 
 [dependencies]
+tempfile.workspace = true
 notify.workspace = true
 serde-jsonlines.workspace = true
 tabled.workspace = true
@@ -145,7 +146,6 @@ unicode-segmentation = { workspace = true }
 winapi-util.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 log4rs.workspace = true
 object = { workspace = true }
 test-case = { workspace = true }

@@ -78,9 +78,32 @@ fn read_records<T: DeserializeOwned>(
 
 /// Identifies an open file across path replacements on Unix and Windows.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct FileIdentity {
+pub(super) struct FileIdentity {
     volume: u64,
     file: u64,
+}
+
+impl FileIdentity {
+    pub(super) fn of(file: &File, meta: &fs::Metadata) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let _ = file;
+            Ok(Self {
+                volume: meta.dev(),
+                file: meta.ino(),
+            })
+        }
+        #[cfg(windows)]
+        {
+            let _ = meta;
+            let info = winapi_util::file::information(file)?;
+            Ok(Self {
+                volume: info.volume_serial_number(),
+                file: info.file_index(),
+            })
+        }
+    }
 }
 
 /// Only a replacement or an edit to existing records needs a full parse. Keep the
@@ -122,22 +145,7 @@ impl FileStamp {
         let mut file = File::open(path).map_err(|e| e.to_string())?;
         let meta = file.metadata().map_err(|e| e.to_string())?;
         // Identity, size, timestamp and bytes must describe the same open file across rename-over.
-        #[cfg(unix)]
-        let id = {
-            use std::os::unix::fs::MetadataExt;
-            FileIdentity {
-                volume: meta.dev(),
-                file: meta.ino(),
-            }
-        };
-        #[cfg(windows)]
-        let id = {
-            let info = winapi_util::file::information(&file).map_err(|e| e.to_string())?;
-            FileIdentity {
-                volume: info.volume_serial_number(),
-                file: info.file_index(),
-            }
-        };
+        let id = FileIdentity::of(&file, &meta).map_err(|e| e.to_string())?;
         let modified_time = meta.modified().map_err(|e| e.to_string())?;
         let len = meta.len();
         if len > limits.max_file_bytes {
@@ -193,12 +201,15 @@ impl FileStamp {
     ) -> Result<(), InsertError> {
         let end = last.map_or(0, |p| p.byte_offset + p.byte_length);
         let count = last.map_or(0, |p| p.line_index + 1);
-        let mut line = limits.encode(value).map_err(InsertError::Rejected)?;
+        let mut line = limits.encode(value)?;
         if end != 0 && !self.terminated {
             line.insert(0, b'\n');
         }
-        if count >= limits.max_entries || line.len() as u64 > limits.max_file_bytes - end {
-            return Err(InsertError::Rejected("JSONL capacity exceeded".into()));
+        if count >= limits.max_entries {
+            return Err(InsertError::MaxEntriesExceeded);
+        }
+        if line.len() as u64 > limits.max_file_bytes - end {
+            return Err(InsertError::MaxFileBytesExceeded);
         }
         let mut file = OpenOptions::new()
             .append(true)
@@ -211,13 +222,13 @@ impl FileStamp {
     }
 }
 impl CollectionLimits {
-    pub(crate) fn encode<T: Serialize>(&self, value: &T) -> Result<Vec<u8>, String> {
+    pub(crate) fn encode<T: Serialize>(&self, value: &T) -> Result<Vec<u8>, InsertError> {
         let mut line = Vec::new();
         serde_jsonlines::JsonLinesWriter::new(&mut line)
             .write(value)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| InsertError::Rejected(e.to_string()))?;
         if line.len() as u64 - 1 > self.max_line_bytes {
-            return Err("JSONL record exceeds size limit".into());
+            return Err(InsertError::EntryLineByteLimitExceeded);
         }
         Ok(line)
     }
