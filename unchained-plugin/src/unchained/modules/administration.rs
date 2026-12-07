@@ -27,34 +27,20 @@ impl std::str::FromStr for BanDuration {
     }
 }
 
-/*
- * These are subcommands of the game's native ServerAdminCmd RPC, not commands
- * registered with the plugin's CommandSubscriber. The RPC hook matches the
- * command name, runs the game's admin validation, and calls execute directly.
- * The #[command] attributes here only configure Clap parsing.
- */
-#[derive(Parser)]
-#[command(disable_help_flag = true, disable_help_subcommand = true)]
+/// Moderation commands handled by the game's native ServerAdminCmd RPC after admin validation.
 pub enum AccountBanCommand {
-    #[command(name = "BanById")]
     BanById {
         id: String,
         duration: BanDuration,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         reason: Vec<String>,
     },
-    #[command(name = "BanByName")]
     BanByName {
-        #[arg(allow_hyphen_values = true)]
         name: String,
         duration: BanDuration,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         reason: Vec<String>,
     },
-    #[command(name = "UnbanById")]
     UnbanById {
-        id: String,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        key: BanKey,
         reason: Vec<String>,
     },
 }
@@ -109,18 +95,30 @@ impl AccountBanCommand {
 
     #[cfg(any(feature = "server_registration", test))]
     pub(crate) fn parse_rpc_args(line: &str, name: &str) -> Result<Self, String> {
-        let mut args = shlex::split(line).ok_or("Invalid quoting")?;
-        // Keep Clap from consuming a literal name as its option terminator.
-        let literal_name = args
-            .first_mut()
-            .filter(|arg| name == "BanByName" && *arg == "--")
-            .map(std::mem::take);
-        let args = ["admin", name].into_iter().chain(args.iter().map(String::as_str));
-        let mut command = Self::try_parse_from(args).map_err(|_| "Invalid moderation command arguments")?;
-        if let (Some(literal_name), Self::BanByName { name, .. }) = (literal_name, &mut command) {
-            *name = literal_name;
+        let invalid = "Invalid moderation command arguments";
+        let mut args = shlex::split(line).ok_or("Invalid quoting")?.into_iter();
+        let target = args.next().ok_or(invalid)?;
+        if name == "UnbanById" {
+            return Ok(Self::UnbanById {
+                key: BanKey::playfab(&target)?,
+                reason: args.collect(),
+            });
         }
-        Ok(command)
+        let duration = args.next().ok_or(invalid)?.parse().map_err(|_| invalid)?;
+        let reason = args.collect();
+        match name {
+            "BanById" => Ok(Self::BanById {
+                id: crate::unchained::tools::playfab_id::normalize(&target)?,
+                duration,
+                reason,
+            }),
+            "BanByName" => Ok(Self::BanByName {
+                name: target,
+                duration,
+                reason,
+            }),
+            _ => Err(invalid.into()),
+        }
     }
 
     #[cfg(any(feature = "server_registration", test))]
@@ -169,8 +167,8 @@ impl AccountBanCommand {
                 .ok_or("No connected player matched that name")?;
                 (offender, Some(player), duration, reason)
             }
-            Self::UnbanById { id, reason: words } => {
-                store.unban_key(BanKey::playfab(&id)?, moderator, reason(&words)?)?;
+            Self::UnbanById { key, reason: words } => {
+                store.unban_key(key, moderator, reason(&words)?)?;
                 return Ok(None);
             }
         };
@@ -310,6 +308,10 @@ mod tests {
         T::try_parse_from(shlex::split(line).expect("valid quoting")).unwrap()
     }
 
+    fn parse_account(name: &str, line: &str) -> AccountBanCommand {
+        AccountBanCommand::parse_rpc_args(line, AccountBanCommand::name(name).unwrap()).unwrap()
+    }
+
     fn store(dir: &tempfile::TempDir) -> BanStore {
         crate::unchained::features::administration::open_test_store(dir.path().join("bans.json"), Duration::from_secs(300)).unwrap()
     }
@@ -335,12 +337,29 @@ mod tests {
         assert_eq!(AccountBanCommand::name(token), expected);
     }
 
-    #[test_case("admin BanById"; "missing id")]
-    #[test_case("admin BanById ABC"; "missing duration")]
-    #[test_case("admin BanByName \"Player One\" 0"; "invalid duration")]
-    #[test_case("admin UnbanById"; "missing unban id")]
-    fn rejects_invalid_account_arguments(line: &str) {
-        assert!(AccountBanCommand::try_parse_from(shlex::split(line).unwrap()).is_err());
+    #[test_case("BanById", "", "Invalid moderation command arguments"; "missing id")]
+    #[test_case("BanById", "ABC", "Invalid moderation command arguments"; "missing duration")]
+    #[test_case("BanByName", r#""Player One" 0"#, "Invalid moderation command arguments"; "invalid duration")]
+    #[test_case("UnbanById", "", "Invalid moderation command arguments"; "missing unban id")]
+    #[test_case("BanById", "-- 24 permanent", "invalid PlayFab ID"; "ban id must not shift")]
+    #[test_case("UnbanById", r#""--" ABC appeal"#, "invalid PlayFab ID"; "unban id must not shift")]
+    #[test_case("BanById", "ABC -- permanent", "Invalid moderation command arguments"; "id ban duration must not shift")]
+    #[test_case("BanByName", r#""Player One" "--" permanent"#, "Invalid moderation command arguments"; "name ban duration must not shift")]
+    #[test_case("BanById", r#"ABC 12 "unterminated"#, "Invalid quoting"; "malformed quoting")]
+    fn rejects_invalid_account_arguments(name: &str, line: &str, error: &str) {
+        assert_eq!(AccountBanCommand::parse_rpc_args(line, name).err().as_deref(), Some(error));
+    }
+
+    #[test_case("BanById", r#"ABC 24 "--" "Rule  #3""#; "id")]
+    #[test_case("BanByName", r#""Player One" 24 -- "Rule  #3""#; "name")]
+    #[test_case("UnbanById", r#"ABC -- "Rule  #3""#; "unban")]
+    fn preserves_literal_account_reason(name: &str, line: &str) {
+        let words = match AccountBanCommand::parse_rpc_args(line, name).unwrap() {
+            AccountBanCommand::BanById { reason, .. }
+            | AccountBanCommand::BanByName { reason, .. }
+            | AccountBanCommand::UnbanById { reason, .. } => reason,
+        };
+        assert_eq!(reason(&words).unwrap().as_deref(), Some("-- Rule  #3"));
     }
 
     #[test_case(r#""-Player One" 12 --rule one"#, "-Player One", &["--rule", "one"]; "hyphenated name")]
@@ -408,9 +427,9 @@ mod tests {
         );
     }
 
-    #[test_case("admin BanById abc permanent", "You are banned from this server."; "id with default kick")]
-    #[test_case("admin BanByName \"player one\" 12 --rule one", "--rule one"; "name with explicit kick reason")]
-    fn kicks_matching_player(line: &str, message: &str) {
+    #[test_case("banbyid", "abc permanent", "You are banned from this server."; "id with default kick")]
+    #[test_case("BANBYNAME", r#""player one" 12 --rule one"#, "--rule one"; "name with explicit kick reason")]
+    fn kicks_matching_player(name: &str, line: &str, message: &str) {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
         let player = Identity {
@@ -419,7 +438,7 @@ mod tests {
             ..Identity::default()
         };
         let controller = std::ptr::dangling_mut::<APlayerController>();
-        let result = parse::<AccountBanCommand>(line)
+        let result = parse_account(name, line)
             .execute(&store, Identity::console(), [(player, controller)])
             .unwrap();
         assert_eq!(
@@ -433,8 +452,8 @@ mod tests {
         );
     }
 
-    #[test_case("admin BanByName ABC permanent", "No connected player matched that name"; "name does not match id")]
-    #[test_case("admin BanByName Shared permanent", "Multiple players matched; use a unique PlayFab ID"; "ambiguous name")]
+    #[test_case("ABC permanent", "No connected player matched that name"; "name does not match id")]
+    #[test_case("Shared permanent", "Multiple players matched; use a unique PlayFab ID"; "ambiguous name")]
     fn rejects_nonunique_name(line: &str, error: &str) {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
@@ -448,7 +467,7 @@ mod tests {
                 std::ptr::dangling_mut::<APlayerController>(),
             )
         });
-        let result = parse::<AccountBanCommand>(line).execute(&store, Identity::console(), players);
+        let result = parse_account("BanByName", line).execute(&store, Identity::console(), players);
         assert_eq!(result, Err(error.into()));
         store.flush(WAIT).unwrap();
         assert!(store.snapshot().unwrap().is_empty());
@@ -479,7 +498,7 @@ mod tests {
                 playfab_id: Some("ABC".into()),
                 ..Identity::default()
             };
-            let kick = parse::<AccountBanCommand>("admin BanById abc 12 Rule violation")
+            let kick = parse_account("BanById", "abc 12 Rule violation")
                 .execute(&store, moderator.clone(), [])
                 .unwrap();
             assert_eq!(kick, None);
@@ -512,10 +531,10 @@ mod tests {
                 .execute(&store, moderator.clone())
                 .unwrap();
         } else {
-            parse::<AccountBanCommand>("admin BanById ABC permanent")
+            parse_account("BanById", "ABC permanent")
                 .execute(&store, Identity::console(), [])
                 .unwrap();
-            parse::<AccountBanCommand>("admin UnbanById abc Appeal accepted")
+            parse_account("unbanbyid", "abc Appeal accepted")
                 .execute(
                     &store,
                     moderator.clone(),
