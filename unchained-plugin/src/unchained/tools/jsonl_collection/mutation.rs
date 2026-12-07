@@ -14,6 +14,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         let mut edits = Vec::new();
         for entry in self.state.read().snapshot.matching_confirmed(index) {
             if let Some(bytes) = edit(&entry.value)? {
+                file::decode(&bytes, self.validate)?;
                 edits.push(Edit {
                     position: entry.metadata,
                     bytes,
