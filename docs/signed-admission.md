@@ -154,17 +154,16 @@ Replay state stays on the host: bounded random `jti` values and expiry times,
 never raw JWTs. Key refresh and lease pause/renewal retain it. New host processes
 must use fresh registration UUIDs.
 
-## Scope
+## Ban list
 
-The host verifies signed admissions locally. Backend ban policy belongs to the
-challenge issuer; the host does not query the backend banlist during login.
-
-Ban commands, PlayFab-keyed session bans, and persistent shared ban lists belong
-to a separate dependent change. This change leaves native ban behavior intact;
-it does not enforce bans using the verified PlayFab subject.
-
-There is no separate gate-only mode. `PreLogin` verifies without consuming;
-`Login` revalidates and consumes atomically.
+- **Default file:** `%LOCALAPPDATA%\Chivalry 2\Saved\unchained\hosting\ban-list.jsonl`.
+  If you use `--saveddirsuffix <suffix>`, the folder is `Saved_<suffix>` instead of `Saved`.
+- **Use a different file:** Set `--ban-list-file <path>` to the full file path.
+- **Share a ban list:** Set `--ban-list-file` on each server to point to the same
+  file. Each server must be able to read it.
+- **If servers using the same file keep falling out of sync:** Lower
+  `--ban-list-check-interval-secs` from its default of 300 seconds. For example,
+  `--ban-list-check-interval-secs 60` checks for missed changes once a minute.
 
 ## Credential handling
 

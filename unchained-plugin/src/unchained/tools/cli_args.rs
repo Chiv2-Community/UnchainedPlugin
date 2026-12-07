@@ -14,17 +14,6 @@ pub enum CensorArg {
     Zealous
 }
 
-impl From<CensorArg> for Censor {
-    fn from(arg: CensorArg) -> Self {
-        match arg {
-            CensorArg::None => Censor::Custom(Default::default()),
-            CensorArg::Standard => Censor::Standard,
-            CensorArg::Sex => Censor::Sex,
-            CensorArg::Zealous => Censor::Zealous,
-        }
-    }
-}
-
 #[derive(Parser)]
 #[command(name = "Chivalry 2 Unchained", author = "Unchained Team", version, about, long_about = None)]
 // FIXME: possible to skip unhandled args?
@@ -79,6 +68,12 @@ pub struct CLIArgs {
 
     #[arg(long = "use-backend-banlist", hide = true)]
     pub legacy_backend_banlist: bool,
+    /// Override the shared host-local ban-list file path.
+    #[arg(long)]
+    pub ban_list_file: Option<std::path::PathBuf>,
+    /// Seconds between fallback checks for missed ban-list changes.
+    #[arg(long, default_value = "300")]
+    pub ban_list_check_interval_secs: std::num::NonZeroU32,
 
     #[arg(
         long = "server-browser-backend",
@@ -202,6 +197,17 @@ pub struct CLIArgs {
 }
 
 // Keep redaction on the type so every Debug caller gets the same protection.
+impl From<CensorArg> for Censor {
+    fn from(arg: CensorArg) -> Self {
+        match arg {
+            CensorArg::None => Censor::Custom(Default::default()),
+            CensorArg::Standard => Censor::Standard,
+            CensorArg::Sex => Censor::Sex,
+            CensorArg::Zealous => Censor::Zealous,
+        }
+    }
+}
+
 impl std::fmt::Debug for CLIArgs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // No `..`: new fields must receive an explicit logging decision.
@@ -209,7 +215,7 @@ impl std::fmt::Debug for CLIArgs {
             server_mods, ini_overrides, is_unchained, rcon_port, apply_desync_patch,
             #[cfg(feature = "move-autonomous-desync")]
             tick_actor_patch,
-            legacy_backend_banlist, is_headless, next_map, launched_profile,
+            legacy_backend_banlist, ban_list_file, ban_list_check_interval_secs, is_headless, next_map, launched_profile,
             unchained_profile_location, playable_listen, register, no_validate_players, server_browser_backend: _,
             local_ip, server_password, platform, saved_dir_suffix, log4rs_yaml, attach_stdio, force_colored_stdout, no_spawn_console,
             game_server_ping_port, game_server_query_port, game_port, mod_map_batch, mod_asset_registry_only,
@@ -220,6 +226,8 @@ impl std::fmt::Debug for CLIArgs {
         let mut debug = f.debug_struct("CLIArgs");
         debug
             .field("legacy_backend_banlist", legacy_backend_banlist)
+            .field("ban_list_file", ban_list_file)
+            .field("ban_list_check_interval_secs", ban_list_check_interval_secs)
             .field("server_mods", server_mods)
             .field("ini_overrides", &format_args!("[REDACTED; {} files]", ini_overrides.len()))
             .field("is_unchained", is_unchained)
@@ -311,6 +319,18 @@ impl CLIArgs {
     }
 }
 
+pub fn load_cli() -> Result<CLIArgs, clap::error::Error> {
+    let args = std::env::args();
+    let parsed = normalize_and_filter_args(args);
+    let local_ip_explicit = parsed.iter().any(|arg| {
+        arg == "--local-ip" || arg.starts_with("--local-ip=")
+    });
+    let mut cli = CLIArgs::try_parse_from(parsed)?;
+    cli.local_ip_explicit = local_ip_explicit;
+    cli.ini_overrides = CLIArgs::process_ini_map(&cli.extra_args);
+    Ok(cli)
+}
+
 // We're using a mix of cli arg types, normalize them to --key value(s)
 // e.g. -rcon 9001, -epicsomething=blablabla, Port=7777, -saveddirsuffix=test
 // This function converts all of those to --convention. It also drops game_identifier
@@ -365,18 +385,6 @@ fn normalize_and_filter_args<I: IntoIterator<Item = String>>(args: I) -> Vec<Str
     // need to add -ini fields at the end, otherwise clap chokes
     result.extend(ini_args);
     result
-}
-
-pub fn load_cli() -> Result<CLIArgs, clap::error::Error> {
-    let args = std::env::args();
-    let parsed = normalize_and_filter_args(args);
-    let local_ip_explicit = parsed.iter().any(|arg| {
-        arg == "--local-ip" || arg.starts_with("--local-ip=")
-    });
-    let mut cli = CLIArgs::try_parse_from(parsed)?;
-    cli.local_ip_explicit = local_ip_explicit;
-    cli.ini_overrides = CLIArgs::process_ini_map(&cli.extra_args);
-    Ok(cli)
 }
 
 #[cfg(test)]

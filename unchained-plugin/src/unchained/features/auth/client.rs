@@ -1,5 +1,5 @@
 //! Acquire a signed ticket using the local PlayFab session.
-use super::{Playfab, valid_account};
+use super::Playfab;
 use crate::unchained::tools::hook_globals::{cli_args, globals};
 use server_browser_client_sdk::playfab;
 use std::net::SocketAddr;
@@ -45,7 +45,7 @@ pub(crate) unsafe fn controller_account(controller: *mut APlayerController) -> O
     let controller = unsafe { controller.cast::<AController>().as_ref() }?;
     let state = unsafe { ATBLPlayerState::from_ptr(controller.player_state) }?;
     let account = unsafe { state.playfab_oss_unique_id.to_native_string() }?;
-    valid_account(&account).then(|| account.to_ascii_uppercase())
+    crate::unchained::tools::playfab_id::normalize(&account).ok()
 }
 
 #[cfg(test)]

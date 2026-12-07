@@ -2,8 +2,10 @@
 
 use crate::unchained::events::models::{GameEvent, Join, Leave};
 use crate::unchained::features::events::EVENT_SYSTEM;
-#[cfg(feature = "server_registration")]
-use crate::unchained::{features::auth::server::AdmissionCheck, tools::hook_globals::cli_args};
+use crate::unchained::{
+    features::administration::bans,
+    tools::{hook_globals::cli_args, peer_address},
+};
 use crate::unchained::tools::hook_globals::globals;
 use unchained_macros_core::{register_patch, Patch};
 use unchained_sdk::Chivalry2::Engine::AController;
@@ -20,8 +22,7 @@ use unchained_sdk::Chivalry2::TBL::ATBLGameMode;
 #[register_patch(AllowAlternateBackend)]
 static ALLOW_ALTERNATE_BACKEND: Patch = Patch::bytes(0x4D, &[0x90, 0xE9]);
 
-#[cfg(feature = "server_registration")]
-#[unchained_macros_core::bind_func_detour(ATBLGameMode::PreLogin, || !cli_args().no_validate_players)]
+#[unchained_macros_core::bind_func_detour(ATBLGameMode::PreLogin, || cli_args().is_server())]
 pub(crate) unsafe fn pre_login_detour(
     this: *mut ATBLGameMode,
     options: *const FString,
@@ -30,11 +31,18 @@ pub(crate) unsafe fn pre_login_detour(
     error_message: *mut FString,
 ) {
     strace!("Entering PreLogin admission check");
-    if let Err(reason) = unsafe { super::validated_identity::check_admission(options, AdmissionCheck::Verify) } {
-        swarn!("PreLogin admission rejected: {reason}");
-        if let Some(error) = unsafe { error_message.as_mut() } {
-            *error = FString::from(reason);
-        }
+    let peer = unsafe { peer_address::prelogin_ip(address) };
+    #[cfg(feature = "server_registration")]
+    let admission = if cli_args().no_validate_players {
+        bans::check_peer(peer)
+    } else {
+        let account = unsafe { super::validated_identity::verify_admission(options) };
+        account.and_then(|account| bans::check_verified(&account, peer))
+    };
+    #[cfg(not(feature = "server_registration"))]
+    let admission = bans::check_peer(peer);
+    if let Err(reason) = admission {
+        super::report_rejection("PreLogin", &reason, unsafe { error_message.as_mut() });
         return;
     }
 

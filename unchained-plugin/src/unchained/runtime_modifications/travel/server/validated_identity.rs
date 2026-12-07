@@ -2,55 +2,21 @@
 use super::super::url::TravelUrl;
 use crate::unchained::{
     features::{
-        auth::{Playfab, valid_account, server::{self, AdmissionCheck, AdmissionFields, VerifiedAccount}},
+        auth::{Playfab, server::{self, AdmissionCheck, AdmissionFields, VerifiedAccount}},
         server_browser::{AUTH_UNAVAILABLE, limits::JOIN_OPTIONS_STORAGE_LIMIT},
     },
     tools::hook_globals::{cli_args, globals},
 };
 use crate::unchained::features::auth::identity::OnlinePlayerId;
+use crate::unchained::tools::playfab_id;
 use std::{cell::RefCell, time::{Duration, Instant}};
 use unchained_sdk::Chivalry2::{
     Engine::{
-        AActor, AController, AGameMode, AGameModeBase, APlayerController, FString, FUniqueNetIdRepl, FWeakObjectPtr,
+        AActor, AGameMode, AGameModeBase, APlayerController, FString, FUniqueNetIdRepl, FWeakObjectPtr,
         GUObjectArray, TArray, UNetConnection, UObject, UObjectType, UPlayer,
     },
     TBL::{ATBLPlayerController, ATBLPlayerState},
 };
-
-pub(super) unsafe fn authorize_login(
-    mode: *mut AGameModeBase,
-    player: *mut UPlayer,
-    remote_role: u32,
-    portal: *const FString,
-    options: *const FString,
-    unique_id: *const FUniqueNetIdRepl,
-    error: *mut FString,
-) -> *mut APlayerController {
-    strace!("Entering Login admission check");
-    let id = match unsafe { prepare_login(player, options) } {
-        Ok(id) => id,
-        Err(reason) => {
-            swarn!("Login admission rejected: {reason}");
-            if let Some(error) = unsafe { error.as_mut() } {
-                *error = FString::from(reason);
-            }
-            return std::ptr::null_mut();
-        }
-    };
-    let controller = unsafe { mode.Login(player, remote_role, portal, options, unique_id, error) };
-    if controller.is_null() {
-        return controller;
-    }
-    if let Err(reason) = unsafe { assign_verified_identity(controller, &id) } {
-        swarn!("Login identity assignment failed: {reason}");
-        if let Some(error) = unsafe { error.as_mut() } {
-            *error = FString::from("Player identity initialization failed.");
-        }
-        unsafe { controller.cast::<AActor>().Destroy(false, true) };
-        return std::ptr::null_mut();
-    }
-    controller
-}
 
 #[unchained_macros_core::bind_func_detour(AGameMode::FindInactivePlayer, || !cli_args().no_validate_players)]
 unsafe fn restore_same_account(mode: *mut AGameMode, controller: *mut APlayerController) -> bool {
@@ -58,9 +24,9 @@ unsafe fn restore_same_account(mode: *mut AGameMode, controller: *mut APlayerCon
         return unsafe { mode.FindInactivePlayer(controller) };
     }
     // Login assigned this ID before SetPlayer/PostLogin reached the lookup.
-    let account = unsafe { ATBLPlayerState::from_ptr((*controller.cast::<AController>()).player_state) }
+    let account = unsafe { ATBLPlayerState::from_ptr((*controller).base.player_state) }
         .and_then(|state| unsafe { state.playfab_oss_unique_id.to_native_string() });
-    let Some(account) = account.filter(|account| valid_account(account)) else {
+    let Some(account) = account.filter(|account| playfab_id::valid_account_id_string(account)) else {
         return false;
     };
     // Keep UE's restore/override/reactivation behavior, but never let its
@@ -114,11 +80,67 @@ unsafe fn protect_platform_identity_detour(controller: *mut ATBLPlayerController
     // Local standalone initialization has no remote owner and stays native.
     if !unsafe { controller.cast::<AActor>().GetNetConnection() }.is_null() {
         let player_id =
-            unsafe { (*controller.cast::<AController>()).player_state.as_ref() }.map(|state| state.player_id);
+            unsafe { (*controller).base.base.player_state.as_ref() }.map(|state| state.player_id);
         IdentityRpcAudit::record(player_id);
         return;
     }
     unsafe { controller.ServerSetPlatformOSSUniqueId_Implementation(id) };
+}
+
+pub(super) unsafe fn authorize_login(
+    mode: *mut AGameModeBase,
+    player: *mut UPlayer,
+    remote_role: u32,
+    portal: *const FString,
+    options: *const FString,
+    unique_id: *const FUniqueNetIdRepl,
+    error: *mut FString,
+) -> *mut APlayerController {
+    strace!("Entering Login admission check");
+    let id = match unsafe { prepare_login(player, options) } {
+        Ok(id) => id,
+        Err(reason) => {
+            super::report_rejection("Login", &reason, unsafe { error.as_mut() });
+            return std::ptr::null_mut();
+        }
+    };
+    let controller = unsafe { mode.Login(player, remote_role, portal, options, unique_id, error) };
+    let Some(player_controller) = (unsafe { controller.as_ref() }) else {
+        return controller;
+    };
+    if let Err(reason) = unsafe { assign_verified_identity(player_controller, &id) } {
+        swarn!("Login identity assignment failed: {reason}");
+        if let Some(error) = unsafe { error.as_mut() } {
+            *error = FString::from("Player identity initialization failed.");
+        }
+        unsafe { controller.cast::<AActor>().Destroy(false, true) };
+        return std::ptr::null_mut();
+    }
+    controller
+}
+
+pub(super) unsafe fn verify_admission(options: *const FString) -> Result<VerifiedAccount, String> {
+    unsafe { check_admission(options, AdmissionCheck::Verify) }
+}
+
+unsafe fn check_admission(options: *const FString, phase: AdmissionCheck) -> Result<VerifiedAccount, String> {
+    use server_browser_client_sdk::admission::AdmissionError;
+    let options = unsafe { options.as_ref() }
+        .ok_or("Missing login options")?
+        .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
+        .map_err(|_| "Unable to read login options")?;
+    let url = unsafe { TravelUrl::parse(&options) }.ok_or_else(|| server::rejection(AdmissionError::Rejected))?;
+    let fields = AdmissionFields {
+        account: unsafe { url.playfab_id() }.map_err(server::rejection)?,
+        ticket: unsafe { url.ticket() }.map_err(server::rejection)?,
+    };
+    let registration = globals().registration.lock().map_err(|_| AUTH_UNAVAILABLE)?;
+    let lease = registration
+        .as_ref()
+        .ok_or(AUTH_UNAVAILABLE)?
+        .admissions()
+        .map_err(|_| AUTH_UNAVAILABLE)?;
+    server::check(fields, lease, phase).map_err(String::from)
 }
 
 struct IdentityRpcAudit {
@@ -152,40 +174,20 @@ impl IdentityRpcAudit {
     }
 }
 
-unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result<OnlinePlayerId, &'static str> {
+unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result<OnlinePlayerId, String> {
     unsafe { UNetConnection::from_ptr(player) }.ok_or("Missing network connection")?;
     let account = unsafe { check_admission(options, AdmissionCheck::Consume) }?;
     let identity = Playfab::with(|playfab| unsafe { playfab.get_identity() })
         .ok_or("PlayFab identity interface unavailable")?;
-    unsafe { identity.create_playfab_player_id(account.as_str()) }.ok_or("Unable to create verified PlayFab identity")
-}
-
-pub(super) unsafe fn check_admission(options: *const FString, phase: AdmissionCheck) -> Result<VerifiedAccount, &'static str> {
-    use server_browser_client_sdk::admission::AdmissionError;
-    let options = unsafe { options.as_ref() }
-        .ok_or("Missing login options")?
-        .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
-        .map_err(|_| "Unable to read login options")?;
-    let url = unsafe { TravelUrl::parse(&options) }.ok_or_else(|| server::rejection(AdmissionError::Rejected))?;
-    let fields = AdmissionFields {
-        account: unsafe { url.playfab_id() }.map_err(server::rejection)?,
-        ticket: unsafe { url.ticket() }.map_err(server::rejection)?,
-    };
-    let registration = globals().registration.lock().map_err(|_| AUTH_UNAVAILABLE)?;
-    let lease = registration
-        .as_ref()
-        .ok_or(AUTH_UNAVAILABLE)?
-        .admissions()
-        .map_err(|_| AUTH_UNAVAILABLE)?;
-    server::check(fields, lease, phase)
+    unsafe { identity.create_playfab_player_id(account.as_str()) }
+        .ok_or_else(|| "Unable to create verified PlayFab identity".into())
 }
 
 unsafe fn assign_verified_identity(
-    controller: *mut APlayerController,
+    controller: &APlayerController,
     id: &OnlinePlayerId,
 ) -> Result<(), &'static str> {
-    let controller = unsafe { controller.cast::<AController>().as_ref() }.ok_or("Missing player controller")?;
-    let state = controller.player_state;
+    let state = controller.base.player_state;
     unsafe { ATBLPlayerState::from_ptr(state) }.ok_or("Missing player state")?;
     unsafe {
         state
@@ -213,6 +215,6 @@ mod tests {
     #[test]
     fn login_preparation_rejects_missing_connection() {
         let result = unsafe { prepare_login(std::ptr::null_mut(), std::ptr::null()) };
-        assert_eq!(result.err(), Some("Missing network connection"));
+        assert_eq!(result.err().as_deref(), Some("Missing network connection"));
     }
 }
