@@ -1,7 +1,7 @@
 //! Route remote account moderation through the authorized native RPC.
 use crate::unchained::{
     features::{
-        administration::{ban_lists::model::Identity, bans},
+        administration::{bans, Identity},
         peer_address,
     },
     modules::administration::{AccountBanCommand, PlayerKick},

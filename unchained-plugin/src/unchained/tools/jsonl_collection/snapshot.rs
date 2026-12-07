@@ -52,7 +52,7 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
     }
     /// Values newly present in a replacement, in incoming order. Identity is
     /// caller-defined; each previous occurrence accounts for one incoming occurrence.
-    pub(crate) fn additions<'a, K: Eq + Hash + 'a>(
+    pub fn additions<'a, K: Eq + Hash + 'a>(
         &'a self,
         incoming: impl Iterator<Item = &'a T> + 'a,
         identity: impl Fn(&'a T) -> K + 'a,
