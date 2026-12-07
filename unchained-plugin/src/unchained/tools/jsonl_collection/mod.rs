@@ -148,10 +148,16 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
     /// Run related lookups against the same validated snapshot without filesystem I/O.
     /// The callback holds a read lock; do not call back into this collection.
     pub fn read<R>(&self, f: impl FnOnce(&Snapshot<I, T>) -> R) -> Result<R, String> {
-        if self.inner.progress.lock().stopped {
+        let state = self.inner.state.read();
+        let progress = self.inner.progress.lock();
+        if progress.stopped {
             return Err("JSONL watcher stopped".into());
         }
-        self.inner.read(f)
+        if let Some(error) = &progress.load_error {
+            return Err(error.clone());
+        }
+        drop(progress);
+        Ok(f(&state.snapshot))
     }
     /// Publish an insert in memory and enqueue it for the background writer. No file I/O.
     /// Pending entries follow confirmed records; their positions can change on refresh.
@@ -368,20 +374,6 @@ struct Inner<I, T> {
     fail_remove_after_archive: std::sync::atomic::AtomicBool,
 }
 impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
-    fn read<R>(&self, f: impl FnOnce(&Snapshot<I, T>) -> R) -> Result<R, String> {
-        let state = self.state.read();
-        let error = {
-            let progress = self.progress.lock();
-            if progress.stopped {
-                return Err("JSONL watcher stopped".into());
-            }
-            progress.load_error.clone()
-        };
-        match error {
-            Some(e) => Err(e),
-            None => Ok(f(&state.snapshot)),
-        }
-    }
     fn last_position(&self) -> Option<RecordPosition> {
         self.state.read().snapshot.confirmed().last().map(|e| e.metadata)
     }
@@ -396,9 +388,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
     ) -> Result<(), String> {
         let full = force || self.progress.lock().load_error.is_some();
         let startup = file.initial_load();
-        let last = self.last_position();
-        let unterminated = last.filter(|_| !completed.is_empty() && file.needs_separator());
-        let update = file.read_changes(&self.path, self.options, last, full, self.validate);
+        let update = file.read_changes(&self.path, self.options, self.last_position(), full, self.validate);
         if completed.is_empty() && matches!(update, Ok(file::Update::Unchanged)) {
             return Ok(());
         }
@@ -406,14 +396,6 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         let confirmed = completed.len();
         state.snapshot.discard_pending(confirmed, &*self.indexes);
         let separator = file.needs_separator();
-        // The run may have supplied the missing LF after matching this record.
-        let terminated = match &update {
-            Ok(file::Update::Replace(entries)) => unterminated.and_then(|mut pos| {
-                pos.byte_length += 1;
-                entries.get(pos.line_index).map(|e| e.metadata).filter(|&p| p == pos)
-            }),
-            _ => None,
-        };
         let replaced = matches!(&update, Ok(file::Update::Replace(_)));
         let loaded = match update {
             Ok(file::Update::Replace(entries) | file::Update::Append(entries)) => {
@@ -437,24 +419,18 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         };
         state.needs_separator = separator;
         state.snapshot.rebase_pending(separator);
-        for _ in 0..confirmed {
-            let Some(Pending::Insert { .. }) = state.pending.pop_front() else {
-                unreachable!("completed insert must be the first queued write");
-            };
-        }
+        state.pending.drain(..confirmed);
         self.progress.lock().load_error = loaded.as_ref().err().cloned();
         for result in completed {
             let result = result.and_then(|pos| {
-                loaded
-                    .as_ref()
-                    .map(|_| {
-                        if Some(pos) == unterminated {
-                            terminated.unwrap_or(pos)
-                        } else {
-                            pos
-                        }
-                    })
-                    .map_err(|e| InsertError::Unconfirmed(e.clone()))
+                loaded.as_ref().map_err(|e| InsertError::Unconfirmed(e.clone()))?;
+                // The confirmed length includes any LF supplied by a later append in the run.
+                state
+                    .snapshot
+                    .confirmed()
+                    .get(pos.line_index)
+                    .map(|e| e.metadata)
+                    .ok_or_else(|| InsertError::Unconfirmed("record missing after append".into()))
             });
             self.finish_write(result, |done, result| {
                 let Completion::Insert(done) = done else { unreachable!() };

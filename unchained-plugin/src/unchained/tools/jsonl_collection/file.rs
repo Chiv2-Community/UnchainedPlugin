@@ -228,6 +228,32 @@ pub(super) fn copy_bytes(input: &mut impl Read, output: &mut impl io::Write, len
     Ok(())
 }
 
+/// Apply ordered replacements, copying the gaps verbatim. Empty replacements remove rows.
+/// Delay seeking over replaced bytes until a gap so adjacent changes cost one seek.
+pub(super) fn copy_with_edits<'a>(
+    input: &mut (impl Read + Seek),
+    output: &mut impl io::Write,
+    len: u64,
+    edits: impl IntoIterator<Item = (RecordPosition, &'a [u8])>,
+) -> io::Result<()> {
+    let mut from = 0;
+    // An empty edit at EOF copies the final untouched range through the same path.
+    for (start, len, bytes) in edits
+        .into_iter()
+        .map(|(pos, bytes)| (pos.byte_offset, pos.byte_length, bytes))
+        .chain(std::iter::once((len, 0, &[][..])))
+    {
+        let gap = start.checked_sub(from).ok_or(io::ErrorKind::InvalidData)?;
+        if gap != 0 {
+            input.seek(SeekFrom::Start(from))?;
+            copy_bytes(input, output, gap)?;
+        }
+        output.write_all(bytes)?;
+        from = start + len;
+    }
+    Ok(())
+}
+
 pub(super) fn decode<T: DeserializeOwned>(line: &[u8], validate: Validator<T>) -> Result<T, String> {
     let mut value = serde_json::from_slice(line).map_err(|e| format!("invalid JSONL record: {e}"))?;
     validate(&mut value)?;
