@@ -4,7 +4,6 @@
 //! return matches in file order. A replacement establishes a new order and
 //! invalidates previously returned positions. Locally queued entries follow confirmed
 //! entries. Their positions are provisional until the insert receipt confirms persistence.
-//! Lookups borrow records through [`EntryRef`]. Keep results short-lived: they hold a read lock.
 //!
 //! [`JsonlCollection::open`] uses the default limits and refresh interval.
 //! Pass [`CollectionOptions`] to [`JsonlCollection::open_with_options`] to
@@ -38,7 +37,7 @@ mod watch;
 use file::FileStamp;
 use parking_lot::{Mutex, RwLock};
 use serde::{de::DeserializeOwned, Serialize};
-pub use snapshot::{EntryRef, JsonlEntry, RecordPosition, Snapshot};
+pub use snapshot::{JsonlEntry, RecordPosition, Snapshot};
 use std::{
     hash::Hash,
     path::{Path, PathBuf},
@@ -119,7 +118,14 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
     /// Run related lookups against the same validated snapshot without filesystem I/O.
     /// The callback holds a read lock; do not call back into this collection.
     pub fn read<R>(&self, f: impl FnOnce(&Snapshot<I, T>) -> R) -> Result<R, String> {
-        Ok(f(&*self.view()?))
+        if self.watch.stopped() {
+            return Err("JSONL watcher stopped".into());
+        }
+        let state = self.inner.state.read();
+        match &state.load_error {
+            Some(e) => Err(e.clone()),
+            None => Ok(f(&state.snapshot)),
+        }
     }
     /// Publish an insert in memory and enqueue it for the background writer. No file I/O.
     /// Pending entries follow confirmed records; their positions can change on refresh.
@@ -155,17 +161,18 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
     ) -> Result<usize, RotateError> {
         rotate::rotate(self, destination.as_ref(), predicate)
     }
-    /// Borrow an entry by zero-based line number, or `None` if out of range.
-    pub fn get_by_line(&self, n: usize) -> Result<Option<EntryRef<'_, I, T>>, String> {
-        let s = std::rc::Rc::new(self.view()?);
-        Ok(s.entries().get(n).map(|e| EntryRef::at(&s, e)))
+}
+impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Clone + Send + Sync + 'static> JsonlCollection<I, T> {
+    /// Return an owned entry by zero-based line number, or `None` if out of range.
+    pub fn get_by_line(&self, n: usize) -> Result<Option<JsonlEntry<T>>, String> {
+        self.read(|s| s.entries().get(n).cloned())
     }
     /// Return the last entry with this index value.
-    pub fn get_one(&self, index: &I) -> Result<Option<EntryRef<'_, I, T>>, String> {
+    pub fn get_one(&self, index: &I) -> Result<Option<JsonlEntry<T>>, String> {
         self.get_one_where(index, |_| true)
     }
     /// Return all entries with this index value, in file order.
-    pub fn get_all(&self, index: &I) -> Result<Vec<EntryRef<'_, I, T>>, String> {
+    pub fn get_all(&self, index: &I) -> Result<Vec<JsonlEntry<T>>, String> {
         self.get_all_where(index, |_| true)
     }
     /// Search entries with this index value backward and return the first predicate match.
@@ -173,50 +180,28 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         &self,
         index: &I,
         mut p: impl FnMut(&JsonlEntry<T>) -> bool,
-    ) -> Result<Option<EntryRef<'_, I, T>>, String> {
-        let s = std::rc::Rc::new(self.view()?);
-        let entry = s.matching(index).rfind(|e| p(e));
-        Ok(entry.map(|e| EntryRef::at(&s, e)))
+    ) -> Result<Option<JsonlEntry<T>>, String> {
+        self.read(|s| s.matching(index).rfind(|e| p(e)).cloned())
     }
     /// Return predicate matches for this index value in file order.
     pub fn get_all_where(
         &self,
         index: &I,
         mut p: impl FnMut(&JsonlEntry<T>) -> bool,
-    ) -> Result<Vec<EntryRef<'_, I, T>>, String> {
-        let s = std::rc::Rc::new(self.view()?);
-        Ok(s.matching(index)
-            .filter(|e| p(e))
-            .map(|e| EntryRef::at(&s, e))
-            .collect())
+    ) -> Result<Vec<JsonlEntry<T>>, String> {
+        self.read(|s| s.matching(index).filter(|e| p(e)).cloned().collect())
     }
     /// Search all entries backward and return the first predicate match.
-    pub fn find(&self, mut p: impl FnMut(&JsonlEntry<T>) -> bool) -> Result<Option<EntryRef<'_, I, T>>, String> {
-        let s = std::rc::Rc::new(self.view()?);
-        Ok(s.entries().iter().rfind(|e| p(e)).map(|e| EntryRef::at(&s, e)))
+    pub fn find(&self, mut p: impl FnMut(&JsonlEntry<T>) -> bool) -> Result<Option<JsonlEntry<T>>, String> {
+        self.read(|s| s.entries().iter().rfind(|e| p(e)).cloned())
     }
     /// Return predicate matches across the collection in file order.
-    pub fn filter(&self, mut p: impl FnMut(&JsonlEntry<T>) -> bool) -> Result<Vec<EntryRef<'_, I, T>>, String> {
-        let s = std::rc::Rc::new(self.view()?);
-        Ok(s.entries()
-            .iter()
-            .filter(|e| p(e))
-            .map(|e| EntryRef::at(&s, e))
-            .collect())
+    pub fn filter(&self, mut p: impl FnMut(&JsonlEntry<T>) -> bool) -> Result<Vec<JsonlEntry<T>>, String> {
+        self.read(|s| s.entries().iter().filter(|e| p(e)).cloned().collect())
     }
 }
 
 impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static> JsonlCollection<I, T> {
-    fn view(&self) -> Result<parking_lot::MappedRwLockReadGuard<'_, Snapshot<I, T>>, String> {
-        if self.watch.stopped() {
-            return Err("JSONL watcher stopped".into());
-        }
-        let state = self.inner.state.read();
-        if let Some(e) = &state.load_error {
-            return Err(e.clone());
-        }
-        Ok(parking_lot::RwLockReadGuard::map(state, |s| &s.snapshot))
-    }
     /// Watches even an initially malformed file. Queries return the load error until repair.
     pub(crate) fn start(
         path: impl AsRef<Path>,

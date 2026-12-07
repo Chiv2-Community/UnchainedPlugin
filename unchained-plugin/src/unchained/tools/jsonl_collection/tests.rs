@@ -15,10 +15,7 @@ fn with_records(bytes: &[u8], options: CollectionOptions, test: impl FnOnce(&Num
 #[test_case(|c| c.get_one_where(&1,|e|e.value<5), Some(3); "index and predicate")]
 #[test_case(|c| c.find(|e|e.value<5), Some(4); "predicate alone")]
 #[test_case(|c| c.get_one(&9), None; "absent index")]
-fn one_returns_last_match(
-    query: fn(&Numbers) -> Result<Option<EntryRef<'_, u32, u32>>, String>,
-    expected: Option<u32>,
-) {
+fn one_returns_last_match(query: fn(&Numbers) -> Result<Option<JsonlEntry<u32>>, String>, expected: Option<u32>) {
     with_records(b"1\n2\n3\n4\n5", Default::default(), |c, _| {
         assert_eq!(query(c).unwrap().map(|e| e.value), expected)
     });
@@ -26,10 +23,7 @@ fn one_returns_last_match(
 #[test_case(|c| c.get_all(&1), &[1,3,5]; "index")]
 #[test_case(|c| c.get_all_where(&1, |e| e.value>1), &[3,5]; "index and predicate")]
 #[test_case(|c| c.filter(|e| e.value>1), &[2,3,4,5]; "predicate alone")]
-fn many_returns_matches_in_file_order(
-    query: fn(&Numbers) -> Result<Vec<EntryRef<'_, u32, u32>>, String>,
-    expected: &[u32],
-) {
+fn many_returns_matches_in_file_order(query: fn(&Numbers) -> Result<Vec<JsonlEntry<u32>>, String>, expected: &[u32]) {
     with_records(b"1\n2\n3\n4\n5", Default::default(), |c, _| {
         assert_eq!(
             query(c).unwrap().into_iter().map(|e| e.value).collect::<Vec<_>>(),
@@ -131,7 +125,6 @@ fn rotation_reindexes_remaining_entries_before_returning() {
                 byte_length: 1
             }
         );
-        drop(remaining);
         assert!(c.get_one(&0).unwrap().is_none());
     });
 }
@@ -165,7 +158,6 @@ fn pending_insert_is_visible_and_rebased_after_a_competing_append() {
         let entry = c.get_one(&1).unwrap().unwrap();
         assert!(entry.pending);
         assert_eq!(entry.value, 3);
-        drop(entry);
         assert_eq!(fs::read(path).unwrap(), b"1\n");
         serde_jsonlines::append_json_lines(path, [2]).unwrap();
         drop(lock);
