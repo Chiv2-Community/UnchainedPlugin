@@ -194,7 +194,7 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
         let mut separator = file.needs_separator();
         let mut appended = Snapshot::default();
         // Plan once per run. Definitive rejections don't require reloading the file.
-        let mut capacity_checked = self.policy.rotation.is_none();
+        let mut rotation = self.policy.rotation.as_ref();
         let mut rejected_rotation = None;
         for (i, record) in records.iter().enumerate() {
             let Pending::Insert { line, decoded, .. } = record.as_ref() else {
@@ -208,13 +208,12 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
                 completed.push(Err(e));
                 continue;
             }
-            if !capacity_checked {
+            if let Some(policy) = rotation.take() {
                 // Confirm equivalent positions before a rotation can replace their file version.
                 if !completed.is_empty() {
                     break;
                 }
-                capacity_checked = true;
-                match self.recover_capacity(file, lock) {
+                match self.recover_capacity(file, lock, policy) {
                     Ok(()) => {
                         last = self.last_position();
                         separator = file.needs_separator();
@@ -237,31 +236,27 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
                 completed.push(Err(error));
                 continue;
             }
-            let result = append(&self.path, separator, line).map(|()| pos);
-            let stop = match &result {
-                Ok(pos) => {
-                    last = Some(*pos);
-                    separator = false;
-                    // Match only confirmed values, including decoded writes from this run.
-                    if let Some(value) = decoded {
-                        appended.push(
-                            JsonlEntry {
-                                pending: false,
-                                value,
-                                metadata: *pos,
-                            },
-                            |v, emit| (self.indexes)(v, emit),
-                        );
-                    }
-                    false
+            if let Err(error) = append(&self.path, separator, line) {
+                let unconfirmed = matches!(error, InsertError::Unconfirmed(_));
+                completed.push(Err(error));
+                if unconfirmed {
+                    break;
                 }
-                Err(InsertError::Unconfirmed(_)) => true,
-                Err(_) => false,
-            };
-            completed.push(result);
-            if stop {
-                break;
+                continue;
             }
+            last = Some(pos);
+            separator = false;
+            if let Some(value) = decoded {
+                appended.push(
+                    JsonlEntry {
+                        pending: false,
+                        value,
+                        metadata: pos,
+                    },
+                    |v, emit| (self.indexes)(v, emit),
+                );
+            }
+            completed.push(Ok(pos));
         }
         (!completed.is_empty()).then_some(completed)
     }

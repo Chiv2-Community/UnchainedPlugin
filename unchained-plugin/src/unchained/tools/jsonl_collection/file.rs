@@ -218,7 +218,7 @@ pub(super) fn ends_with_newline(file: &mut File, end: u64) -> io::Result<bool> {
     file.seek(SeekFrom::Start(end - 1))?;
     let mut byte = [0];
     file.read_exact(&mut byte)?;
-    Ok(byte == [b'\n'])
+    Ok(byte[0] == b'\n')
 }
 
 pub(super) fn copy_bytes(input: &mut impl Read, output: &mut impl io::Write, len: u64) -> io::Result<()> {
