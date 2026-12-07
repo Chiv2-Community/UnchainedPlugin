@@ -231,11 +231,19 @@ fn a_missing_file_can_be_created_after_open() {
     eventually(|| c.get_one(&1).unwrap().is_some());
 }
 
-#[test]
-fn edited_prefix_reloads_when_the_saved_offset_is_not_a_line_boundary() {
-    with_records(b"1\n", Default::default(), |c, path| {
+#[test_case(b"1\n"; "old offset falls inside a record")]
+#[test_case(b"1\n2\n"; "tail exceeds the limit only with the stale prefix count")]
+fn edited_prefix_reloads_from_zero(initial: &[u8]) {
+    let options = CollectionOptions {
+        max_entries: 2,
+        ..Default::default()
+    };
+    with_records(initial, options, |c, path| {
         fs::write(path, b"123\n4\n").unwrap();
-        eventually(|| c.get_by_line(0).is_ok_and(|row| row.is_some_and(|e| e.value == 123)));
+        eventually(|| {
+            c.read(|s| s.entries().iter().map(|e| e.value).eq([123, 4]))
+                .unwrap_or(false)
+        });
     });
 }
 

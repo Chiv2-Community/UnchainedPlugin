@@ -124,41 +124,38 @@ impl FileStamp {
             *self = previous;
             return Ok(Update::Unchanged);
         }
+        if same && len == 0 && (count != 0 || matches!(previous, Self::Rejected { .. })) {
+            return Err("JSONL file cleared in place; restore or atomically replace it".into());
+        }
         let append = !full
             && same
             && len > end
             && matches!(previous, Self::Present { terminated: true, .. })
             && ends_with_newline(&mut file, end).map_err(|e| e.to_string())?;
-        let start = if append { end } else { 0 };
-        let previous_records = if append { count } else { 0 };
         let terminated = ends_with_newline(&mut file, len).map_err(|e| e.to_string())?;
-        file.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
-        let entries = match read_records(
-            limits,
-            validate,
-            start,
-            &mut file,
-            len - start,
-            terminated,
-            previous_records,
-        ) {
-            Err(_) if append => return self.read_changes(path, limits, last, true, validate),
-            result => result.map_err(|e| format!("JSONL file {}: {e}", path.display()))?,
+        let mut read = |start, previous_records| {
+            file.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+            read_records(
+                limits,
+                validate,
+                start,
+                &mut file,
+                len - start,
+                terminated,
+                previous_records,
+            )
         };
-        let records = previous_records + entries.len();
-        if same && records == 0 && (count != 0 || matches!(previous, Self::Rejected { .. })) {
-            return Err("JSONL file cleared in place; restore or atomically replace it".into());
-        }
+        // A bad tail may indicate an edited prefix. Retry from zero on the same handle.
+        let update = match append.then(|| read(end, count)) {
+            Some(Ok(entries)) => Update::Append(entries),
+            _ => Update::Replace(read(0, 0).map_err(|e| format!("JSONL file {}: {e}", path.display()))?),
+        };
         *self = Self::Present {
             id,
             modified: modified_time,
             terminated,
         };
-        Ok(if append {
-            Update::Append(entries)
-        } else {
-            Update::Replace(entries)
-        })
+        Ok(update)
     }
     pub(super) fn needs_separator(&self) -> bool {
         matches!(self, Self::Present { terminated: false, .. })
