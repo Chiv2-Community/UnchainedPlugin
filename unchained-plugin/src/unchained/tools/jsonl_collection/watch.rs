@@ -45,7 +45,7 @@ pub(crate) fn watch_file(
 }
 
 /// Synchronous callers may themselves be running on a Tokio worker.
-fn wait_for<T>(receiver: mpsc::Receiver<T>) -> Result<T, mpsc::RecvError> {
+fn wait_for<T>(receiver: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvError> {
     if tokio::runtime::Handle::try_current()
         .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
     {
@@ -58,7 +58,7 @@ fn wait_for<T>(receiver: mpsc::Receiver<T>) -> Result<T, mpsc::RecvError> {
 /// Abort an idle wait and drain any synchronous file pass before returning from drop.
 pub(crate) struct WatchTask {
     task: JoinHandle<()>,
-    done: parking_lot::Mutex<Option<mpsc::Receiver<()>>>,
+    done: parking_lot::Mutex<mpsc::Receiver<()>>,
 }
 impl WatchTask {
     pub(crate) fn spawn(work: impl Future<Output = ()> + Send + 'static) -> Self {
@@ -69,7 +69,7 @@ impl WatchTask {
         });
         Self {
             task,
-            done: parking_lot::Mutex::new(Some(done)),
+            done: parking_lot::Mutex::new(done),
         }
     }
     pub(crate) fn stopped(&self) -> bool {
@@ -79,9 +79,7 @@ impl WatchTask {
 impl Drop for WatchTask {
     fn drop(&mut self) {
         self.task.abort();
-        if let Some(done) = self.done.get_mut().take() {
-            let _ = wait_for(done);
-        }
+        let _ = wait_for(self.done.get_mut());
     }
 }
 
@@ -111,7 +109,7 @@ pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + 
         }
     });
     if wait {
-        wait_for(initial).map_err(|e| e.to_string())?;
+        wait_for(&initial).map_err(|e| e.to_string())?;
     }
     Ok(task)
 }

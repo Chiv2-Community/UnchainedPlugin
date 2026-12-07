@@ -1,9 +1,12 @@
-use super::{file::FileIdentity, sidecar, JsonlCollection, JsonlEntry};
+use super::{
+    file::{ends_with_newline, open_data_file, FileIdentity},
+    sidecar, JsonlCollection, JsonlEntry,
+};
 use serde::de::DeserializeOwned;
 use std::{
-    fs::{self, File},
+    fs::File,
     hash::Hash,
-    io::{self, BufReader, Read, Seek, SeekFrom, Write},
+    io::{self, BufReader, Read, Write},
     path::Path,
 };
 use tempfile::NamedTempFile;
@@ -103,24 +106,14 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         let dest_parent = dest.parent().unwrap();
         let input = File::open(source)?;
         let mut archive = NamedTempFile::new_in(dest_parent)?;
-        match fs::symlink_metadata(&dest) {
-            Ok(meta) if meta.is_file() => {
-                let mut old = File::open(&dest)?;
-                if FileIdentity::of(&input, &input.metadata()?)? == FileIdentity::of(&old, &old.metadata()?)? {
-                    return Err(io::Error::other("source and destination refer to the same file").into());
-                }
-                if io::copy(&mut old, &mut archive)? != 0 {
-                    old.seek(SeekFrom::End(-1))?;
-                    let mut last = [0];
-                    old.read_exact(&mut last)?;
-                    if last != [b'\n'] {
-                        archive.write_all(b"\n")?;
-                    }
-                }
+        if let Some(mut old) = open_data_file(&dest)? {
+            if FileIdentity::of(&input, &input.metadata()?)? == FileIdentity::of(&old, &old.metadata()?)? {
+                return Err(io::Error::other("source and destination refer to the same file").into());
             }
-            Ok(_) => return Err(io::Error::other("archive is not a regular file").into()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e.into()),
+            let end = io::copy(&mut old, &mut archive)?;
+            if !ends_with_newline(&mut old, end)? {
+                archive.write_all(b"\n")?;
+            }
         }
         let mut input = BufReader::new(input);
         let mut retained = NamedTempFile::new_in(source_parent)?;

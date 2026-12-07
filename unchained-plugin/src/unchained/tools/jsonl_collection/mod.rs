@@ -11,10 +11,12 @@
 //! a populated file, atomically replace it with an empty one.
 //!
 //! ```no_run
-//! use UnchainedPlugin::unchained::tools::jsonl_collection::{CollectionLimits, CollectionOptions, JsonlCollection};
+//! use UnchainedPlugin::unchained::tools::jsonl_collection::{CollectionOptions, JsonlCollection};
 //!
 //! let options = CollectionOptions {
-//!     limits: CollectionLimits { max_entries: 500, max_file_bytes: 65_536, max_line_bytes: 256 },
+//!     max_entries: 500,
+//!     max_file_bytes: 65_536,
+//!     max_line_bytes: 256,
 //!     ..Default::default()
 //! };
 //! let records = JsonlCollection::open_with_options("scores.jsonl", |score: &u32| *score, options)?;
@@ -42,9 +44,9 @@ use std::{
     time::Duration,
 };
 
-/// Inclusive limits applied to both incoming files and local inserts.
+/// Per-file limits and fallback synchronization interval. Limits are inclusive.
 #[derive(Debug, Clone, Copy)]
-pub struct CollectionLimits {
+pub struct CollectionOptions {
     /// Maximum number of records (default: 100,000).
     pub max_entries: usize,
     /// Maximum total file size including all line endings (default: 16 MiB).
@@ -52,28 +54,15 @@ pub struct CollectionLimits {
     /// Maximum bytes per record excluding the final LF, if any (default: 16 KiB).
     /// A CR preceding LF counts toward this limit.
     pub max_line_bytes: u64,
-}
-impl Default for CollectionLimits {
-    fn default() -> Self {
-        Self {
-            max_entries: 100_000,
-            max_file_bytes: 16 * 1024 * 1024,
-            max_line_bytes: 16 * 1024,
-        }
-    }
-}
-/// Settings captured when a collection opens.
-#[derive(Debug, Clone, Copy)]
-pub struct CollectionOptions {
-    /// Capacity allowed for this collection.
-    pub limits: CollectionLimits,
-    /// Time between fallback checks when no event arrives. Must be positive; defaults to five minutes.
+    /// Time between fallback checks. Must be positive; defaults to five minutes.
     pub check_interval: Duration,
 }
 impl Default for CollectionOptions {
     fn default() -> Self {
         Self {
-            limits: Default::default(),
+            max_entries: 100_000,
+            max_file_bytes: 16 * 1024 * 1024,
+            max_line_bytes: 16 * 1024,
             check_interval: Duration::from_secs(300),
         }
     }
@@ -121,7 +110,7 @@ struct Inner<I, T> {
     validate: Validator<T>,
     observe: Observer<I, T>,
     file: Mutex<FileStamp>,
-    limits: CollectionLimits,
+    options: CollectionOptions,
     state: RwLock<CollectionState<I, T>>,
 }
 impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
@@ -130,30 +119,31 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
     }
     fn refresh(&self, file: &mut FileStamp, force: bool) -> Result<(), String> {
         let full = force || self.state.read().load_error.is_some();
-        let startup = !file.published;
-        match file.read_changes(&self.path, self.limits, self.last_position(), full, self.validate) {
-            Ok(Some(update)) => {
-                file.published = true;
-                (self.observe)(&self.state.read().snapshot, &update.entries, update.replace, startup);
-                if update.replace {
-                    let mut next = Snapshot::default();
-                    next.extend(update.entries, self.index_of);
-                    let previous = std::mem::replace(
-                        &mut *self.state.write(),
-                        CollectionState {
-                            snapshot: next,
-                            load_error: None,
-                        },
-                    );
-                    drop(previous);
-                } else {
-                    let mut state = self.state.write();
-                    state.snapshot.extend(update.entries, self.index_of);
-                    state.load_error = None;
-                }
+        let startup = matches!(file, FileStamp::Unloaded);
+        match file.read_changes(&self.path, self.options, self.last_position(), full, self.validate) {
+            Ok(file::Update::Replace(entries)) => {
+                (self.observe)(&self.state.read().snapshot, &entries, true, startup);
+                let mut next = Snapshot::default();
+                next.extend(entries, self.index_of);
+                // Drop large old snapshots outside the admission read lock.
+                let previous = std::mem::replace(
+                    &mut *self.state.write(),
+                    CollectionState {
+                        snapshot: next,
+                        load_error: None,
+                    },
+                );
+                drop(previous);
                 Ok(())
             }
-            Ok(None) => Ok(()),
+            Ok(file::Update::Append(entries)) => {
+                (self.observe)(&self.state.read().snapshot, &entries, false, false);
+                let mut state = self.state.write();
+                state.snapshot.extend(entries, self.index_of);
+                state.load_error = None;
+                Ok(())
+            }
+            Ok(file::Update::Unchanged) => Ok(()),
             Err(e) => {
                 let mut state = self.state.write();
                 if state.load_error.as_ref() != Some(&e) {
@@ -175,21 +165,6 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
     /// Open with default options and wait for the initial load attempt.
     pub fn open(path: impl AsRef<Path>, index_of: fn(&T) -> I) -> Result<Self, String> {
         Self::open_with_options(path, index_of, Default::default())
-    }
-    /// Open with default capacity limits and a custom fallback interval.
-    pub fn open_with_interval(
-        path: impl AsRef<Path>,
-        index_of: fn(&T) -> I,
-        check_interval: Duration,
-    ) -> Result<Self, String> {
-        Self::open_with_options(
-            path,
-            index_of,
-            CollectionOptions {
-                check_interval,
-                ..Default::default()
-            },
-        )
     }
     /// Open with per-file limits and a fallback interval. `index_of` derives the index value for each record.
     /// Setup errors are returned here; file load errors are reported by queries so the watcher can recover.
@@ -219,7 +194,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             validate,
             observe,
             file: Mutex::new(FileStamp::default()),
-            limits: options.limits,
+            options,
             state: RwLock::new(CollectionState {
                 snapshot: Snapshot::default(),
                 load_error: Some("loading".into()),
@@ -255,39 +230,27 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             .map_err(|e| InsertError::Rejected(e.to_string()))?;
         let mut file = self.inner.file.lock();
         self.inner.refresh(&mut file, false).map_err(InsertError::Rejected)?;
-        let result = file.append(&self.inner.path, self.inner.limits, self.inner.last_position(), &value);
+        let result = file.append(&self.inner.path, self.inner.options, self.inner.last_position(), &value);
         let loaded = self.inner.refresh(&mut file, false);
         drop(guard);
         result?;
         loaded.map_err(InsertError::Unconfirmed)?;
         self.inner
-            .state
-            .read()
-            .snapshot
-            .entries()
-            .last()
-            .map(|e| e.metadata)
+            .last_position()
             .ok_or_else(|| InsertError::Unconfirmed("record missing after append".into()))
     }
+}
+impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Clone + Send + Sync + 'static> JsonlCollection<I, T> {
     /// Return an owned entry by zero-based line number, or `None` if out of range.
-    pub fn get_by_line(&self, n: usize) -> Result<Option<JsonlEntry<T>>, String>
-    where
-        T: Clone,
-    {
+    pub fn get_by_line(&self, n: usize) -> Result<Option<JsonlEntry<T>>, String> {
         self.read(|s| s.entries().get(n).cloned())
     }
     /// Return the last entry with this index value.
-    pub fn get_one(&self, index: &I) -> Result<Option<JsonlEntry<T>>, String>
-    where
-        T: Clone,
-    {
+    pub fn get_one(&self, index: &I) -> Result<Option<JsonlEntry<T>>, String> {
         self.get_one_where(index, |_| true)
     }
     /// Return all entries with this index value, in file order.
-    pub fn get_all(&self, index: &I) -> Result<Vec<JsonlEntry<T>>, String>
-    where
-        T: Clone,
-    {
+    pub fn get_all(&self, index: &I) -> Result<Vec<JsonlEntry<T>>, String> {
         self.get_all_where(index, |_| true)
     }
     /// Search entries with this index value backward and return the first predicate match.
@@ -295,10 +258,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         &self,
         index: &I,
         mut p: impl FnMut(&JsonlEntry<T>) -> bool,
-    ) -> Result<Option<JsonlEntry<T>>, String>
-    where
-        T: Clone,
-    {
+    ) -> Result<Option<JsonlEntry<T>>, String> {
         self.read(|s| s.matching(index).rfind(|e| p(e)).cloned())
     }
     /// Return predicate matches for this index value in file order.
@@ -306,24 +266,15 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         &self,
         index: &I,
         mut p: impl FnMut(&JsonlEntry<T>) -> bool,
-    ) -> Result<Vec<JsonlEntry<T>>, String>
-    where
-        T: Clone,
-    {
+    ) -> Result<Vec<JsonlEntry<T>>, String> {
         self.read(|s| s.matching(index).filter(|e| p(e)).cloned().collect())
     }
     /// Search all entries backward and return the first predicate match.
-    pub fn find(&self, mut p: impl FnMut(&JsonlEntry<T>) -> bool) -> Result<Option<JsonlEntry<T>>, String>
-    where
-        T: Clone,
-    {
+    pub fn find(&self, mut p: impl FnMut(&JsonlEntry<T>) -> bool) -> Result<Option<JsonlEntry<T>>, String> {
         self.read(|s| s.entries().iter().rfind(|e| p(e)).cloned())
     }
     /// Return predicate matches across the collection in file order.
-    pub fn filter(&self, mut p: impl FnMut(&JsonlEntry<T>) -> bool) -> Result<Vec<JsonlEntry<T>>, String>
-    where
-        T: Clone,
-    {
+    pub fn filter(&self, mut p: impl FnMut(&JsonlEntry<T>) -> bool) -> Result<Vec<JsonlEntry<T>>, String> {
         self.read(|s| s.entries().iter().filter(|e| p(e)).cloned().collect())
     }
 }

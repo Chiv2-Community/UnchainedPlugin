@@ -1,5 +1,5 @@
 //! Incremental reads and sidecar-locked appends.
-use super::{CollectionLimits, InsertError, JsonlEntry, RecordPosition};
+use super::{CollectionOptions, InsertError, JsonlEntry, RecordPosition};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_jsonlines::BufReadExt;
 use std::{
@@ -18,16 +18,17 @@ pub(super) fn sidecar(path: &Path) -> io::Result<File> {
         .truncate(false)
         .open(path.with_added_extension("lock"))
 }
-fn get_file_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
+/// Missing data is distinct from an invalid path or an unavailable parent directory.
+pub(super) fn open_data_file(path: &Path) -> io::Result<Option<File>> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Ok(Some(meta)),
-        Ok(_) => Err(format!("JSONL file {} is not a regular file", path.display())),
-        Err(err) if err.kind() == io::ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir) => Ok(None),
-        Err(err) => Err(format!("Cannot inspect {}: {err}", path.display())),
+        Ok(meta) if meta.is_file() => File::open(path).map(Some),
+        Ok(_) => Err(io::Error::other(format!("{} is not a regular file", path.display()))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
-fn ends_with_newline(file: &mut File, end: u64) -> io::Result<bool> {
+pub(super) fn ends_with_newline(file: &mut File, end: u64) -> io::Result<bool> {
     if end == 0 {
         return Ok(true);
     }
@@ -38,7 +39,7 @@ fn ends_with_newline(file: &mut File, end: u64) -> io::Result<bool> {
 }
 
 fn read_records<T: DeserializeOwned>(
-    limits: CollectionLimits,
+    limits: CollectionOptions,
     validate: fn(&mut T) -> Result<(), &'static str>,
     start: u64,
     file: &mut File,
@@ -109,38 +110,45 @@ impl FileIdentity {
 /// Only a replacement or an edit to existing records needs a full parse. Keep the
 /// file ID (not an open handle) so Windows can replace the file between reads.
 #[derive(Default)]
-pub(super) struct FileStamp {
-    pub(super) published: bool,
-    id: Option<FileIdentity>,
-    pub modified_time: Option<SystemTime>,
-    terminated: bool,
+pub(super) enum FileStamp {
+    #[default]
+    Unloaded,
+    Missing,
+    Disappeared,
+    Present {
+        id: FileIdentity,
+        modified: SystemTime,
+        terminated: bool,
+    },
 }
-
-pub(super) struct Update<T> {
-    pub replace: bool,
-    pub entries: Vec<JsonlEntry<T>>,
+pub(super) enum Update<T> {
+    Unchanged,
+    Append(Vec<JsonlEntry<T>>),
+    Replace(Vec<JsonlEntry<T>>),
 }
 
 impl FileStamp {
     pub(super) fn read_changes<T: DeserializeOwned>(
         &mut self,
         path: &Path,
-        limits: CollectionLimits,
+        limits: CollectionOptions,
         last: Option<RecordPosition>,
         full: bool,
         validate: fn(&mut T) -> Result<(), &'static str>,
-    ) -> Result<Option<Update<T>>, String> {
+    ) -> Result<Update<T>, String> {
         let end = last.map_or(0, |p| p.byte_offset + p.byte_length);
         let count = last.map_or(0, |p| p.line_index + 1);
-        let Some(_) = get_file_metadata(path)? else {
-            self.id = None;
-            if self.modified_time.is_some() {
+        let Some(mut file) = open_data_file(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))? else {
+            if matches!(self, Self::Present { .. } | Self::Disappeared) {
+                *self = Self::Disappeared;
                 return Err(format!("JSONL file {} disappeared; restore the file", path.display()));
             }
-            return Ok(full.then(|| Update {
-                replace: true,
-                entries: Vec::new(),
-            }));
+            *self = Self::Missing;
+            return Ok(if full {
+                Update::Replace(Vec::new())
+            } else {
+                Update::Unchanged
+            });
         };
         let mut file = File::open(path).map_err(|e| e.to_string())?;
         let meta = file.metadata().map_err(|e| e.to_string())?;
@@ -151,14 +159,14 @@ impl FileStamp {
         if len > limits.max_file_bytes {
             return Err("JSONL file exceeds size limit".into());
         }
-        let same = self.id == Some(id);
-        if !full && same && len == end && self.modified_time == Some(modified_time) {
-            return Ok(None);
+        let same = matches!(self,Self::Present{id:old,..} if *old==id);
+        if !full && same && len == end && matches!(self,Self::Present{modified,..} if *modified==modified_time) {
+            return Ok(Update::Unchanged);
         }
         let append = !full
             && same
             && len > end
-            && self.terminated
+            && matches!(self, Self::Present { terminated: true, .. })
             && ends_with_newline(&mut file, end).map_err(|e| e.to_string())?;
         let start = if append { end } else { 0 };
         let previous_records = if append { count } else { 0 };
@@ -180,29 +188,29 @@ impl FileStamp {
         if same && records == 0 && count != 0 {
             return Err("JSONL file cleared in place; restore or atomically replace it".into());
         }
-        *self = Self {
-            published: self.published,
-            id: Some(id),
-            modified_time: Some(modified_time),
+        *self = Self::Present {
+            id,
+            modified: modified_time,
             terminated,
         };
-        Ok(Some(Update {
-            replace: !append,
-            entries,
-        }))
+        Ok(if append {
+            Update::Append(entries)
+        } else {
+            Update::Replace(entries)
+        })
     }
     // Caller holds the sidecar lock and reconciled the snapshot under that lock.
     pub(super) fn append<T: Serialize>(
         &self,
         path: &Path,
-        limits: CollectionLimits,
+        limits: CollectionOptions,
         last: Option<RecordPosition>,
         value: &T,
     ) -> Result<(), InsertError> {
         let end = last.map_or(0, |p| p.byte_offset + p.byte_length);
         let count = last.map_or(0, |p| p.line_index + 1);
         let mut line = limits.encode(value)?;
-        if end != 0 && !self.terminated {
+        if end != 0 && matches!(self, Self::Present { terminated: false, .. }) {
             line.insert(0, b'\n');
         }
         if count >= limits.max_entries {
@@ -221,7 +229,7 @@ impl FileStamp {
             .map_err(|e| InsertError::Unconfirmed(e.to_string()))
     }
 }
-impl CollectionLimits {
+impl CollectionOptions {
     pub(crate) fn encode<T: Serialize>(&self, value: &T) -> Result<Vec<u8>, InsertError> {
         let mut line = Vec::new();
         serde_jsonlines::JsonLinesWriter::new(&mut line)
