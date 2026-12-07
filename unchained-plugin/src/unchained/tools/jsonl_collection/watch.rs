@@ -16,45 +16,6 @@ use tokio::{
     sync::Notify,
     task::{block_in_place, JoinHandle},
 };
-pub(crate) fn watch_file(
-    path: &Path,
-    wake: Arc<Notify>,
-    failed: Arc<AtomicBool>,
-    file_event: Option<Arc<AtomicBool>>,
-) -> notify::Result<notify::RecommendedWatcher> {
-    use notify::Watcher;
-    let parent = path.parent().expect("absolute file path");
-    fs::create_dir_all(parent)?;
-    let target = path.to_owned();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        match event {
-            Ok(e) if !e.need_rescan() => {
-                if matches!(e.kind, notify::EventKind::Access(_)) || !e.paths.contains(&target) {
-                    return;
-                }
-            }
-            _ => failed.store(true, Ordering::Release),
-        }
-        if let Some(flag) = &file_event {
-            flag.store(true, Ordering::Release);
-        }
-        wake.notify_one();
-    })?;
-    watcher.watch(parent, notify::RecursiveMode::NonRecursive)?;
-    Ok(watcher)
-}
-
-/// Synchronous callers may themselves be running on a Tokio worker.
-fn wait_for<T>(receiver: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvError> {
-    if tokio::runtime::Handle::try_current()
-        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
-    {
-        block_in_place(|| receiver.recv())
-    } else {
-        receiver.recv()
-    }
-}
-
 /// Abort an idle wait and drain any synchronous file pass before returning from drop.
 pub(crate) struct WatchTask {
     task: JoinHandle<()>,
@@ -112,4 +73,43 @@ pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + 
         wait_for(&initial).map_err(|e| e.to_string())?;
     }
     Ok(task)
+}
+
+pub(crate) fn watch_file(
+    path: &Path,
+    wake: Arc<Notify>,
+    failed: Arc<AtomicBool>,
+    file_event: Option<Arc<AtomicBool>>,
+) -> notify::Result<notify::RecommendedWatcher> {
+    use notify::Watcher;
+    let parent = path.parent().expect("absolute file path");
+    fs::create_dir_all(parent)?;
+    let target = path.to_owned();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        match event {
+            Ok(e) if !e.need_rescan() => {
+                if matches!(e.kind, notify::EventKind::Access(_)) || !e.paths.contains(&target) {
+                    return;
+                }
+            }
+            _ => failed.store(true, Ordering::Release),
+        }
+        if let Some(flag) = &file_event {
+            flag.store(true, Ordering::Release);
+        }
+        wake.notify_one();
+    })?;
+    watcher.watch(parent, notify::RecursiveMode::NonRecursive)?;
+    Ok(watcher)
+}
+
+/// Synchronous callers may themselves be running on a Tokio worker.
+fn wait_for<T>(receiver: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvError> {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        block_in_place(|| receiver.recv())
+    } else {
+        receiver.recv()
+    }
 }

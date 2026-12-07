@@ -9,72 +9,17 @@ use std::{
     time::SystemTime,
 };
 
-pub(super) fn sidecar(path: &Path) -> io::Result<File> {
-    // Atomic replacement changes the data file's identity. Keep its lock at a stable path.
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path.with_added_extension("lock"))
-}
-/// Missing data is distinct from an invalid path or an unavailable parent directory.
-pub(super) fn open_data_file(path: &Path) -> io::Result<Option<File>> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => File::open(path).map(Some),
-        Ok(_) => Err(io::Error::other(format!("{} is not a regular file", path.display()))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir) => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-pub(super) fn ends_with_newline(file: &mut File, end: u64) -> io::Result<bool> {
-    if end == 0 {
-        return Ok(true);
-    }
-    file.seek(SeekFrom::Start(end - 1))?;
-    let mut byte = [0];
-    file.read_exact(&mut byte)?;
-    Ok(byte == [b'\n'])
-}
-
-fn read_records<T: DeserializeOwned>(
-    limits: CollectionOptions,
-    validate: fn(&mut T) -> Result<(), &'static str>,
-    start: u64,
-    file: &mut File,
-    len: u64,
-    terminated: bool,
-    previous_records: usize,
-) -> Result<Vec<JsonlEntry<T>>, String> {
-    let mut records = BufReader::new(file).take(len).json_lines::<T>();
-    let mut remaining = len;
-    let mut entries = Vec::new();
-    while let Some(record) = records.next() {
-        let after = records.get_ref().limit();
-        let line = previous_records + entries.len() + 1;
-        if (remaining - after).saturating_sub(u64::from(after != 0 || terminated)) > limits.max_line_bytes {
-            return Err(format!("line {line}: record exceeds size limit"));
+impl CollectionOptions {
+    pub(crate) fn encode<T: Serialize>(&self, value: &T) -> Result<Vec<u8>, InsertError> {
+        let mut line = Vec::new();
+        serde_jsonlines::JsonLinesWriter::new(&mut line)
+            .write(value)
+            .map_err(|e| InsertError::Rejected(e.to_string()))?;
+        if line.len() as u64 - 1 > self.max_line_bytes {
+            return Err(InsertError::EntryLineByteLimitExceeded);
         }
-        if line > limits.max_entries {
-            return Err("Too many JSONL records".into());
-        }
-        let mut value = record.map_err(|e| format!("line {line}: invalid JSONL record: {e}"))?;
-        validate(&mut value).map_err(|e| format!("line {line}: {e}"))?;
-        entries.push(JsonlEntry {
-            value,
-            metadata: RecordPosition {
-                line_index: line - 1,
-                byte_offset: start + len - remaining,
-                byte_length: remaining - after,
-            },
-        });
-        remaining = after;
+        Ok(line)
     }
-    if remaining != 0 {
-        return Err("JSONL file changed during read".into());
-    }
-    Ok(entries)
 }
 
 /// Identifies an open file across path replacements on Unix and Windows.
@@ -228,15 +173,71 @@ impl FileStamp {
             .map_err(|e| InsertError::Unconfirmed(e.to_string()))
     }
 }
-impl CollectionOptions {
-    pub(crate) fn encode<T: Serialize>(&self, value: &T) -> Result<Vec<u8>, InsertError> {
-        let mut line = Vec::new();
-        serde_jsonlines::JsonLinesWriter::new(&mut line)
-            .write(value)
-            .map_err(|e| InsertError::Rejected(e.to_string()))?;
-        if line.len() as u64 - 1 > self.max_line_bytes {
-            return Err(InsertError::EntryLineByteLimitExceeded);
-        }
-        Ok(line)
+
+pub(super) fn sidecar(path: &Path) -> io::Result<File> {
+    // Atomic replacement changes the data file's identity. Keep its lock at a stable path.
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_added_extension("lock"))
+}
+/// Missing data is distinct from an invalid path or an unavailable parent directory.
+pub(super) fn open_data_file(path: &Path) -> io::Result<Option<File>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => File::open(path).map(Some),
+        Ok(_) => Err(io::Error::other(format!("{} is not a regular file", path.display()))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir) => Ok(None),
+        Err(e) => Err(e),
     }
+}
+
+pub(super) fn ends_with_newline(file: &mut File, end: u64) -> io::Result<bool> {
+    if end == 0 {
+        return Ok(true);
+    }
+    file.seek(SeekFrom::Start(end - 1))?;
+    let mut byte = [0];
+    file.read_exact(&mut byte)?;
+    Ok(byte == [b'\n'])
+}
+
+fn read_records<T: DeserializeOwned>(
+    limits: CollectionOptions,
+    validate: fn(&mut T) -> Result<(), &'static str>,
+    start: u64,
+    file: &mut File,
+    len: u64,
+    terminated: bool,
+    previous_records: usize,
+) -> Result<Vec<JsonlEntry<T>>, String> {
+    let mut records = BufReader::new(file).take(len).json_lines::<T>();
+    let mut remaining = len;
+    let mut entries = Vec::new();
+    while let Some(record) = records.next() {
+        let after = records.get_ref().limit();
+        let line = previous_records + entries.len() + 1;
+        if (remaining - after).saturating_sub(u64::from(after != 0 || terminated)) > limits.max_line_bytes {
+            return Err(format!("line {line}: record exceeds size limit"));
+        }
+        if line > limits.max_entries {
+            return Err("Too many JSONL records".into());
+        }
+        let mut value = record.map_err(|e| format!("line {line}: invalid JSONL record: {e}"))?;
+        validate(&mut value).map_err(|e| format!("line {line}: {e}"))?;
+        entries.push(JsonlEntry {
+            value,
+            metadata: RecordPosition {
+                line_index: line - 1,
+                byte_offset: start + len - remaining,
+                byte_length: remaining - after,
+            },
+        });
+        remaining = after;
+    }
+    if remaining != 0 {
+        return Err("JSONL file changed during read".into());
+    }
+    Ok(entries)
 }

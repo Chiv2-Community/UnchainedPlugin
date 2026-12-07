@@ -38,27 +38,6 @@ impl From<io::Error> for RotateError {
     }
 }
 
-fn lock(path: &Path) -> io::Result<File> {
-    let lock = sidecar(path)?;
-    lock.try_lock()?;
-    Ok(lock)
-}
-
-fn copy_bytes(input: &mut impl Read, output: &mut impl Write, len: u64) -> io::Result<()> {
-    if io::copy(&mut input.take(len), output)? != len {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    Ok(())
-}
-
-fn sync_parent(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    File::open(path)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
-}
-
 impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static> JsonlCollection<I, T> {
     /// Move matching entries to `destination` in file order and return the number moved.
     /// `predicate` sees current source positions; for example, `|e| e.metadata.line_index < 1000`.
@@ -136,4 +115,25 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         sync_parent(source_parent).map_err(RotateError::Moved)?;
         Ok(selected.len())
     }
+}
+
+fn lock(path: &Path) -> io::Result<File> {
+    let lock = sidecar(path)?;
+    lock.try_lock()?;
+    Ok(lock)
+}
+
+fn copy_bytes(input: &mut impl Read, output: &mut impl Write, len: u64) -> io::Result<()> {
+    if io::copy(&mut input.take(len), output)? != len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
+fn sync_parent(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }

@@ -29,8 +29,6 @@ mod file;
 mod rotate;
 pub use rotate::RotateError;
 mod snapshot;
-#[cfg(test)]
-mod tests;
 mod watch;
 use file::sidecar;
 use file::FileStamp;
@@ -95,67 +93,6 @@ impl std::fmt::Display for InsertError {
 }
 impl std::error::Error for InsertError {}
 
-type Validator<T> = fn(&mut T) -> Result<(), &'static str>;
-// Previous snapshot, incoming records, replacement (rather than append), initial load.
-type Observer<I, T> = fn(&Snapshot<I, T>, &[JsonlEntry<T>], bool, bool);
-/// Retain the last published snapshot for reconciliation while a load error blocks reads.
-struct CollectionState<I, T> {
-    snapshot: Snapshot<I, T>,
-    load_error: Option<String>,
-}
-
-struct Inner<I, T> {
-    path: PathBuf,
-    index_of: fn(&T) -> I,
-    validate: Validator<T>,
-    observe: Observer<I, T>,
-    file: Mutex<FileStamp>,
-    options: CollectionOptions,
-    state: RwLock<CollectionState<I, T>>,
-}
-impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
-    fn last_position(&self) -> Option<RecordPosition> {
-        self.state.read().snapshot.entries().last().map(|e| e.metadata)
-    }
-    fn refresh(&self, file: &mut FileStamp, force: bool) -> Result<(), String> {
-        let full = force || self.state.read().load_error.is_some();
-        let startup = matches!(file, FileStamp::Unloaded);
-        match file.read_changes(&self.path, self.options, self.last_position(), full, self.validate) {
-            Ok(file::Update::Replace(entries)) => {
-                (self.observe)(&self.state.read().snapshot, &entries, true, startup);
-                let mut next = Snapshot::default();
-                next.extend(entries, self.index_of);
-                // Drop large old snapshots outside the admission read lock.
-                let previous = std::mem::replace(
-                    &mut *self.state.write(),
-                    CollectionState {
-                        snapshot: next,
-                        load_error: None,
-                    },
-                );
-                drop(previous);
-                Ok(())
-            }
-            Ok(file::Update::Append(entries)) => {
-                (self.observe)(&self.state.read().snapshot, &entries, false, false);
-                let mut state = self.state.write();
-                state.snapshot.extend(entries, self.index_of);
-                state.load_error = None;
-                Ok(())
-            }
-            Ok(file::Update::Unchanged) => Ok(()),
-            Err(e) => {
-                let mut state = self.state.write();
-                if state.load_error.as_ref() != Some(&e) {
-                    log::error!("Cannot load {}: {e}", self.path.display());
-                }
-                state.load_error = Some(e.clone());
-                Err(e)
-            }
-        }
-    }
-}
-
 /// A live, indexed view of a JSONL file. Queries read memory; dropping it stops the watcher.
 pub struct JsonlCollection<I, T> {
     inner: Arc<Inner<I, T>>,
@@ -174,34 +111,6 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         options: CollectionOptions,
     ) -> Result<Self, String> {
         Self::start(path, index_of, options, |_| Ok(()), |_, _, _, _| {}, true)
-    }
-    /// Watches even an initially malformed file. Queries return the load error until repair.
-    pub(crate) fn start(
-        path: impl AsRef<Path>,
-        index_of: fn(&T) -> I,
-        options: CollectionOptions,
-        validate: Validator<T>,
-        observe: Observer<I, T>,
-        wait: bool,
-    ) -> Result<Self, String> {
-        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
-        if path.file_name().is_none() || options.check_interval.is_zero() {
-            return Err("expected a filename and positive refresh interval".into());
-        }
-        let inner = Arc::new(Inner {
-            path,
-            index_of,
-            validate,
-            observe,
-            file: Mutex::new(FileStamp::default()),
-            options,
-            state: RwLock::new(CollectionState {
-                snapshot: Snapshot::default(),
-                load_error: Some("loading".into()),
-            }),
-        });
-        let watch = watch::start(inner.clone(), options.check_interval, wait)?;
-        Ok(Self { inner, watch })
     }
     /// Run related lookups against the same validated snapshot without filesystem I/O.
     /// The callback holds a read lock; do not call back into this collection.
@@ -278,3 +187,98 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Clone + Send + 
         self.read(|s| s.entries().iter().filter(|e| p(e)).cloned().collect())
     }
 }
+
+impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static> JsonlCollection<I, T> {
+    /// Watches even an initially malformed file. Queries return the load error until repair.
+    pub(crate) fn start(
+        path: impl AsRef<Path>,
+        index_of: fn(&T) -> I,
+        options: CollectionOptions,
+        validate: Validator<T>,
+        observe: Observer<I, T>,
+        wait: bool,
+    ) -> Result<Self, String> {
+        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+        if path.file_name().is_none() || options.check_interval.is_zero() {
+            return Err("expected a filename and positive refresh interval".into());
+        }
+        let inner = Arc::new(Inner {
+            path,
+            index_of,
+            validate,
+            observe,
+            file: Mutex::new(FileStamp::default()),
+            options,
+            state: RwLock::new(CollectionState {
+                snapshot: Snapshot::default(),
+                load_error: Some("loading".into()),
+            }),
+        });
+        let watch = watch::start(inner.clone(), options.check_interval, wait)?;
+        Ok(Self { inner, watch })
+    }
+}
+
+type Validator<T> = fn(&mut T) -> Result<(), &'static str>;
+// Previous snapshot, incoming records, replacement (rather than append), initial load.
+type Observer<I, T> = fn(&Snapshot<I, T>, &[JsonlEntry<T>], bool, bool);
+/// Retain the last published snapshot for reconciliation while a load error blocks reads.
+struct CollectionState<I, T> {
+    snapshot: Snapshot<I, T>,
+    load_error: Option<String>,
+}
+
+struct Inner<I, T> {
+    path: PathBuf,
+    index_of: fn(&T) -> I,
+    validate: Validator<T>,
+    observe: Observer<I, T>,
+    file: Mutex<FileStamp>,
+    options: CollectionOptions,
+    state: RwLock<CollectionState<I, T>>,
+}
+impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
+    fn last_position(&self) -> Option<RecordPosition> {
+        self.state.read().snapshot.entries().last().map(|e| e.metadata)
+    }
+    fn refresh(&self, file: &mut FileStamp, force: bool) -> Result<(), String> {
+        let full = force || self.state.read().load_error.is_some();
+        let startup = matches!(file, FileStamp::Unloaded);
+        match file.read_changes(&self.path, self.options, self.last_position(), full, self.validate) {
+            Ok(file::Update::Replace(entries)) => {
+                (self.observe)(&self.state.read().snapshot, &entries, true, startup);
+                let mut next = Snapshot::default();
+                next.extend(entries, self.index_of);
+                // Drop large old snapshots outside the admission read lock.
+                let previous = std::mem::replace(
+                    &mut *self.state.write(),
+                    CollectionState {
+                        snapshot: next,
+                        load_error: None,
+                    },
+                );
+                drop(previous);
+                Ok(())
+            }
+            Ok(file::Update::Append(entries)) => {
+                (self.observe)(&self.state.read().snapshot, &entries, false, false);
+                let mut state = self.state.write();
+                state.snapshot.extend(entries, self.index_of);
+                state.load_error = None;
+                Ok(())
+            }
+            Ok(file::Update::Unchanged) => Ok(()),
+            Err(e) => {
+                let mut state = self.state.write();
+                if state.load_error.as_ref() != Some(&e) {
+                    log::error!("Cannot load {}: {e}", self.path.display());
+                }
+                state.load_error = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
