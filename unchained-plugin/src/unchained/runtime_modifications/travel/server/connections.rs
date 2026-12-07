@@ -2,8 +2,6 @@
 
 use crate::unchained::events::models::{GameEvent, Join, Leave};
 use crate::unchained::features::events::EVENT_SYSTEM;
-#[cfg(feature = "server_registration")]
-use crate::unchained::features::auth::server::AdmissionCheck;
 use crate::unchained::{
     features::administration::bans,
     tools::{hook_globals::cli_args, peer_address},
@@ -38,7 +36,8 @@ pub(crate) unsafe fn pre_login_detour(
     let admission = if cli_args().no_validate_players {
         bans::check_peer(peer)
     } else {
-        unsafe { super::validated_identity::check_admission(options, AdmissionCheck::Verify, peer) }.map(|_| ())
+        let account = unsafe { super::validated_identity::verify_admission(options) };
+        account.and_then(|account| bans::check_verified(&account, peer))
     };
     #[cfg(not(feature = "server_registration"))]
     let admission = bans::check_peer(peer);
@@ -61,12 +60,6 @@ unsafe fn login_detour(
     error: *mut FString,
 ) -> *mut APlayerController {
     let network_player = unsafe { UNetConnection::from_ptr(player) }.is_some();
-    if network_player && cli_args().is_server() && cli_args().no_validate_players {
-        if let Err(reason) = bans::check_peer(unsafe { peer_address::connection_ip(player) }) {
-            super::report_rejection("Login", &reason, unsafe { error.as_mut() });
-            return std::ptr::null_mut();
-        }
-    }
     #[cfg(feature = "server_registration")]
     let controller = if !cli_args().no_validate_players
         && !player.is_null()

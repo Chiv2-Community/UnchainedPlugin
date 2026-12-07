@@ -14,17 +14,6 @@ pub enum CensorArg {
     Zealous
 }
 
-impl From<CensorArg> for Censor {
-    fn from(arg: CensorArg) -> Self {
-        match arg {
-            CensorArg::None => Censor::Custom(Default::default()),
-            CensorArg::Standard => Censor::Standard,
-            CensorArg::Sex => Censor::Sex,
-            CensorArg::Zealous => Censor::Zealous,
-        }
-    }
-}
-
 #[derive(Parser)]
 #[command(name = "Chivalry 2 Unchained", author = "Unchained Team", version, about, long_about = None)]
 // FIXME: possible to skip unhandled args?
@@ -208,6 +197,17 @@ pub struct CLIArgs {
 }
 
 // Keep redaction on the type so every Debug caller gets the same protection.
+impl From<CensorArg> for Censor {
+    fn from(arg: CensorArg) -> Self {
+        match arg {
+            CensorArg::None => Censor::Custom(Default::default()),
+            CensorArg::Standard => Censor::Standard,
+            CensorArg::Sex => Censor::Sex,
+            CensorArg::Zealous => Censor::Zealous,
+        }
+    }
+}
+
 impl std::fmt::Debug for CLIArgs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // No `..`: new fields must receive an explicit logging decision.
@@ -319,6 +319,18 @@ impl CLIArgs {
     }
 }
 
+pub fn load_cli() -> Result<CLIArgs, clap::error::Error> {
+    let args = std::env::args();
+    let parsed = normalize_and_filter_args(args);
+    let local_ip_explicit = parsed.iter().any(|arg| {
+        arg == "--local-ip" || arg.starts_with("--local-ip=")
+    });
+    let mut cli = CLIArgs::try_parse_from(parsed)?;
+    cli.local_ip_explicit = local_ip_explicit;
+    cli.ini_overrides = CLIArgs::process_ini_map(&cli.extra_args);
+    Ok(cli)
+}
+
 // We're using a mix of cli arg types, normalize them to --key value(s)
 // e.g. -rcon 9001, -epicsomething=blablabla, Port=7777, -saveddirsuffix=test
 // This function converts all of those to --convention. It also drops game_identifier
@@ -373,18 +385,6 @@ fn normalize_and_filter_args<I: IntoIterator<Item = String>>(args: I) -> Vec<Str
     // need to add -ini fields at the end, otherwise clap chokes
     result.extend(ini_args);
     result
-}
-
-pub fn load_cli() -> Result<CLIArgs, clap::error::Error> {
-    let args = std::env::args();
-    let parsed = normalize_and_filter_args(args);
-    let local_ip_explicit = parsed.iter().any(|arg| {
-        arg == "--local-ip" || arg.starts_with("--local-ip=")
-    });
-    let mut cli = CLIArgs::try_parse_from(parsed)?;
-    cli.local_ip_explicit = local_ip_explicit;
-    cli.ini_overrides = CLIArgs::process_ini_map(&cli.extra_args);
-    Ok(cli)
 }
 
 #[cfg(test)]

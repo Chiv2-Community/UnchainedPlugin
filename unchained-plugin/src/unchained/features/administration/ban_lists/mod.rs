@@ -6,9 +6,6 @@ mod model;
     allow(dead_code, reason = "Shared console report renderers")
 )]
 mod render;
-#[cfg(test)]
-mod tests;
-
 use chrono::{DateTime, Utc};
 pub(crate) use model::{Ban, BanKey, BanType, Identity};
 use model::{Change, ForcedExpiration};
@@ -370,3 +367,6 @@ impl Drop for BanStore {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
