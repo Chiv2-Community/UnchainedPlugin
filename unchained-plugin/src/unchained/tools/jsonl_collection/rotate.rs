@@ -1,7 +1,8 @@
 use super::{
     file::{copy_bytes, ends_with_newline, open_data_file, FileIdentity},
     mutation::LockedWrite,
-    JsonlCollection, JsonlEntry,
+    pending::{check, position, Pending},
+    CollectionData, FileStamp, JsonlCollection, JsonlEntry,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -11,6 +12,68 @@ use std::{
     path::Path,
 };
 use tempfile::NamedTempFile;
+
+/// Capacity recovery for queued inserts. Only confirmed records can be archived.
+pub struct RotationPolicy<T> {
+    /// Destination for both recovery passes.
+    pub archive: std::path::PathBuf,
+    /// Select records to archive first.
+    pub expired: fn(&T) -> bool,
+    /// If the queue still will not fit, archive a prefix of at least this many
+    /// records, or the number of pending inserts if larger.
+    pub minimum_prefix: usize,
+}
+
+impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
+    pub(super) fn recover_capacity(&self, stamp: &mut FileStamp) -> Result<(), RotateError> {
+        let Some(policy) = &self.policy.rotation else {
+            return Ok(());
+        };
+        let state = self.state.read();
+        let pending_count = state.pending_inserts;
+        let mut empty = None;
+        let mut lengths = Vec::new();
+        for pending in &state.pending {
+            let Pending::Insert { line, .. } = pending else { break };
+            let len = line.len() as u64;
+            let next = position(empty, false, len);
+            // Do not evict the entire file for a batch that could never fit in it.
+            if check(self.options, next).is_err() {
+                break;
+            }
+            lengths.push(len);
+            empty = Some(next);
+        }
+        drop(state);
+        let fits = |stamp: &FileStamp| {
+            let mut last = self.last_position();
+            for (i, len) in lengths.iter().enumerate() {
+                let next = position(last, i == 0 && stamp.needs_separator(), *len);
+                if check(self.options, next).is_err() {
+                    return false;
+                }
+                last = Some(next);
+            }
+            true
+        };
+        if fits(stamp) {
+            return Ok(());
+        }
+        LockedWrite { data: self, stamp }.rotate(&policy.archive, |entry| (policy.expired)(&entry.value))?;
+        if !fits(stamp) {
+            let count = policy.minimum_prefix.max(pending_count);
+            let moved =
+                LockedWrite { data: self, stamp }.rotate(&policy.archive, |entry| entry.metadata.line_index < count)?;
+            if moved > 0 {
+                log::warn!(
+                    "Archived the first {moved} records from {} to make room",
+                    self.path.display()
+                );
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Which files were published before a rotation failed.
 #[derive(Debug)]

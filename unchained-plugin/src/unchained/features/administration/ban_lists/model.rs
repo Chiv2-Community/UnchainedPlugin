@@ -91,7 +91,6 @@ impl Identity {
         }
     }
 
-
     pub(super) fn normalize(&mut self) -> Result<(), &'static str> {
         self.ip_address = self.ip_address.map(|ip| ip.to_canonical());
         if self.name.as_ref().is_some_and(|s| s.len() > 512) || self.network_id.as_ref().is_some_and(|s| s.len() > 512)
@@ -182,15 +181,6 @@ impl Ban {
             .into_iter()
             .chain(self.offender.ip_address.map(BanKey::Ip))
     }
-}
-
-#[derive(Clone, Debug)]
-pub enum Change {
-    Ban(Ban),
-    Unban {
-        key: BanKey,
-        forced_expiration: ForcedExpiration,
-    },
 }
 
 impl Ban {

@@ -175,8 +175,9 @@ A queued ban applies locally before it is saved. An unban takes effect after
 it is saved. Check the host log for write failures.
 
 When a new ban would exceed the file's record or size limit, the server moves
-expired bans to `ban-list.archive.jsonl` and retries. If none have expired, it
-moves the first 1,000 records, or all remaining records if fewer.
+all expired bans to `ban-list.archive.jsonl`. If the pending bans still won't
+fit, it moves the first 1,000 remaining records, or the number of pending bans
+if that's larger. If fewer records remain, it moves all of them.
 **Archived bans are no longer enforced.** A custom file uses the same name
 with its extension replaced by `archive.jsonl`. An oversized record is
 rejected without archiving any bans.

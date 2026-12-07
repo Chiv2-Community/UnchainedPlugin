@@ -30,14 +30,14 @@ mod file;
 mod pending;
 pub use pending::InsertReceipt;
 use pending::Pending;
+pub use pending::UpdateReceipt;
 mod rotate;
-pub use rotate::RotateError;
+pub use rotate::{RotateError, RotationPolicy};
 mod mutation;
 mod snapshot;
 mod watch;
 use file::FileStamp;
-pub(crate) use mutation::WriteStatus;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, RwLock};
 use serde::{de::DeserializeOwned, Serialize};
 pub use snapshot::{JsonlEntry, RecordPosition, Snapshot};
 use std::{
@@ -46,7 +46,6 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-pub(crate) use watch::{watch_file, WatchTask};
 
 /// Per-file limits and fallback synchronization interval. Limits are inclusive.
 #[derive(Debug, Clone, Copy)]
@@ -104,6 +103,25 @@ pub struct JsonlCollection<I, T> {
     inner: Arc<CollectionData<I, T>>,
     watch: watch::WatchTask,
 }
+
+/// Optional write policies for a watched collection.
+pub struct WritePolicy<T> {
+    /// Archive policy for inserts that exceed the file's count or byte limit.
+    pub rotation: Option<RotationPolicy<T>>,
+    /// Treat an equivalent confirmed record as a successful insert. Equivalent
+    /// records must share at least one index; pending records are not compared.
+    pub equivalent: Option<fn(&T, &T) -> bool>,
+}
+
+impl<T> Default for WritePolicy<T> {
+    fn default() -> Self {
+        Self {
+            rotation: None,
+            equivalent: None,
+        }
+    }
+}
+
 impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static> JsonlCollection<I, T> {
     /// Open with default options and wait for the initial load attempt.
     pub fn open<V: IntoIterator<Item = I>>(
@@ -144,6 +162,59 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             return Err(InsertError::Rejected("JSONL worker stopped".into()));
         }
         self.inner.enqueue(value)
+    }
+    /// Queue an edit of all confirmed matches. The edit runs on the writer
+    /// against the latest locked file, after any earlier queued writes.
+    /// Returning `None` leaves a record unchanged. Do not reenter the collection.
+    pub fn update(
+        &self,
+        index: I,
+        edit: impl Fn(&T) -> Option<T> + Send + Sync + 'static,
+    ) -> Result<UpdateReceipt, String>
+    where
+        T: Serialize,
+    {
+        if self.watch.stopped() {
+            return Err("JSONL worker stopped".into());
+        }
+        let validate = self.inner.validate;
+        let options = self.inner.options;
+        self.inner.enqueue_update(index, move |value| {
+            let Some(mut value) = edit(value) else { return Ok(None) };
+            validate(&mut value)?;
+            options.encode(&value).map(Some).map_err(|e| e.to_string())
+        })
+    }
+    /// Whether any writes are waiting for confirmation.
+    pub fn has_pending_writes(&self) -> bool {
+        !self.inner.state.read().pending.is_empty()
+    }
+    /// Wait at most `timeout` for a usable snapshot and for the queue to drain.
+    /// Reports write errors until a new batch is queued.
+    pub fn flush(&self, timeout: Duration) -> Result<(), String> {
+        let data = &self.inner;
+        let mut guard = data.progress.lock();
+        let wait = data.updated.wait_while_for(
+            &mut guard,
+            |_| {
+                let state = data.state.read();
+                !self.watch.stopped() && (!state.pending.is_empty() || state.load_error.is_some())
+            },
+            timeout,
+        );
+        let state = data.state.read();
+        if self.watch.stopped() {
+            Err("JSONL worker stopped".into())
+        } else if let Some(error) = &state.write_error {
+            Err(error.clone())
+        } else if wait.timed_out() {
+            Err(state
+                .load_error
+                .clone()
+                .unwrap_or_else(|| "JSONL flush timed out".into()))
+        } else {
+            Ok(())
+        }
     }
     /// Move matching entries to `destination` in file order and return the number moved.
     /// `predicate` sees current source positions; for example, `|e| e.metadata.line_index < 1000`.
@@ -215,11 +286,26 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         observe: Observer<I, T>,
         wait: bool,
     ) -> Result<Self, String> {
+        Self::start_with_policy(path, indexes, options, validate, observe, wait, WritePolicy::default())
+    }
+
+    /// Start a watched collection with record validation, a load observer, and write policies.
+    /// If `wait` is true, wait for the first load attempt, even if the file cannot be read.
+    /// Callbacks must not call back into this collection.
+    pub fn start_with_policy<V: IntoIterator<Item = I>>(
+        path: impl AsRef<Path>,
+        indexes: impl Fn(&T) -> V + Send + Sync + 'static,
+        options: CollectionOptions,
+        validate: Validator<T>,
+        observe: Observer<I, T>,
+        wait: bool,
+        policy: WritePolicy<T>,
+    ) -> Result<Self, String> {
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
         if path.file_name().is_none() || options.check_interval.is_zero() {
             return Err("expected a filename and positive refresh interval".into());
         }
-        let inner = Arc::new(CollectionData::new(path, indexes, validate, observe, options));
+        let inner = Arc::new(CollectionData::new(path, indexes, validate, observe, options, policy));
         let watch = watch::start(inner.clone(), options.check_interval, wait)?;
         Ok(Self { inner, watch })
     }
@@ -233,27 +319,33 @@ type Observer<I, T> = fn(&Snapshot<I, T>, &[JsonlEntry<T>], bool, bool);
 struct CollectionState<I, T> {
     snapshot: Snapshot<I, T>,
     load_error: Option<String>,
-    pending: std::collections::VecDeque<Pending>,
+    pending: std::collections::VecDeque<Pending<I, T>>,
+    pending_inserts: usize,
+    write_error: Option<String>,
     needs_separator: bool,
 }
 
-pub(crate) struct CollectionData<I, T> {
+struct CollectionData<I, T> {
     path: PathBuf,
     indexes: Box<Indexer<I, T>>,
     validate: Validator<T>,
     observe: Observer<I, T>,
     wake: Arc<tokio::sync::Notify>,
     file: Mutex<FileStamp>,
-    pub(crate) options: CollectionOptions,
+    options: CollectionOptions,
+    policy: WritePolicy<T>,
+    progress: Mutex<()>,
+    updated: Condvar,
     state: RwLock<CollectionState<I, T>>,
 }
 impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
-    pub(crate) fn new<V: IntoIterator<Item = I>>(
+    fn new<V: IntoIterator<Item = I>>(
         path: PathBuf,
         indexes: impl Fn(&T) -> V + Send + Sync + 'static,
         validate: Validator<T>,
         observe: Observer<I, T>,
         options: CollectionOptions,
+        policy: WritePolicy<T>,
     ) -> Self {
         Self {
             path,
@@ -263,24 +355,20 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             wake: Default::default(),
             file: Mutex::new(FileStamp::default()),
             options,
+            policy,
+            progress: Default::default(),
+            updated: Default::default(),
             state: RwLock::new(CollectionState {
                 pending: Default::default(),
+                pending_inserts: 0,
+                write_error: None,
                 needs_separator: false,
                 snapshot: Snapshot::default(),
                 load_error: Some("loading".into()),
             }),
         }
     }
-    pub(crate) fn check_line_size(&self, value: &T) -> Result<(), InsertError>
-    where
-        T: Serialize,
-    {
-        self.options.encode(value).map(|_| ())
-    }
-    pub(crate) fn reload(&self, force: bool) -> Result<(), String> {
-        self.refresh(&mut self.file.lock(), force)
-    }
-    pub(crate) fn read<R>(&self, f: impl FnOnce(&Snapshot<I, T>) -> R) -> Result<R, String> {
+    fn read<R>(&self, f: impl FnOnce(&Snapshot<I, T>) -> R) -> Result<R, String> {
         let state = self.state.read();
         match &state.load_error {
             Some(e) => Err(e.clone()),
@@ -290,27 +378,27 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
     fn last_position(&self) -> Option<RecordPosition> {
         let state = self.state.read();
         let entries = state.snapshot.entries();
-        entries[..entries.len() - state.pending.len()]
+        entries[..entries.len() - state.pending_inserts]
             .last()
             .map(|e| e.metadata)
     }
     fn refresh(&self, file: &mut FileStamp, force: bool) -> Result<(), String> {
-        self.reconcile(file, force, Vec::new())
+        self.reconcile(file, force, None)
     }
     fn reconcile(
         &self,
         file: &mut FileStamp,
         force: bool,
-        completed: Vec<Result<RecordPosition, InsertError>>,
+        completed: Option<Result<RecordPosition, InsertError>>,
     ) -> Result<(), String> {
         let full = force || self.state.read().load_error.is_some();
         let startup = file.initial_load();
         let update = file.read_changes(&self.path, self.options, self.last_position(), full, self.validate);
-        if completed.is_empty() && matches!(update, Ok(file::Update::Unchanged)) {
+        if completed.is_none() && matches!(update, Ok(file::Update::Unchanged)) {
             return Ok(());
         }
         let mut state = self.state.write();
-        let n = state.pending.len();
+        let n = state.pending_inserts;
         let mut tail = state.snapshot.detach_pending(n, &*self.indexes).into_iter();
         let loaded = match update {
             Ok(file::Update::Replace(entries)) => {
@@ -335,21 +423,41 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         };
         state.load_error = loaded.as_ref().err().cloned();
         state.needs_separator = file.needs_separator();
-        for result in completed {
-            let item = state.pending.pop_front().expect("pending insert");
+        if let Some(result) = completed {
+            let Some(Pending::Insert { done, .. }) = state.pending.pop_front() else {
+                unreachable!("completed insert must be the first queued write");
+            };
+            state.pending_inserts -= 1;
             tail.next();
-            let _ = item.done.send(result.and_then(|pos| {
+            let result = result.and_then(|pos| {
                 loaded
                     .as_ref()
                     .map(|_| pos)
                     .map_err(|e| InsertError::Unconfirmed(e.clone()))
-            }));
+            });
+            self.record_write_error(&mut state, &result);
+            let _ = done.send(result);
         }
         for mut entry in tail {
             entry.metadata = state.project(entry.metadata.byte_length);
             state.snapshot.push(entry, &*self.indexes);
         }
+        drop(state);
+        self.notify_progress();
         loaded
+    }
+
+    fn notify_progress(&self) {
+        let _guard = self.progress.lock();
+        self.updated.notify_all();
+    }
+
+    fn record_write_error<R, E: std::fmt::Display>(&self, state: &mut CollectionState<I, T>, result: &Result<R, E>) {
+        if let Err(error) = result {
+            let message = format!("JSONL write not confirmed for {}: {error}", self.path.display());
+            log::error!("{message}");
+            state.write_error = Some(message);
+        }
     }
 }
 
