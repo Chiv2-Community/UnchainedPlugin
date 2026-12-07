@@ -1205,6 +1205,20 @@ fn replacement_invalidates_old_positions() {
     assert!(c.get_one(&12).unwrap().is_none());
     assert_eq!(c.get_by_line(0).unwrap().unwrap().metadata.byte_length, 2);
 }
+
+#[cfg(unix)]
+#[test]
+fn queued_update_preserves_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    with_records(b"1\n", Default::default(), |c, path| {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o660)).unwrap();
+        assert_eq!(c.update(1, |_| Some(2)).unwrap().wait().unwrap(), 1);
+        assert_eq!(fs::read(path).unwrap(), b"2\n");
+        assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o660);
+    });
+}
+
 #[test]
 fn competing_collections_append_distinct_lines() {
     let dir = tempfile::tempdir().unwrap();
@@ -1249,6 +1263,43 @@ fn rotation_partitions_original_bytes(prefix: Option<&[u8]>, expected: &[u8]) {
         assert_eq!(fs::read(path).unwrap(), b"2\n4");
     });
 }
+
+#[cfg(unix)]
+#[test_case(false; "new archive")]
+#[test_case(true; "existing archive")]
+fn automatic_rotation_preserves_permissions(existing: bool) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    fs::write(&path, b"1\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).unwrap();
+    let (archive_mode, archive_bytes): (_, &[u8]) = if existing {
+        fs::write(&archive, b"0\n").unwrap();
+        fs::set_permissions(&archive, fs::Permissions::from_mode(0o640)).unwrap();
+        (0o640, b"0\n1\n")
+    } else {
+        let default = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        (mode(default.path()), b"1\n")
+    };
+
+    let c = with_rotation(
+        &path,
+        &archive,
+        CollectionOptions {
+            max_entries: 1,
+            ..Default::default()
+        },
+        1,
+    );
+    c.insert(2).unwrap().wait().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"2\n");
+    assert_eq!(fs::read(&archive).unwrap(), archive_bytes);
+    assert_eq!((mode(&path), mode(&archive)), (0o660, archive_mode));
+}
+
 #[test]
 fn rotation_reindexes_remaining_entries_before_returning() {
     with_records(b"1\n2\n3", Default::default(), |c, path| {

@@ -1,5 +1,5 @@
 use super::{
-    file::{copy_bytes, ends_with_newline, open_data_file, open_lock, sync_parent, FileIdentity},
+    file::{copy_bytes, ends_with_newline, open_data_file, open_lock, sync_parent, sync_replacement, FileIdentity},
     has_lock_suffix,
     pending::{check, position, Pending},
     CollectionData, FileStamp, JsonlCollection, JsonlEntry, RecordPosition, Snapshot,
@@ -266,16 +266,21 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         let source_parent = source.parent().unwrap();
         let dest_parent = dest.parent().unwrap();
         let input = File::open(source)?;
+        let source_meta = input.metadata()?;
         let mut archive = NamedTempFile::new_in(dest_parent)?;
-        if let Some(mut old) = open_data_file(dest)? {
-            if FileIdentity::of(&input, &input.metadata()?)? == FileIdentity::of(&old, &old.metadata()?)? {
+        let archive_meta = if let Some(mut old) = open_data_file(dest)? {
+            let meta = old.metadata()?;
+            if FileIdentity::of(&input, &source_meta)? == FileIdentity::of(&old, &meta)? {
                 return Err(io::Error::other("source and destination refer to the same file").into());
             }
             let end = io::copy(&mut old, &mut archive)?;
             if !ends_with_newline(&mut old, end)? {
                 archive.write_all(b"\n")?;
             }
-        }
+            Some(meta)
+        } else {
+            None
+        };
         let mut input = BufReader::new(input);
         // Keep archive order (expired, then prefix); partition the source in file order.
         let unterminated = stamp.needs_separator().then(|| self.last_position()).flatten();
@@ -303,8 +308,8 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         }
         io::copy(&mut input, &mut retained)?;
         drop(input);
-        archive.as_file().sync_all()?;
-        retained.as_file().sync_all()?;
+        sync_replacement(archive.as_file(), archive_meta.as_ref())?;
+        sync_replacement(retained.as_file(), Some(&source_meta))?;
         archive.persist(dest).map_err(|e| e.error)?;
         let finish = || -> Result<(), RotateError> {
             sync_parent(dest_parent).map_err(RotateError::Archived)?;
