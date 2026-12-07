@@ -38,12 +38,12 @@ pub(crate) unsafe fn pre_login_detour(
         .and_then(|addr| peer_address::parse_ip(&addr));
     #[cfg(feature = "server_registration")]
     let admission = if cli_args().no_validate_players {
-        bans::check(None, peer)
+        bans::check_peer(peer)
     } else {
         unsafe { super::validated_identity::check_admission(options, AdmissionCheck::Verify, peer) }.map(|_| ())
     };
     #[cfg(not(feature = "server_registration"))]
-    let admission = bans::check(None, peer);
+    let admission = bans::check_peer(peer);
     if let Err(reason) = admission {
         super::report_rejection("PreLogin", &reason, unsafe { error_message.as_mut() });
         return;
@@ -64,7 +64,7 @@ unsafe fn login_detour(
 ) -> *mut APlayerController {
     let network_player = unsafe { UNetConnection::from_ptr(player) }.is_some();
     if network_player && cli_args().is_server() && cli_args().no_validate_players {
-        if let Err(reason) = bans::check(None, unsafe { peer_address::connection_ip(player) }) {
+        if let Err(reason) = bans::check_peer(unsafe { peer_address::connection_ip(player) }) {
             super::report_rejection("Login", &reason, unsafe { error.as_mut() });
             return std::ptr::null_mut();
         }

@@ -1,9 +1,6 @@
 //! Administration command entrypoints.
 //! Dispatch must authorize the moderator before executing a ban command.
-use crate::unchained::features::administration::ban_lists::{
-    model::{Ban, BanKey, BanType, Identity},
-    BanStore,
-};
+use crate::unchained::features::administration::{Ban, BanKey, BanStore, BanType, Identity};
 use chrono::Utc;
 use clap::Parser;
 use std::{net::IpAddr, num::NonZeroU32};
@@ -261,17 +258,17 @@ impl HostModeration {
     #[cfg(feature = "cli_commands")]
     pub(crate) fn run(args: Vec<String>) -> Result<String, String> {
         let command = Self::try_parse_from(std::iter::once("admin".into()).chain(args)).map_err(|e| e.to_string())?;
-        use crate::unchained::features::administration::{ban_lists::render, bans::with_store};
+        use crate::unchained::features::administration::{bans::with_store, details, history, summary};
         match command {
             Self::History(cmd) => {
                 let query = cmd.query()?;
-                return Ok(render::history(&with_store(BanStore::snapshot)?, &query));
+                return Ok(history(&with_store(BanStore::snapshot)?, &query));
             }
             Self::Details(cmd) => {
                 let query = cmd.query()?;
-                return Ok(render::details(&with_store(BanStore::snapshot)?, &query, Utc::now()));
+                return Ok(details(&with_store(BanStore::snapshot)?, &query, Utc::now()));
             }
-            Self::List => return Ok(render::summary(&with_store(BanStore::snapshot)?, Utc::now())),
+            Self::List => return Ok(summary(&with_store(BanStore::snapshot)?, Utc::now())),
             Self::Ban(cmd) => with_store(|store| cmd.execute(store, Identity::console()))?,
             Self::Unban(cmd) => with_store(|store| cmd.execute(store, Identity::console()))?,
         }
@@ -292,7 +289,7 @@ mod tests {
     }
 
     fn store(dir: &tempfile::TempDir) -> BanStore {
-        crate::unchained::features::administration::ban_lists::open(dir.path().join("bans.json"), Duration::from_secs(300)).unwrap()
+        crate::unchained::features::administration::open_test_store(dir.path().join("bans.json"), Duration::from_secs(300)).unwrap()
     }
 
     #[test_case("PERMANENT", Ok(None); "permanent is case insensitive")]

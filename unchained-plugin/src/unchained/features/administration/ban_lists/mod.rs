@@ -1,17 +1,20 @@
 //! Shared host-local account and IP bans. Game-thread calls perform no filesystem I/O.
 use crate::unchained::tools::jsonl_collection::{self as jsonl, JsonlEntry, Snapshot};
-pub mod model;
+mod model;
 #[cfg_attr(
     not(feature = "cli_commands"),
     allow(dead_code, reason = "Shared console report renderers")
 )]
-pub mod render;
+mod render;
 #[cfg(test)]
 mod tests;
 
 use chrono::{DateTime, Utc};
 use itertools::Itertools;
-use model::{Ban, BanKey, Change, ForcedExpiration, Identity};
+pub(crate) use model::{Ban, BanKey, BanType, Identity};
+use model::{Change, ForcedExpiration};
+#[cfg(feature = "cli_commands")]
+pub(crate) use render::{details, history, summary};
 
 use parking_lot::{Condvar, Mutex};
 use std::{
@@ -31,7 +34,7 @@ pub const NAME: &str = "ban-list.jsonl";
 fn log_ban_changes(old: &Snapshot<BanKey, Ban>, incoming: &[JsonlEntry<Ban>], replace: bool, startup: bool) {
     let bans = incoming.iter().map(|entry| &entry.value);
     if startup {
-        let players = bans.filter_map(|ban| ban.indexes().next()).unique().count();
+        let players = bans.filter_map(|ban| ban.offender.player_key()).unique().count();
         sinfo!("Loaded {} ban records for {players} unique players", incoming.len());
     } else if replace {
         old.additions(bans, Ban::record_id).for_each(log_added);
