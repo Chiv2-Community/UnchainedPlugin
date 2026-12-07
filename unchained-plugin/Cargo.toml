@@ -56,13 +56,16 @@ config_overrides_verbose_hooks = [] # print (config_override) hook triggers to c
 map_profiles = [] # ini-overrides: replace the map-indices layer with map-profiles looked up from unchained.yaml
 cli_commands = [] # process commands from plugin windows
 rcon_commands = [] # process commands from rcon
-server_registration = ["unchained-sdk/server_registration", "a2s", "backon", "tokio"] # register server with backend
+server_registration = ["unchained-sdk/server_registration", "a2s", "backon"] # register server with backend
 mod_management = [] # info about mod markers and actors
-discord_integration = [ "tokio", "crossbeam-channel", "serenity", "discord-http" ]
+discord_integration = [ "crossbeam-channel", "serenity", "discord-http" ]
 move-autonomous-desync = ["unchained-sdk/move-autonomous-desync"]
 loading_screen_texture_fallback = [] # GetDataForMap: if no config is injected/found, patch only the texture FName
 
 [dependencies]
+tempfile.workspace = true
+notify.workspace = true
+serde-jsonlines.workspace = true
 tabled.workspace = true
 unchained-log4rs.workspace = true
 unchained-sdk.workspace = true
@@ -126,7 +129,7 @@ windows = { workspace = true, features = ["Win32_Foundation",
             "Win32_System_Memory",
             "Win32_System_ProcessStatus",
             ]}
-tokio = { workspace = true, optional = true }
+tokio.workspace = true
 tokio-util = { workspace = true }
 serenity = { workspace = true, optional = true }
 discord-http = { workspace = true, optional = true }
@@ -138,6 +141,9 @@ crc32c = { workspace = true }
 strum = { workspace = true }
 emojis = { workspace = true }
 unicode-segmentation = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+winapi-util.workspace = true
 
 [dev-dependencies]
 log4rs.workspace = true
