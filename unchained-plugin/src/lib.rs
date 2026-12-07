@@ -28,6 +28,12 @@ use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
 use windows::Win32::System::Threading::{CreateThread, THREAD_CREATION_FLAGS};
 
+use crate::unchained::events::models::{ChatSource, ChatType, GameChatMessage};
+use crate::unchained::events::models::GameEvent::GameChatMessageEvent;
+use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
+use crate::unchained::features::discord::DiscordConfig;
+use crate::unchained::features::events::EVENT_SYSTEM;
+
 #[no_mangle]
 #[allow(non_snake_case)]
 pub unsafe extern "system" fn DllMain(
@@ -63,6 +69,91 @@ pub unsafe extern "system" fn DllMain(
         _ => (),
     }
     1
+}
+
+pub fn world_init() {
+    #[cfg(feature="rcon_commands")]
+    thread::spawn(|| {
+        handle_rcon();
+    });
+
+    let args = &cli_args();
+    sinfo!("Server: {}, Discord: {}", args.is_server(), args.discord_enabled());
+
+    #[cfg(all(feature="server_registration", not(feature="mod_management")))]
+    start_server_registration(Vec::new(), Vec::new());
+
+    // Mod manager requires world
+    while globals().world().is_none() {
+        thread::sleep(Duration::from_millis(500));
+    }
+
+    {
+        TOKIO_RUNTIME.spawn(async move {
+            let _ = features::events::initialize_subscribers().await;
+
+            EVENT_SYSTEM.game_event_publisher.publish(GameChatMessageEvent(GameChatMessage {
+                chat_source: ChatSource::Console(ChatType::Global),
+                sender: "Server".to_string(),
+                message: "Initialized Event System".to_string(),
+            }));
+
+            if let Some(bot_token) = cli_args().discord_bot_token.clone() {
+                let _discord_config = features::discord::initialize_discord_system(DiscordConfig {
+                    bot_token,
+                    dashboard_channel_id: cli_args().discord_dashboard_channel_id.map(ChannelId::new),
+                    general_chat_channel_id: cli_args().discord_general_channel_id.map(ChannelId::new),
+                    admin_notification_channel_id: cli_args().discord_admin_channel_id.map(ChannelId::new),
+                    event_log_channel_id: cli_args().discord_event_log_channel_id.map(ChannelId::new),
+                    admin_role_id: cli_args().discord_admin_role_id,
+                    mention_on_admin: cli_args().discord_mention_admins,
+                });
+
+                EVENT_SYSTEM.game_event_publisher.publish(GameChatMessageEvent(GameChatMessage {
+                    chat_source: ChatSource::Console(ChatType::Global),
+                    sender: "Server".to_string(),
+                    message: "Initialized Discord Event Handler System".to_string(),
+                }));
+            }
+
+        });
+    }
+
+    #[cfg(feature="mod_management")]
+    {
+        thread::sleep(Duration::from_millis(200));
+        use crate::unchained::features::mod_management::ModManager;
+
+        let mm = Arc::new(ModManager::new());
+        let mut global_mm = globals().mod_manager.lock().unwrap();
+        *global_mm = Some(Arc::clone(&mm));
+        drop(global_mm);
+
+        // Server fallback: register every mod asset into the Asset Registry once.
+        // The primary trigger is LoadFrontEndMap (fires after the paks are
+        // mounted, on both client and server); this covers the case where a
+        // dedicated server never loads the frontend. The sync registration must
+        // run on the game thread, and the helper's one-shot guard makes it
+        // idempotent regardless of which site fires first.
+        // Jobs run in queue order, so this is queued before the mod scan below:
+        // the scan must see the markers this registers.
+        use crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread;
+        run_on_game_thread(|| {
+            crate::unchained::features::mod_maps::auto_register_all_assets();
+        });
+
+        run_on_game_thread(move || {
+            sinfo!("Mod scans in progress");
+            mm.scan_asset_registry();
+            mm.update_save_game();
+            sinfo!("Started mod manager");
+            #[cfg(feature="server_registration")]
+            start_server_registration(
+                mm.get_available().into_values().collect(),
+                mm.get_active_mod_metadata(),
+            );
+        });
+    }
 }
 
 unsafe extern "system" fn main_thread_adapter(info: *mut std::ffi::c_void) -> u32 {
@@ -107,12 +198,6 @@ fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
     RuntimeStartup::install_callback(callback);
     sinfo!("Applied patches and hooks in preinit");
 }
-
-use crate::unchained::events::models::{ChatSource, ChatType, GameChatMessage};
-use crate::unchained::events::models::GameEvent::GameChatMessageEvent;
-use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
-use crate::unchained::features::discord::DiscordConfig;
-use crate::unchained::features::events::EVENT_SYSTEM;
 
 fn preinit_rustlib() -> BuildInfo {
     // Select output before any console allocation, color configuration, or banner.
@@ -281,47 +366,6 @@ impl RuntimeStartup {
     }
 }
 
-#[cfg(test)]
-mod runtime_startup_tests {
-    use super::{RuntimeStartup, StartupStatus};
-
-    #[test]
-    fn becomes_ready_in_either_order() {
-        let startup = RuntimeStartup::new();
-        assert!(startup.record_map_seen());
-        assert_eq!(startup.status(), StartupStatus::WaitingForNative);
-        assert!(!startup.status().native_ready());
-        startup.record_native_result(true);
-        assert_eq!(startup.status(), StartupStatus::Ready);
-        assert!(!startup.record_map_seen());
-
-        let startup = RuntimeStartup::new();
-        startup.record_native_result(true);
-        assert_eq!(startup.status(), StartupStatus::WaitingForMap);
-        assert!(startup.status().native_ready());
-        assert!(startup.record_map_seen());
-        assert_eq!(startup.status(), StartupStatus::Ready);
-        startup.record_native_result(false);
-        assert_eq!(startup.status(), StartupStatus::Ready);
-    }
-
-    #[test]
-    fn failure_is_terminal_before_or_after_the_map_signal() {
-        for map_seen in [false, true] {
-            let startup = RuntimeStartup::new();
-            if map_seen {
-                startup.record_map_seen();
-            }
-            startup.record_native_result(false);
-            assert_eq!(startup.status(), StartupStatus::Failed);
-            assert!(!startup.record_map_seen());
-            startup.record_native_result(true);
-            assert_eq!(startup.status(), StartupStatus::Failed);
-            assert!(!startup.status().native_ready());
-        }
-    }
-}
-
 fn postinit_rustlib() {
     let _ = *crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
     if cli_args().is_server() {
@@ -399,87 +443,43 @@ fn start_server_registration(all_mods: Vec<features::Mod>, active_mods: Vec<feat
     sinfo!("Started server registration manager");
 }
 
-pub fn world_init() {
-    #[cfg(feature="rcon_commands")]
-    thread::spawn(|| {
-        handle_rcon();
-    });
+#[cfg(test)]
+mod runtime_startup_tests {
+    use super::{RuntimeStartup, StartupStatus};
 
-    let args = &cli_args();
-    sinfo!("Server: {}, Discord: {}", args.is_server(), args.discord_enabled());
+    #[test]
+    fn becomes_ready_in_either_order() {
+        let startup = RuntimeStartup::new();
+        assert!(startup.record_map_seen());
+        assert_eq!(startup.status(), StartupStatus::WaitingForNative);
+        assert!(!startup.status().native_ready());
+        startup.record_native_result(true);
+        assert_eq!(startup.status(), StartupStatus::Ready);
+        assert!(!startup.record_map_seen());
 
-    #[cfg(all(feature="server_registration", not(feature="mod_management")))]
-    start_server_registration(Vec::new(), Vec::new());
-
-    // Mod manager requires world
-    while globals().world().is_none() {
-        thread::sleep(Duration::from_millis(500));
+        let startup = RuntimeStartup::new();
+        startup.record_native_result(true);
+        assert_eq!(startup.status(), StartupStatus::WaitingForMap);
+        assert!(startup.status().native_ready());
+        assert!(startup.record_map_seen());
+        assert_eq!(startup.status(), StartupStatus::Ready);
+        startup.record_native_result(false);
+        assert_eq!(startup.status(), StartupStatus::Ready);
     }
 
-    {
-        TOKIO_RUNTIME.spawn(async move {
-            let _ = features::events::initialize_subscribers().await;
-
-            EVENT_SYSTEM.game_event_publisher.publish(GameChatMessageEvent(GameChatMessage {
-                chat_source: ChatSource::Console(ChatType::Global),
-                sender: "Server".to_string(),
-                message: "Initialized Event System".to_string(),
-            }));
-
-            if let Some(bot_token) = cli_args().discord_bot_token.clone() {
-                let _discord_config = features::discord::initialize_discord_system(DiscordConfig {
-                    bot_token,
-                    dashboard_channel_id: cli_args().discord_dashboard_channel_id.map(ChannelId::new),
-                    general_chat_channel_id: cli_args().discord_general_channel_id.map(ChannelId::new),
-                    admin_notification_channel_id: cli_args().discord_admin_channel_id.map(ChannelId::new),
-                    event_log_channel_id: cli_args().discord_event_log_channel_id.map(ChannelId::new),
-                    admin_role_id: cli_args().discord_admin_role_id,
-                    mention_on_admin: cli_args().discord_mention_admins,
-                });
-
-                EVENT_SYSTEM.game_event_publisher.publish(GameChatMessageEvent(GameChatMessage {
-                    chat_source: ChatSource::Console(ChatType::Global),
-                    sender: "Server".to_string(),
-                    message: "Initialized Discord Event Handler System".to_string(),
-                }));
+    #[test]
+    fn failure_is_terminal_before_or_after_the_map_signal() {
+        for map_seen in [false, true] {
+            let startup = RuntimeStartup::new();
+            if map_seen {
+                startup.record_map_seen();
             }
-
-        });
-    }
-    
-    #[cfg(feature="mod_management")]
-    {
-        thread::sleep(Duration::from_millis(200));
-        use crate::unchained::features::mod_management::ModManager;
-
-        let mm = Arc::new(ModManager::new());
-        let mut global_mm = globals().mod_manager.lock().unwrap();
-        *global_mm = Some(Arc::clone(&mm));
-        drop(global_mm);
-
-        // Server fallback: register every mod asset into the Asset Registry once.
-        // The primary trigger is LoadFrontEndMap (fires after the paks are
-        // mounted, on both client and server); this covers the case where a
-        // dedicated server never loads the frontend. The sync registration must
-        // run on the game thread, and the helper's one-shot guard makes it
-        // idempotent regardless of which site fires first.
-        // Jobs run in queue order, so this is queued before the mod scan below:
-        // the scan must see the markers this registers.
-        use crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread;
-        run_on_game_thread(|| {
-            crate::unchained::features::mod_maps::auto_register_all_assets();
-        });
-
-        run_on_game_thread(move || {
-            sinfo!("Mod scans in progress");
-            mm.scan_asset_registry();
-            mm.update_save_game();
-            sinfo!("Started mod manager");
-            #[cfg(feature="server_registration")]
-            start_server_registration(
-                mm.get_available().into_values().collect(),
-                mm.get_active_mod_metadata(),
-            );
-        });
+            startup.record_native_result(false);
+            assert_eq!(startup.status(), StartupStatus::Failed);
+            assert!(!startup.record_map_seen());
+            startup.record_native_result(true);
+            assert_eq!(startup.status(), StartupStatus::Failed);
+            assert!(!startup.status().native_ready());
+        }
     }
 }

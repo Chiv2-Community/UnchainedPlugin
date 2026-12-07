@@ -1,11 +1,5 @@
 use super::model::Ban;
 
-fn cell(text: &str) -> String {
-    text.replace(char::is_control, " ")
-}
-fn value(text: Option<&str>) -> String {
-    text.filter(|s| !s.is_empty()).map(cell).unwrap_or_else(|| "-".into())
-}
 pub(super) fn ban_added(ban: &Ban) -> String {
     let offender = &ban.offender;
     let ip = offender.ip_address.map(|ip| ip.to_string());
@@ -32,6 +26,15 @@ pub(super) fn ban_added(ban: &Ban) -> String {
     message
 }
 
+pub(super) fn denial_message(reason: Option<&str>) -> String {
+    const BANNED: &str = "You are banned from this server.";
+    let reason = cell(reason.unwrap_or_default());
+    match reason.trim() {
+        "" => BANNED.into(),
+        reason => format!("{BANNED} Reason: {reason}"),
+    }
+}
+
 fn duration(ban: &Ban) -> String {
     match ban.expiration {
         None => "Permanent".into(),
@@ -43,11 +46,9 @@ fn duration(ban: &Ban) -> String {
     }
 }
 
-pub(super) fn denial_message(reason: Option<&str>) -> String {
-    const BANNED: &str = "You are banned from this server.";
-    let reason = cell(reason.unwrap_or_default());
-    match reason.trim() {
-        "" => BANNED.into(),
-        reason => format!("{BANNED} Reason: {reason}"),
-    }
+fn cell(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+fn value(text: Option<&str>) -> String {
+    text.filter(|s| !s.is_empty()).map(cell).unwrap_or_else(|| "-".into())
 }

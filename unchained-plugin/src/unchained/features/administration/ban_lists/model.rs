@@ -18,23 +18,6 @@ pub enum BanKey {
     Ip(IpAddr),
 }
 
-impl BanKey {
-    /// An audit identity can locate a record without being its enforcement target.
-    pub(super) fn enforces(&self, kind: BanType) -> bool {
-        matches!(
-            (self, kind),
-            (Self::Playfab(_), BanType::Account) | (Self::Ip(_), BanType::Ip)
-        )
-    }
-    pub fn playfab(id: &str) -> Result<Self, &'static str> {
-        playfab_id::normalize(id).map(Self::Playfab)
-    }
-
-    pub fn ip(ip: IpAddr) -> Self {
-        Self::Ip(ip.to_canonical())
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Identity {
@@ -54,16 +37,6 @@ pub struct ForcedExpiration {
     pub reason: Option<String>,
 }
 
-impl ForcedExpiration {
-    pub(super) fn normalize(&mut self) -> Result<(), &'static str> {
-        self.expired_by.normalize()?;
-        if self.reason.as_ref().is_some_and(|reason| reason.len() > 4096) {
-            return Err("unban reason exceeds limit");
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ban {
@@ -80,6 +53,33 @@ pub struct Ban {
     pub ban_duration: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forced_expiration: Option<ForcedExpiration>,
+}
+
+impl BanKey {
+    /// An audit identity can locate a record without being its enforcement target.
+    pub(super) fn enforces(&self, kind: BanType) -> bool {
+        matches!(
+            (self, kind),
+            (Self::Playfab(_), BanType::Account) | (Self::Ip(_), BanType::Ip)
+        )
+    }
+    pub fn playfab(id: &str) -> Result<Self, &'static str> {
+        playfab_id::normalize(id).map(Self::Playfab)
+    }
+
+    pub fn ip(ip: IpAddr) -> Self {
+        Self::Ip(ip.to_canonical())
+    }
+}
+
+impl ForcedExpiration {
+    pub(super) fn normalize(&mut self) -> Result<(), &'static str> {
+        self.expired_by.normalize()?;
+        if self.reason.as_ref().is_some_and(|reason| reason.len() > 4096) {
+            return Err("unban reason exceeds limit");
+        }
+        Ok(())
+    }
 }
 
 impl Identity {

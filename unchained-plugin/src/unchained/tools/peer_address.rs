@@ -2,14 +2,6 @@
 use std::net::{IpAddr, SocketAddr};
 use unchained_sdk::Chivalry2::Engine::{FString, UIpConnection, UObjectType, UPlayer};
 
-fn parse_ip(address: &str) -> Option<IpAddr> {
-    address
-        .parse::<IpAddr>()
-        .ok()
-        .or_else(|| address.parse::<SocketAddr>().ok().map(|addr| addr.ip()))
-        .map(|ip| ip.to_canonical())
-}
-
 /// # Safety
 /// A non-null address must point to the live PreLogin address string.
 pub(crate) unsafe fn prelogin_ip(address: *const FString) -> Option<IpAddr> {
@@ -20,6 +12,14 @@ pub(crate) unsafe fn prelogin_ip(address: *const FString) -> Option<IpAddr> {
 pub(crate) unsafe fn connection_ip(player: *mut UPlayer) -> Option<IpAddr> {
     let connection = unsafe { UIpConnection::from_ptr(player) }?;
     parse_ip(&unsafe { connection.remote_addr.as_ref()?.to_native_string(false) })
+}
+
+fn parse_ip(address: &str) -> Option<IpAddr> {
+    address
+        .parse::<IpAddr>()
+        .ok()
+        .or_else(|| address.parse::<SocketAddr>().ok().map(|addr| addr.ip()))
+        .map(|ip| ip.to_canonical())
 }
 
 #[cfg(test)]

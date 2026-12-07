@@ -50,6 +50,45 @@ pub(crate) unsafe fn pre_login_detour(
     unsafe { this.PreLogin(options, address, unique_id, error_message) };
 }
 
+#[unchained_macros_core::bind_func_detour(ATBLGameMode::Logout)]
+pub(crate) unsafe fn logout_detour(this: *mut ATBLGameMode, exiting_player: *mut AController) {
+    let this_ptr = this;
+    strace!(
+        "Logout hook triggered this_ptr={:?}, exiting_player={:?}",
+        this_ptr,
+        exiting_player
+    );
+
+    if globals().world() == None {
+        swarn!("globals.world is None; skipping leave event");
+        return unsafe { this_ptr.Logout(exiting_player) };
+    }
+
+    let leave_name = match resolve_player_name_from_controller(exiting_player) {
+        Ok(None) => {
+            swarn!("Player is a bot; skipping leave event");
+            return unsafe { this_ptr.Logout(exiting_player) };
+        }
+        Ok(Some(name)) => {
+            sdebug!("Resolved logout player name '{}'", name);
+            name
+        }
+        Err(error) => {
+            swarn!("{}. Publishing placeholder LeaveEvent.", error.as_str());
+            "Unknown (logout name unavailable)".to_string()
+        }
+    };
+
+    unsafe {
+        this_ptr.Logout(exiting_player);
+    }
+
+    sinfo!("Player '{}' left", leave_name);
+    EVENT_SYSTEM
+        .game_event_publisher
+        .publish(GameEvent::LeaveEvent(Leave { name: leave_name }));
+}
+
 #[unchained_macros_core::bind_func_detour(AGameModeBase::Login)]
 unsafe fn login_detour(
     mode: *mut AGameModeBase,
@@ -93,45 +132,6 @@ unsafe fn login_detour(
             .publish(GameEvent::JoinEvent(Join { name: display_name }));
     }
     controller
-}
-
-#[unchained_macros_core::bind_func_detour(ATBLGameMode::Logout)]
-pub(crate) unsafe fn logout_detour(this: *mut ATBLGameMode, exiting_player: *mut AController) {
-    let this_ptr = this;
-    strace!(
-        "Logout hook triggered this_ptr={:?}, exiting_player={:?}",
-        this_ptr,
-        exiting_player
-    );
-
-    if globals().world() == None {
-        swarn!("globals.world is None; skipping leave event");
-        return unsafe { this_ptr.Logout(exiting_player) };
-    }
-
-    let leave_name = match resolve_player_name_from_controller(exiting_player) {
-        Ok(None) => {
-            swarn!("Player is a bot; skipping leave event");
-            return unsafe { this_ptr.Logout(exiting_player) };
-        }
-        Ok(Some(name)) => {
-            sdebug!("Resolved logout player name '{}'", name);
-            name
-        }
-        Err(error) => {
-            swarn!("{}. Publishing placeholder LeaveEvent.", error.as_str());
-            "Unknown (logout name unavailable)".to_string()
-        }
-    };
-
-    unsafe {
-        this_ptr.Logout(exiting_player);
-    }
-
-    sinfo!("Player '{}' left", leave_name);
-    EVENT_SYSTEM
-        .game_event_publisher
-        .publish(GameEvent::LeaveEvent(Leave { name: leave_name }));
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -50,6 +50,30 @@ pub(super) unsafe fn authorize_login(
     controller
 }
 
+pub(super) unsafe fn check_admission(options: *const FString, phase: AdmissionCheck, peer: Option<std::net::IpAddr>) -> Result<VerifiedAccount, String> {
+    use crate::unchained::features::administration::bans;
+    use server_browser_client_sdk::admission::AdmissionError;
+    let options = unsafe { options.as_ref() }
+        .ok_or("Missing login options")?
+        .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
+        .map_err(|_| "Unable to read login options")?;
+    let url = unsafe { TravelUrl::parse(&options) }.ok_or_else(|| server::rejection(AdmissionError::Rejected))?;
+    let fields = AdmissionFields {
+        account: unsafe { url.playfab_id() }.map_err(server::rejection)?,
+        ticket: unsafe { url.ticket() }.map_err(server::rejection)?,
+    };
+    let registration = globals().registration.lock().map_err(|_| AUTH_UNAVAILABLE)?;
+    let lease = registration
+        .as_ref()
+        .ok_or(AUTH_UNAVAILABLE)?
+        .admissions()
+        .map_err(|_| AUTH_UNAVAILABLE)?;
+    let account = server::check(fields, lease, phase)?;
+    drop(registration);
+    bans::check_verified(&account, peer)?;
+    Ok(account)
+}
+
 #[unchained_macros_core::bind_func_detour(AGameMode::FindInactivePlayer, || !cli_args().no_validate_players)]
 unsafe fn restore_same_account(mode: *mut AGameMode, controller: *mut APlayerController) -> bool {
     if unsafe { controller.cast::<AActor>().GetNetConnection() }.is_null() {
@@ -158,30 +182,6 @@ unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result
         .ok_or("PlayFab identity interface unavailable")?;
     unsafe { identity.create_playfab_player_id(account.as_str()) }
         .ok_or_else(|| "Unable to create verified PlayFab identity".into())
-}
-
-pub(super) unsafe fn check_admission(options: *const FString, phase: AdmissionCheck, peer: Option<std::net::IpAddr>) -> Result<VerifiedAccount, String> {
-    use crate::unchained::features::administration::bans;
-    use server_browser_client_sdk::admission::AdmissionError;
-    let options = unsafe { options.as_ref() }
-        .ok_or("Missing login options")?
-        .copy_to_string_bounded(JOIN_OPTIONS_STORAGE_LIMIT)
-        .map_err(|_| "Unable to read login options")?;
-    let url = unsafe { TravelUrl::parse(&options) }.ok_or_else(|| server::rejection(AdmissionError::Rejected))?;
-    let fields = AdmissionFields {
-        account: unsafe { url.playfab_id() }.map_err(server::rejection)?,
-        ticket: unsafe { url.ticket() }.map_err(server::rejection)?,
-    };
-    let registration = globals().registration.lock().map_err(|_| AUTH_UNAVAILABLE)?;
-    let lease = registration
-        .as_ref()
-        .ok_or(AUTH_UNAVAILABLE)?
-        .admissions()
-        .map_err(|_| AUTH_UNAVAILABLE)?;
-    let account = server::check(fields, lease, phase)?;
-    drop(registration);
-    bans::check_verified(&account, peer)?;
-    Ok(account)
 }
 
 unsafe fn assign_verified_identity(

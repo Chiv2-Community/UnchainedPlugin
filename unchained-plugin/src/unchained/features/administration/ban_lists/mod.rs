@@ -1,44 +1,12 @@
 //! Shared host-local account and IP bans. Admission performs no filesystem I/O.
 mod model;
 mod render;
-#[cfg(test)]
-mod tests;
-
 use crate::unchained::tools::jsonl_collection::{CollectionOptions, JsonlCollection, JsonlEntry, Snapshot};
 use chrono::{DateTime, Utc};
 use model::{Ban, BanKey};
 use std::{collections::HashSet, net::IpAddr, path::PathBuf, time::Duration};
 
 pub const NAME: &str = "ban-list.jsonl";
-fn log_ban_changes(old: &Snapshot<BanKey, Ban>, incoming: &[JsonlEntry<Ban>], replace: bool, startup: bool) {
-    let bans = incoming.iter().map(|entry| &entry.value);
-    if startup {
-        let players = unique_player_count(bans);
-        sinfo!("Loaded {} ban records for {players} unique players", incoming.len());
-    } else if replace {
-        old.additions(bans, Ban::record_id).for_each(log_added);
-    } else {
-        bans.for_each(log_added);
-    }
-}
-
-fn unique_player_count<'a>(bans: impl Iterator<Item = &'a Ban>) -> usize {
-    let mut accounts = HashSet::new();
-    let mut addresses = HashSet::new();
-    for ban in bans {
-        if let Some(id) = ban.offender.playfab_id.as_deref() {
-            accounts.insert(id);
-        } else if let Some(ip) = ban.offender.ip_address {
-            addresses.insert(ip.to_canonical());
-        }
-    }
-    accounts.len() + addresses.len()
-}
-
-fn log_added(ban: &Ban) {
-    sinfo!("{}", render::ban_added(ban));
-}
-
 pub(super) type BanStore = JsonlCollection<BanKey, Ban>;
 
 pub(super) fn open(path: PathBuf, interval: Duration) -> Result<BanStore, String> {
@@ -68,4 +36,36 @@ pub(super) fn denial_message(
                     .map(|ban| render::denial_message(ban.reason.as_deref()))
             })
     })
+}
+
+#[cfg(test)]
+mod tests;
+
+fn log_ban_changes(old: &Snapshot<BanKey, Ban>, incoming: &[JsonlEntry<Ban>], replace: bool, startup: bool) {
+    let bans = incoming.iter().map(|entry| &entry.value);
+    if startup {
+        let players = unique_player_count(bans);
+        sinfo!("Loaded {} ban records for {players} unique players", incoming.len());
+    } else if replace {
+        old.additions(bans, Ban::record_id).for_each(log_added);
+    } else {
+        bans.for_each(log_added);
+    }
+}
+
+fn unique_player_count<'a>(bans: impl Iterator<Item = &'a Ban>) -> usize {
+    let mut accounts = HashSet::new();
+    let mut addresses = HashSet::new();
+    for ban in bans {
+        if let Some(id) = ban.offender.playfab_id.as_deref() {
+            accounts.insert(id);
+        } else if let Some(ip) = ban.offender.ip_address {
+            addresses.insert(ip.to_canonical());
+        }
+    }
+    accounts.len() + addresses.len()
+}
+
+fn log_added(ban: &Ban) {
+    sinfo!("{}", render::ban_added(ban));
 }
