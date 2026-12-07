@@ -40,6 +40,8 @@ pub enum ConsoleRoute {
     Ignore,
     /// Forward the line verbatim to the native engine console.
     Native(String),
+    /// Local server stdin only. RCON also uses CommandSource::ServerConsole.
+    HostModeration(Vec<String>),
     /// Publish a plugin command request.
     Command { name: String, args: Vec<String> },
 }
@@ -67,7 +69,9 @@ pub fn route_console_line(
         return ConsoleRoute::Ignore;
     };
     let name = first.to_lowercase();
-    if name == "help" {
+    if is_server && crate::unchained::modules::administration::HostModeration::recognizes(&name) {
+        ConsoleRoute::HostModeration(std::iter::once(name).chain(parts.into_iter().skip(1)).collect())
+    } else if name == "help" {
         ConsoleRoute::Command { name: "help".to_string(), args: parts[1..].to_vec() }
     } else if is_plugin_command(&name) {
         ConsoleRoute::Command { name: first.clone(), args: parts[1..].to_vec() }
@@ -104,6 +108,12 @@ pub fn spawn_cli_handler() {
 
             match route_console_line(&buffer, crate::cli_args().is_server(), is_plugin_command) {
                 ConsoleRoute::Ignore => {}
+                ConsoleRoute::HostModeration(args) => {
+                    match crate::unchained::modules::administration::HostModeration::run(args) {
+                        Ok(message) => sinfo!("{message}"),
+                        Err(error) => swarn!("{error}"),
+                    }
+                }
                 ConsoleRoute::Native(line) => NATIVE_COMMAND_QUEUE.lock().unwrap().push(line),
                 ConsoleRoute::Command { name, args } => {
                     EVENT_SYSTEM.game_event_publisher.publish(GameEvent::CommandRequestEvent(CommandRequest {

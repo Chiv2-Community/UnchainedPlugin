@@ -83,6 +83,14 @@ pub struct Ban {
 }
 
 impl Identity {
+    #[cfg(any(feature = "cli_commands", test))]
+    pub fn console() -> Self {
+        Self {
+            name: Some("Server Console".into()),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn normalize(&mut self) -> Result<(), &'static str> {
         self.ip_address = self.ip_address.map(|ip| ip.to_canonical());
         if self.name.as_ref().is_some_and(|s| s.len() > 512) || self.network_id.as_ref().is_some_and(|s| s.len() > 512)
@@ -154,6 +162,17 @@ impl Ban {
             .min()
     }
 
+    pub fn playfab_id(&self) -> &str {
+        self.offender.playfab_id.as_deref().unwrap_or_default()
+    }
+
+    pub fn key(&self) -> Option<BanKey> {
+        match self.ban_type {
+            BanType::Account => self.offender.playfab_id.clone().map(BanKey::Playfab),
+            BanType::Ip => self.offender.ip_address.map(BanKey::ip),
+        }
+    }
+
     pub(super) fn indexes(&self) -> impl Iterator<Item = BanKey> {
         self.offender
             .playfab_id
@@ -161,5 +180,24 @@ impl Ban {
             .map(BanKey::Playfab)
             .into_iter()
             .chain(self.offender.ip_address.map(BanKey::Ip))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Change {
+    Ban(Ban),
+    Unban {
+        key: BanKey,
+        forced_expiration: ForcedExpiration,
+    },
+}
+
+impl Ban {
+    pub fn expire_if_matching(&mut self, key: &BanKey, forced: &ForcedExpiration) -> bool {
+        if self.key().as_ref() != Some(key) || !self.is_active(forced.date) {
+            return false;
+        }
+        self.forced_expiration = Some(forced.clone());
+        true
     }
 }

@@ -27,7 +27,7 @@ impl<I: Hash + Eq, T> CollectionState<I, T> {
         )
     }
 }
-impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
+impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
     pub(super) fn enqueue(&self, value: T) -> Result<InsertReceipt, InsertError>
     where
         T: Serialize,

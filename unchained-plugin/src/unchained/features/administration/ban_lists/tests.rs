@@ -236,3 +236,42 @@ fn newest_active_ban_wins_even_if_an_older_record_comes_last() {
 fn displays_ban_reason(reason: Option<&str>, expected: &str) {
     assert_eq!(render::denial_message(reason), expected);
 }
+
+#[test_case("abc", true; "account")]
+#[test_case("PLAYER ONE", true; "name")]
+#[test_case("::ffff:192.0.2.1", true; "mapped ip")]
+#[test_case("Player", false; "partial name")]
+#[test_case("", false; "empty query")]
+fn history_matches_exact_targets(query: &str, found: bool) {
+    let entries = [ban()];
+    assert_eq!(render::history(&entries, query).contains("Rule violation"), found);
+}
+
+#[test_case(None, "Permanent"; "permanent")]
+#[test_case(Some("2026-02-28T00:00:00Z"), "29days"; "elapsed days")]
+#[test_case(Some("2026-01-30T12:00:00Z"), "12h"; "hours")]
+fn history_displays_natural_duration(end: Option<&str>, expected: &str) {
+    let mut record = ban();
+    record.expiration = end.map(time);
+    assert!(render::history(&[record], "ABC").contains(expected));
+}
+
+#[test]
+fn history_escapes_control_characters() {
+    let mut record = ban();
+    record.reason = Some("\x1b[31mreason\ttext".into());
+    let output = render::history(&[record], "ABC");
+    assert!(!output.contains(['\x1b', '\t']));
+}
+
+#[test_case(200, false; "at output limit")]
+#[test_case(201, true; "over output limit")]
+fn history_reports_truncation(count: usize, truncated: bool) {
+    let entries = vec![ban(); count];
+    let output = render::history(&entries, "ABC");
+    assert_eq!(output.matches("Rule violation").count(), 200);
+    assert_eq!(output.contains("Showing 200 of 201 matching bans."), truncated);
+}
+
+#[path = "writer_tests.rs"]
+mod writer_tests;

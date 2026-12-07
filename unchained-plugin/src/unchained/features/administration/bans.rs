@@ -6,6 +6,12 @@ use std::{net::IpAddr, sync::Mutex};
 static STORE: Mutex<Option<BanStore>> = Mutex::new(None);
 const UNAVAILABLE: &str = "Server ban list unavailable. Please try again.";
 
+#[cfg(any(feature = "server_registration", feature = "cli_commands"))]
+pub(crate) fn with_store<T>(action: impl FnOnce(&BanStore) -> Result<T, String>) -> Result<T, String> {
+    let store = STORE.lock().map_err(|_| UNAVAILABLE)?;
+    action(store.as_ref().ok_or(UNAVAILABLE)?)
+}
+
 pub(crate) fn start() -> Result<(), String> {
     let args = cli_args();
     let path = args

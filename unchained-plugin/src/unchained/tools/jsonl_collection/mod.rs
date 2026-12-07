@@ -32,9 +32,11 @@ pub use pending::InsertReceipt;
 use pending::Pending;
 mod rotate;
 pub use rotate::RotateError;
+mod mutation;
 mod snapshot;
 mod watch;
 use file::FileStamp;
+pub(crate) use mutation::WriteStatus;
 use parking_lot::{Mutex, RwLock};
 use serde::{de::DeserializeOwned, Serialize};
 pub use snapshot::{JsonlEntry, RecordPosition, Snapshot};
@@ -44,6 +46,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+pub(crate) use watch::{watch_file, WatchTask};
 
 /// Per-file limits and fallback synchronization interval. Limits are inclusive.
 #[derive(Debug, Clone, Copy)]
@@ -98,7 +101,7 @@ impl std::error::Error for InsertError {}
 
 /// A live, indexed view of a JSONL file. Queries read memory; dropping it stops the watcher.
 pub struct JsonlCollection<I, T> {
-    inner: Arc<Inner<I, T>>,
+    inner: Arc<CollectionData<I, T>>,
     watch: watch::WatchTask,
 }
 impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static> JsonlCollection<I, T> {
@@ -126,11 +129,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         if self.watch.stopped() {
             return Err("JSONL watcher stopped".into());
         }
-        let state = self.inner.state.read();
-        match &state.load_error {
-            Some(e) => Err(e.clone()),
-            None => Ok(f(&state.snapshot)),
-        }
+        self.inner.read(f)
     }
     /// Publish an insert in memory and enqueue it for the background writer. No file I/O.
     /// Pending entries follow confirmed records; their positions can change on refresh.
@@ -220,21 +219,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         if path.file_name().is_none() || options.check_interval.is_zero() {
             return Err("expected a filename and positive refresh interval".into());
         }
-        let inner = Arc::new(Inner {
-            path,
-            indexes: Box::new(move |v, emit| indexes(v).into_iter().for_each(emit)),
-            validate,
-            observe,
-            wake: Default::default(),
-            file: Mutex::new(FileStamp::default()),
-            options,
-            state: RwLock::new(CollectionState {
-                snapshot: Snapshot::default(),
-                pending: Default::default(),
-                needs_separator: false,
-                load_error: Some("loading".into()),
-            }),
-        });
+        let inner = Arc::new(CollectionData::new(path, indexes, validate, observe, options));
         let watch = watch::start(inner.clone(), options.check_interval, wait)?;
         Ok(Self { inner, watch })
     }
@@ -252,17 +237,56 @@ struct CollectionState<I, T> {
     needs_separator: bool,
 }
 
-struct Inner<I, T> {
+pub(crate) struct CollectionData<I, T> {
     path: PathBuf,
     indexes: Box<Indexer<I, T>>,
     validate: Validator<T>,
     observe: Observer<I, T>,
     wake: Arc<tokio::sync::Notify>,
     file: Mutex<FileStamp>,
-    options: CollectionOptions,
+    pub(crate) options: CollectionOptions,
     state: RwLock<CollectionState<I, T>>,
 }
-impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
+impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
+    pub(crate) fn new<V: IntoIterator<Item = I>>(
+        path: PathBuf,
+        indexes: impl Fn(&T) -> V + Send + Sync + 'static,
+        validate: Validator<T>,
+        observe: Observer<I, T>,
+        options: CollectionOptions,
+    ) -> Self {
+        Self {
+            path,
+            indexes: Box::new(move |v, emit| indexes(v).into_iter().for_each(emit)),
+            validate,
+            observe,
+            wake: Default::default(),
+            file: Mutex::new(FileStamp::default()),
+            options,
+            state: RwLock::new(CollectionState {
+                pending: Default::default(),
+                needs_separator: false,
+                snapshot: Snapshot::default(),
+                load_error: Some("loading".into()),
+            }),
+        }
+    }
+    pub(crate) fn check_line_size(&self, value: &T) -> Result<(), InsertError>
+    where
+        T: Serialize,
+    {
+        self.options.encode(value).map(|_| ())
+    }
+    pub(crate) fn reload(&self, force: bool) -> Result<(), String> {
+        self.refresh(&mut self.file.lock(), force)
+    }
+    pub(crate) fn read<R>(&self, f: impl FnOnce(&Snapshot<I, T>) -> R) -> Result<R, String> {
+        let state = self.state.read();
+        match &state.load_error {
+            Some(e) => Err(e.clone()),
+            None => Ok(f(&state.snapshot)),
+        }
+    }
     fn last_position(&self) -> Option<RecordPosition> {
         let state = self.state.read();
         let entries = state.snapshot.entries();

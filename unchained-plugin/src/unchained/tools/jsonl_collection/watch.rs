@@ -1,4 +1,4 @@
-use super::Inner;
+use super::CollectionData;
 use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
 use serde::de::DeserializeOwned;
 use std::{
@@ -45,7 +45,7 @@ impl Drop for WatchTask {
 }
 
 pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static>(
-    shared: Arc<Inner<I, T>>,
+    shared: Arc<CollectionData<I, T>>,
     interval: Duration,
     wait: bool,
 ) -> Result<WatchTask, String> {

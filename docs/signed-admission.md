@@ -168,6 +168,13 @@ By default the file is `<saved_dir>\unchained\hosting\ban-list.jsonl`, where
 that game folder with `--saveddirsuffix <suffix>`. `--ban-list-file <path>`
 overrides the full filename.
 
+When a new ban would exceed the live file's record count or byte limit, the
+writer moves expired bans (including forced expirations) to `ban-list.archive.jsonl`
+and retries. If none are expired, it archives the first 1,000 records in file order,
+or all remaining records if fewer. **Archived bans are no longer enforced.**
+For a custom filename, the archive is a sibling with the extension `archive.jsonl`.
+An oversized line is logged and rejected without rotation.
+
 `--ban-list-check-interval-secs <seconds>` configures the fallback synchronization
 period in case the server misses a file update (default: 300 seconds).
 
@@ -187,7 +194,17 @@ A missing file is an empty list on first start. If a loaded file disappears or
 is cleared in place (including whitespace-only contents), admission closes until it is restored. To clear
 the list intentionally, atomically replace it with an empty file. Any malformed or blank line rejects the entire update and closes admission until repaired. Unreadable and oversized files also close admission.
 After a load error, the worker waits for a file notification or the configured
-sync interval before trying again.
+sync interval before trying again. Queuing a local command does not trigger a retry.
+
+Writer contention delays persistence without disabling the loaded rules. A queued
+ban applies locally; unbans take effect after saving. A write failure is logged
+and the failed command is removed, so later commands can proceed. Check the host
+log before treating a queued command as durable.
+
+The local server stdin console accepts `BanByIp <ip> <hours|permanent> [reason]`,
+`UnbanByIp <ip> [reason]`, `banlist`, `banhistory <query>`, and `bandetails <query>`.
+Output stays on the host. These plugin handlers are not registered for RCON,
+game chat, or Discord.
 
 There is no separate gate-only mode. `PreLogin` verifies without consuming;
 `Login` revalidates and consumes atomically.
