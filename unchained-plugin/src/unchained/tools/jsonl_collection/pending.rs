@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::{self, Write},
     sync::mpsc,
 };
@@ -356,11 +356,7 @@ pub(super) fn check(options: CollectionOptions, pos: RecordPosition) -> Result<(
     Ok(())
 }
 fn append(path: &Path, separator: bool, line: &[u8]) -> Result<(), InsertError> {
-    let mut out = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|e| InsertError::Rejected(e.to_string()))?;
+    let mut out = file::open_append(path, true).map_err(|e| InsertError::Rejected(e.to_string()))?;
     let mut write = || -> io::Result<()> {
         if separator {
             out.write_all(b"\n")?;

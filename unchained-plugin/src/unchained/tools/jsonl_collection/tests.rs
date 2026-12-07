@@ -1237,6 +1237,19 @@ fn replacement_invalidates_old_positions() {
     assert_eq!(c.get_by_line(0).unwrap().unwrap().metadata.byte_length, 2);
 }
 
+#[test]
+fn queued_update_rewrites_adjacent_runs_and_preserves_gaps() {
+    with_records(b" 2\r\n1\n33\n 5\r\n7\n9\r\n4", Default::default(), |c, path| {
+        let receipt = c.update(1, |&n| (n != 5).then_some(n + 10)).unwrap();
+        assert_eq!(receipt.wait().unwrap(), 4);
+        assert_eq!(fs::read(path).unwrap(), b" 2\r\n11\n43\n 5\r\n17\n19\n4");
+        let last = c.get_by_line(6).unwrap().unwrap();
+        assert_eq!(last.value, 4);
+        assert_eq!(last.metadata.byte_offset, 20);
+        assert_eq!(last.metadata.byte_length, 1);
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn queued_update_preserves_permissions() {
@@ -1314,6 +1327,49 @@ fn automatic_rotation_preserves_archive_order_across_adjacent_spans() {
     c.insert(444).unwrap().wait().unwrap();
     assert_eq!(fs::read(&archive).unwrap(), b"9\n9\n1\r\n");
     assert_eq!(fs::read(&path).unwrap(), b"2\n3\n444\n");
+}
+
+#[cfg(unix)]
+#[test_case(false; "new archive")]
+#[test_case(true; "existing archive")]
+fn automatic_rotation_rejects_read_only_source(existing: bool) {
+    use std::{io::ErrorKind, os::unix::fs::PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    fs::write(&path, b"9\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o440)).unwrap();
+    match fs::OpenOptions::new().append(true).open(&path) {
+        Ok(_) => return, // Privileged runners can bypass Unix mode bits.
+        Err(e) => assert_eq!(e.kind(), ErrorKind::PermissionDenied),
+    }
+    if existing {
+        fs::write(&archive, b"0\n").unwrap();
+        fs::set_permissions(&archive, fs::Permissions::from_mode(0o640)).unwrap();
+    }
+
+    let c = with_rotation(
+        &path,
+        &archive,
+        CollectionOptions {
+            max_entries: 1,
+            ..Default::default()
+        },
+        1,
+    );
+    assert!(matches!(
+        c.insert(2).unwrap().wait(),
+        Err(InsertError::Rejected(e)) if e.starts_with("rotation rejected:")
+    ));
+    assert_eq!(fs::read(&path).unwrap(), b"9\n");
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o440);
+    if existing {
+        assert_eq!(fs::read(&archive).unwrap(), b"0\n");
+        assert_eq!(fs::metadata(&archive).unwrap().permissions().mode() & 0o777, 0o640);
+    } else {
+        assert_eq!(fs::read(&archive).unwrap_err().kind(), ErrorKind::NotFound);
+    }
 }
 
 #[cfg(unix)]

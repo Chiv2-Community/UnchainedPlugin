@@ -1,5 +1,8 @@
 use super::{
-    file::{copy_bytes, ends_with_newline, open_data_file, open_lock, sync_parent, sync_replacement, FileIdentity},
+    file::{
+        copy_bytes, ends_with_newline, open_append, open_data_file, open_lock, sync_parent, sync_replacement,
+        FileIdentity,
+    },
     has_lock_suffix,
     pending::{check, position, Pending},
     CollectionData, FileStamp, JsonlCollection, JsonlEntry, RecordPosition, Snapshot,
@@ -234,7 +237,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         }
         drop(state);
         let dest = rotation_destination(&self.path, &policy.archive)?;
-        self.rotate_selected(stamp, source_lock, &dest, selected)?;
+        self.rotate_selected(stamp, source_lock, &dest, selected, true)?;
         if prefix != 0 {
             log::warn!(
                 "Archived the first {prefix} unexpired records from {} to make room",
@@ -250,10 +253,16 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         source_lock: &File,
         dest: &Path,
         mut selected: Vec<RecordPosition>,
+        require_append: bool,
     ) -> Result<usize, RotateError> {
         let source = &self.path;
         if selected.is_empty() {
             return Ok(0);
+        }
+
+        if require_append {
+            // Probe without creating a file. Close the handle before replacing it.
+            drop(open_append(source, false)?);
         }
 
         let dest_lock = open_lock(dest)?;
@@ -311,6 +320,10 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         drop(input);
         sync_replacement(archive.as_file(), archive_meta.as_ref())?;
         sync_replacement(retained.as_file(), Some(&source_meta))?;
+        if require_append {
+            // The same mode can grant different access on the replacement inode.
+            drop(open_append(retained.path(), false)?);
+        }
         archive.persist(dest).map_err(|e| e.error)?;
         let finish = || -> Result<(), RotateError> {
             sync_parent(dest_parent).map_err(RotateError::Archived)?;
@@ -381,7 +394,7 @@ pub(super) fn rotate<I: Eq + Hash, T: DeserializeOwned>(
         .filter(|e| !e.pending && predicate(e))
         .map(|e| e.metadata)
         .collect();
-    data.rotate_selected(&mut stamp, &source_lock, &dest, selected)
+    data.rotate_selected(&mut stamp, &source_lock, &dest, selected, false)
 }
 
 fn rotation_destination(source: &Path, destination: &Path) -> io::Result<PathBuf> {
