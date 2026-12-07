@@ -270,7 +270,7 @@ fn prefix_expansion_reuses_indexes() {
 }
 
 #[test]
-fn prefix_expansion_does_not_rescan_shared_confirmed_buckets() {
+fn prefix_expansion_bounds_shared_bucket_comparisons() {
     const LIVE: u32 = 2000;
     const INSERTS: u32 = 128;
     static COMPARISONS: AtomicUsize = AtomicUsize::new(0);
@@ -312,7 +312,61 @@ fn prefix_expansion_does_not_rescan_shared_confirmed_buckets() {
     let appended: String = queued.iter().map(|n| format!("{n}\n")).collect();
     assert_eq!(fs::read_to_string(path).unwrap(), format!("{retained}{appended}"));
     let comparisons = COMPARISONS.load(Ordering::Relaxed);
-    assert!(comparisons < 1_000_000, "{comparisons} equivalence comparisons");
+    // Allow confirmed scans and one pass over predecessor pairs, not one per prefix.
+    let limit = (2 * LIVE * INSERTS + 3 * INSERTS * INSERTS) as usize;
+    assert!(comparisons <= limit, "{comparisons} equivalence comparisons");
+}
+
+#[test_case(true, false, b"10\n7\n", b"8\n9\n1\n", [1, 2, 2]; "late predecessor saves space")]
+#[test_case(true, true, b"10\n7\n8\n", b"9\n3\n2\n", [0, 1, 2]; "edit invalidates late predecessor")]
+#[test_case(false, false, b"10\n7\n8\n", b"9\n1\n2\n", [0, 1, 2]; "equivalence requires a shared index")]
+fn prefix_expansion_matches_late_predecessors(
+    shared: bool,
+    edit: bool,
+    archived: &[u8],
+    expected: &[u8],
+    positions: [usize; 3],
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    fs::write(&path, b"10\n7\n8\n").unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let mut rotation = rotation(&archive, 1);
+    rotation.expired = |_| false;
+    let c = Numbers::start_with_policy(
+        &path,
+        move |&n| {
+            let group = if n == 1 || n == 10 || (shared && n == 2) { 0 } else { n };
+            [group, n + 100]
+        },
+        CollectionOptions {
+            max_entries: 3,
+            ..Default::default()
+        },
+        |_| Ok(()),
+        |_, _, _, _| {},
+        true,
+        WritePolicy {
+            equivalent: Some(|&existing, &queued| existing == queued || matches!((existing, queued), (10, 1) | (1, 2))),
+            rotation: Some(rotation),
+        },
+    )
+    .unwrap();
+    // 1 becomes an append only after 10 is removed; 2 was already tested without it.
+    let first = c.insert(9).unwrap();
+    let late = c.insert(1).unwrap();
+    let edited = edit.then(|| c.update(101, |_| Some(3)).unwrap());
+    let last = c.insert(2).unwrap();
+    drop(lock);
+    assert_eq!(first.wait().unwrap().line_index, positions[0]);
+    assert_eq!(late.wait().unwrap().line_index, positions[1]);
+    if let Some(edited) = edited {
+        assert_eq!(edited.wait().unwrap(), 1);
+    }
+    assert_eq!(last.wait().unwrap().line_index, positions[2]);
+    assert_eq!(fs::read(archive).unwrap(), archived);
+    assert_eq!(fs::read(path).unwrap(), expected);
 }
 
 #[test]
