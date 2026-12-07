@@ -42,7 +42,8 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
     fn rewrite(&self, edits: Vec<Edit>, replaced_bytes: u64, remaining_bytes: u64) -> Result<(), String> {
         let rewrite = || -> io::Result<()> {
             let mut input = File::open(&self.path)?;
-            let len = input.metadata()?.len();
+            let meta = input.metadata()?;
+            let len = meta.len();
             // Check the final size, not the net growth of a prefix of edits.
             let unchanged = len.checked_sub(replaced_bytes).ok_or(io::ErrorKind::InvalidData)?;
             if unchanged > remaining_bytes {
@@ -64,7 +65,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             }
             file::copy_bytes(&mut input, &mut output, tail)?;
             drop(input);
-            output.as_file().sync_all()?;
+            file::sync_replacement(output.as_file(), Some(&meta))?;
             output.persist(&self.path)?;
             file::sync_parent(parent)
         };

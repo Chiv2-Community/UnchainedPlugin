@@ -178,6 +178,18 @@ pub(super) fn open_lock(path: &Path) -> io::Result<File> {
         .open(path.with_added_extension("lock"))
 }
 
+pub(super) fn sync_replacement(output: &File, original: Option<&fs::Metadata>) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(original) = original {
+        output.set_permissions(original.permissions())?;
+    }
+    // Windows Permissions only exposes read-only, which tempfile's persist
+    // clears with SetFileAttributesW. Keep the existing replacement behavior.
+    #[cfg(not(unix))]
+    let _ = original;
+    output.sync_all()
+}
+
 pub(super) fn sync_parent(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     File::open(path)?.sync_all()?;
