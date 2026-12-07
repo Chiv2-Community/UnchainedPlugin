@@ -1,5 +1,5 @@
 //! Incremental reads and sidecar-locked appends.
-use super::{CollectionOptions, InsertError, JsonlEntry, RecordPosition};
+use super::{CollectionOptions, InsertError, JsonlEntry, RecordPosition, Validator};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_jsonlines::BufReadExt;
 use std::{
@@ -210,6 +210,12 @@ pub(super) fn copy_bytes(input: &mut impl Read, output: &mut impl io::Write, len
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     Ok(())
+}
+
+pub(super) fn decode<T: DeserializeOwned>(line: &[u8], validate: Validator<T>) -> Result<T, String> {
+    let mut value = serde_json::from_slice(line).map_err(|e| format!("invalid JSONL record: {e}"))?;
+    validate(&mut value)?;
+    Ok(value)
 }
 
 fn read_records<T: DeserializeOwned>(

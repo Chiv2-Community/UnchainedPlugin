@@ -33,6 +33,41 @@ fn queued_edit_preserves_other_bytes_and_runs_between_inserts() {
 }
 
 #[test]
+fn undecodable_queued_edit_leaves_all_matches_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("records");
+    fs::write(&path, b"1.0\n2.0\n").unwrap();
+    let c = JsonlCollection::open(&path, |_: &f32| [0]).unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let edit = c.update(0, |&n| Some(if n == 1.0 { 10.0 } else { f32::NAN })).unwrap();
+    let next = c.insert(3.0).unwrap();
+    drop(lock);
+    assert!(edit.wait().unwrap_err().contains("invalid JSONL record"));
+    assert!(c.get_one(&0).is_ok());
+    assert_eq!(next.wait().unwrap().line_index, 2);
+    assert_eq!(fs::read(&path).unwrap(), b"1.0\n2.0\n3.0\n");
+}
+
+#[test]
+fn queued_edit_validates_the_decoded_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("records");
+    fs::write(&path, b"1.0\n").unwrap();
+    let c = JsonlCollection::start(
+        &path,
+        |_: &Option<f32>| [0],
+        Default::default(),
+        |value| value.is_some().then_some(()).ok_or("missing value"),
+        |_, _, _, _| {},
+        true,
+    )
+    .unwrap();
+    let edit = c.update(0, |_| Some(Some(f32::NAN))).unwrap();
+    assert_eq!(edit.wait().unwrap_err(), "missing value");
+    assert_eq!(fs::read(&path).unwrap(), b"1.0\n");
+}
+
+#[test]
 fn insert_byte_limit_uses_the_result_of_older_edits() {
     with_records(
         b"1000\n",
@@ -394,6 +429,38 @@ fn partial_publication_blocks_further_automatic_rotation() {
     assert!(matches!(c.insert(4).unwrap().wait(), Err(InsertError::Rejected(_))));
     assert_eq!(fs::read(&path).unwrap(), b"9\n1\n");
     assert_eq!(fs::read(&archive).unwrap(), b"9\n1\n");
+}
+
+#[test]
+fn busy_archive_allows_fitting_fifo_prefix_before_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    fs::write(&path, b"1\n2\n3\n").unwrap();
+    let source_lock = file::try_lock(&path).unwrap();
+    let archive_lock = file::try_lock(&archive).unwrap();
+    let c = with_rotation(
+        &path,
+        &archive,
+        CollectionOptions {
+            max_file_bytes: 11,
+            ..Default::default()
+        },
+        1,
+    );
+    let [fits, blocked, later] = [4, 100, 5].map(|n| c.insert(n).unwrap());
+    drop(source_lock);
+    eventually(|| c.get_one(&4).unwrap().is_some_and(|entry| !entry.pending));
+    assert_eq!(fits.wait().unwrap().byte_offset, 6);
+    assert!(c.get_one(&100).unwrap().unwrap().pending);
+    assert!(c.get_one(&5).unwrap().unwrap().pending);
+    assert_eq!(fs::read(&path).unwrap(), b"1\n2\n3\n4\n");
+    assert!(!archive.exists());
+    drop(archive_lock);
+    assert_eq!(blocked.wait().unwrap().byte_offset, 4);
+    assert_eq!(later.wait().unwrap().byte_offset, 8);
+    assert_eq!(fs::read(archive).unwrap(), b"1\n2\n");
+    assert_eq!(fs::read(path).unwrap(), b"3\n4\n100\n5\n");
 }
 
 #[test]
