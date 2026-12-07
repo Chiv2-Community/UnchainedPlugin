@@ -190,7 +190,10 @@ fn one_entry_can_be_found_under_multiple_distinct_indexes() {
     let c = JsonlCollection::open(&path, |n: &u32| [0, *n, *n]).unwrap();
     let lock = file::try_lock(&path).unwrap();
     let receipt = c.insert(3).unwrap();
-    assert_eq!(c.get_all(&3).unwrap(), c.get_all(&0).unwrap());
+    for index in [0, 3] {
+        let rows = c.get_all(&index).unwrap();
+        assert!(matches!(rows.as_slice(), [entry] if entry.pending && entry.value == 3));
+    }
     drop(lock);
     receipt.wait().unwrap();
     let entry = c.get_by_line(0).unwrap().unwrap();

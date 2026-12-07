@@ -1,4 +1,8 @@
-use std::{collections::HashMap, hash::Hash};
+use itertools::Itertools;
+use std::{
+    collections::{hash_map::Entry, HashMap},
+    hash::Hash,
+};
 /// Zero-based coordinates in the current file; length includes any line ending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordPosition {
@@ -53,10 +57,7 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
         incoming: impl Iterator<Item = &'a T> + 'a,
         identity: impl Fn(&'a T) -> K + 'a,
     ) -> impl Iterator<Item = &'a T> + 'a {
-        let mut counts = HashMap::new();
-        for entry in &self.entries {
-            *counts.entry(identity(&entry.value)).or_insert(0usize) += 1;
-        }
+        let mut counts = self.entries.iter().counts_by(|entry| identity(&entry.value));
         incoming.filter(move |value| match counts.get_mut(&identity(value)) {
             Some(n) if *n > 0 => {
                 *n -= 1;
@@ -84,12 +85,10 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
         let tail = self.entries.split_off(self.entries.len() - n);
         for entry in tail.iter().rev() {
             indexes(&entry.value, &mut |index| {
-                if let Some(rows) = self.by_index.get_mut(&index) {
-                    if rows.last() == Some(&entry.metadata.line_index) {
-                        rows.pop();
-                    }
-                    if rows.is_empty() {
-                        self.by_index.remove(&index);
+                if let Entry::Occupied(mut bucket) = self.by_index.entry(index) {
+                    bucket.get_mut().pop_if(|line| *line == entry.metadata.line_index);
+                    if bucket.get().is_empty() {
+                        bucket.remove();
                     }
                 }
             });

@@ -103,9 +103,9 @@ pub struct JsonlCollection<I, T> {
 }
 impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static> JsonlCollection<I, T> {
     /// Open with default options and wait for the initial load attempt.
-    pub fn open<V: IntoIterator<Item = I> + 'static>(
+    pub fn open<V: IntoIterator<Item = I>>(
         path: impl AsRef<Path>,
-        index_of: fn(&T) -> V,
+        index_of: impl Fn(&T) -> V + Send + Sync + 'static,
     ) -> Result<Self, String> {
         Self::open_with_options(path, index_of, Default::default())
     }
@@ -113,9 +113,9 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
     /// no index values remains available by line and by unindexed queries. The extractor
     /// must return the same index values whenever called with the same record.
     /// Setup errors are returned here; file load errors are reported by queries so the watcher can recover.
-    pub fn open_with_options<V: IntoIterator<Item = I> + 'static>(
+    pub fn open_with_options<V: IntoIterator<Item = I>>(
         path: impl AsRef<Path>,
-        index_of: fn(&T) -> V,
+        index_of: impl Fn(&T) -> V + Send + Sync + 'static,
         options: CollectionOptions,
     ) -> Result<Self, String> {
         Self::start(path, index_of, options, |_| Ok(()), |_, _, _, _| {}, true)
