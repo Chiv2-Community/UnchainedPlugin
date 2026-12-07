@@ -33,7 +33,7 @@ pub struct RotationPolicy<T> {
 #[derive(Default)]
 struct PlannedInsert {
     bytes: u64,
-    last_live: Option<usize>,
+    has_live_match: bool,
     last_unexpired: Option<usize>,
     predecessors: Vec<usize>,
 }
@@ -43,7 +43,7 @@ fn append_demand(plan: &[PlannedInsert], first_retained: Option<usize>) -> (usiz
     let (mut count, mut bytes) = (0, 0);
     for insert in plan {
         let live_match = match first_retained {
-            None => insert.last_live.is_some(),
+            None => insert.has_live_match,
             Some(first) => insert.last_unexpired.is_some_and(|last| last >= first),
         };
         let append = !live_match && !insert.predecessors.iter().any(|&i| appended[i]);
@@ -71,9 +71,10 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         let mut edited_candidates = HashSet::new();
         let writes = self.progress.lock().pending.clone();
         for op in writes.iter().map(AsRef::as_ref) {
-            if pending.len() == 0 {
+            // Trailing edits cannot affect append demand.
+            if pending.as_slice().is_empty() {
                 break;
-            } // Trailing edits cannot affect append demand.
+            }
             let (line, decoded) = match op {
                 Pending::Insert { line, decoded, .. } => (line, decoded),
                 Pending::Update { index, .. } => {
@@ -102,7 +103,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
                     if edited_live.contains(&row) || !eq(&entry.value, value) {
                         continue;
                     }
-                    insert.last_live = insert.last_live.max(Some(row));
+                    insert.has_live_match = true;
                     if !expired[row] {
                         insert.last_unexpired = insert.last_unexpired.max(Some(row));
                         break;
@@ -126,10 +127,12 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         plan
     }
 
-    pub(super) fn recover_capacity(&self, stamp: &mut FileStamp, source_lock: &File) -> Result<(), RotateError> {
-        let Some(policy) = &self.policy.rotation else {
-            return Ok(());
-        };
+    pub(super) fn recover_capacity(
+        &self,
+        stamp: &mut FileStamp,
+        source_lock: &File,
+        policy: &RotationPolicy<T>,
+    ) -> Result<(), RotateError> {
         let state = self.state.read();
         let live = state.snapshot.confirmed();
         let fits = |rows, size, (count, bytes): (usize, u64)| {

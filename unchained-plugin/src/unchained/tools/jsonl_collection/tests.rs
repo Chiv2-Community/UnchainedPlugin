@@ -15,6 +15,21 @@ type Numbers = JsonlCollection<u32, u32>;
 type Gate = (mpsc::Sender<()>, mpsc::Receiver<()>);
 const WAIT: Duration = Duration::from_secs(3);
 
+// Pause one callback until the test has inspected the collection.
+fn arm(slot: &Mutex<Option<Gate>>) -> Gate {
+    let (entered, waiting) = mpsc::channel();
+    let (resume, paused) = mpsc::channel();
+    *slot.lock() = Some((entered, paused));
+    (resume, waiting)
+}
+
+fn pause(slot: &Mutex<Option<Gate>>) {
+    if let Some((entered, resume)) = slot.lock().take() {
+        entered.send(()).unwrap();
+        resume.recv_timeout(WAIT * 2).unwrap();
+    }
+}
+
 #[test_case(false; "without rotation")]
 #[test_case(true; "with rotation")]
 fn undecodable_insert_leaves_files_unchanged(rotate: bool) {
@@ -52,18 +67,11 @@ fn flush_times_out_during_observer_callback() {
         |n| [*n],
         Default::default(),
         |_| Ok(()),
-        |_, _, _, _| {
-            if let Some((entered, resume)) = OBSERVER.lock().take() {
-                entered.send(()).unwrap();
-                resume.recv_timeout(WAIT * 2).unwrap();
-            }
-        },
+        |_, _, _, _| pause(&OBSERVER),
         true,
     )
     .unwrap();
-    let (entered, observing) = mpsc::channel();
-    let (resume, gate) = mpsc::channel();
-    *OBSERVER.lock() = Some((entered, gate));
+    let (resume, observing) = arm(&OBSERVER);
     let receipt = c.insert(2).unwrap();
     observing.recv_timeout(WAIT).unwrap();
     assert_eq!(c.flush(Duration::from_millis(20)), Err("JSONL flush timed out".into()));
@@ -106,24 +114,20 @@ fn worker_panic_disconnects_receipts_while_enqueue_holds_snapshot() {
     static VALIDATOR: Mutex<Option<Gate>> = Mutex::new(None);
     let (_dir, path, _) = files(b"1\n");
     let lock = file::try_lock(&path).unwrap();
-    let (indexing, index_entered) = mpsc::channel();
-    let (finish_index, index_gate) = mpsc::channel();
-    let index_gate = Mutex::new(index_gate);
+    let index_gate = Mutex::new(None);
+    let (finish_index, index_entered) = arm(&index_gate);
     let c = Numbers::start(
         &path,
         move |&n| {
             if n == 3 {
-                indexing.send(()).unwrap();
-                index_gate.lock().recv_timeout(WAIT * 2).unwrap();
+                pause(&index_gate);
             }
             [n]
         },
         Default::default(),
         |n| {
             if *n == 99 {
-                let (entered, resume) = VALIDATOR.lock().take().unwrap();
-                entered.send(()).unwrap();
-                resume.recv_timeout(WAIT * 2).unwrap();
+                pause(&VALIDATOR);
                 panic!("validator panicked");
             }
             Ok(())
@@ -134,34 +138,26 @@ fn worker_panic_disconnects_receipts_while_enqueue_holds_snapshot() {
     .unwrap();
     let update = c.update(1, |_| Some(2)).unwrap();
     let insert = c.insert(2).unwrap();
-    let (receipt_done, receipts) = mpsc::channel();
-    let receipt_waiter = thread::spawn(move || {
-        receipt_done.send((update.wait(), insert.wait())).unwrap();
-    });
-    let (validating, validator_entered) = mpsc::channel();
-    let (panic_worker, validator_gate) = mpsc::channel();
-    *VALIDATOR.lock() = Some((validating, validator_gate));
-    fs::OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .unwrap()
-        .write_all(b"99\n")
-        .unwrap();
+    let (panic_worker, validator_entered) = arm(&VALIDATOR);
+    serde_jsonlines::append_json_lines(&path, [99]).unwrap();
     validator_entered.recv_timeout(WAIT).unwrap();
+    let c = Arc::new(c);
     thread::scope(|scope| {
         let concurrent = scope.spawn(|| c.insert(3));
         index_entered.recv_timeout(WAIT).unwrap();
         let (done, result) = mpsc::channel();
-        let c = &c;
-        scope.spawn(move || {
-            done.send(c.flush(WAIT * 2)).unwrap();
+        let watcher = c.clone();
+        let waiter = thread::spawn(move || {
+            let flush = watcher.flush(WAIT * 2);
+            drop(watcher);
+            done.send((flush, update.wait(), insert.wait()))
         });
         panic_worker.send(()).unwrap();
         let outcome = result.recv_timeout(WAIT);
-        let receipt_outcomes = receipts.recv_timeout(WAIT);
         finish_index.send(()).unwrap();
-        assert_eq!(outcome.unwrap(), Err("JSONL worker stopped".into()));
-        let (pending_update, pending_insert) = receipt_outcomes.unwrap();
+        let (flush, pending_update, pending_insert) = outcome.unwrap();
+        waiter.join().unwrap().unwrap();
+        assert_eq!(flush, Err("JSONL worker stopped".into()));
         assert_eq!(
             pending_update,
             Err("collection closed before update confirmation".into())
@@ -172,7 +168,6 @@ fn worker_panic_disconnects_receipts_while_enqueue_holds_snapshot() {
             Err(InsertError::Unconfirmed(_))
         ));
     });
-    receipt_waiter.join().unwrap();
     assert!(!c.has_pending_writes());
     assert!(matches!(c.insert(4), Err(InsertError::Rejected(_))));
     drop(lock);
@@ -381,10 +376,7 @@ fn equivalent_insert_is_confirmed_before_rotation() {
     let lock = file::try_lock(&path).unwrap();
     let mut rotation = rotation(&archive, 1);
     rotation.expired = |_| {
-        if let Some((started, resume)) = ROTATING.lock().take() {
-            started.send(()).unwrap();
-            resume.recv_timeout(WAIT * 2).unwrap();
-        }
+        pause(&ROTATING);
         false
     };
     let c = numbers(
@@ -398,9 +390,7 @@ fn equivalent_insert_is_confirmed_before_rotation() {
     );
     let first = c.insert(1).unwrap();
     let second = c.insert(3).unwrap();
-    let (started, rotating) = mpsc::channel();
-    let (resume, paused) = mpsc::channel::<()>();
-    *ROTATING.lock() = Some((started, paused));
+    let (resume, rotating) = arm(&ROTATING);
     drop(lock);
     rotating.recv_timeout(WAIT).unwrap();
     assert_eq!(first.wait().unwrap().line_index, 0);
@@ -598,14 +588,12 @@ fn interleaved_writes_keep_remaining_pending_indexes(reject: bool) {
     .unwrap();
 
     // Pause at the first edit to inspect the still-pending tail after one receipt resolves.
-    let (started, editing) = mpsc::channel();
-    let (resume, paused) = mpsc::channel::<()>();
-    let paused = Mutex::new(paused);
+    let gate = Mutex::new(None);
+    let (resume, editing) = arm(&gate);
     let first = c.insert(1).unwrap();
     let edit = c
         .update(1000, move |_| {
-            started.send(()).unwrap();
-            let _ = paused.lock().recv_timeout(WAIT * 2);
+            pause(&gate);
             None
         })
         .unwrap();
@@ -617,7 +605,7 @@ fn interleaved_writes_keep_remaining_pending_indexes(reject: bool) {
     editing.recv_timeout(WAIT).unwrap();
     let matches = c.get_all(&0).unwrap();
     let second = c.get_one(&2).unwrap().unwrap();
-    drop(resume);
+    resume.send(()).unwrap();
     let line = if reject { 1 } else { 2 };
     assert_eq!(matches.len(), N as usize + usize::from(!reject));
     assert_eq!(matches[line], second);
@@ -1088,7 +1076,7 @@ fn one_entry_can_be_found_under_multiple_distinct_indexes() {
     drop(lock);
     receipt.wait().unwrap();
     let entry = c.get_by_line(0).unwrap().unwrap();
-    assert_eq!(c.get_all(&3).unwrap(), [entry.clone()]);
+    assert_eq!(c.get_all(&3).unwrap(), std::slice::from_ref(&entry));
     assert_eq!(c.get_all(&0).unwrap(), [entry]);
     assert!(c.get_by_line(1).unwrap().is_none());
 }
