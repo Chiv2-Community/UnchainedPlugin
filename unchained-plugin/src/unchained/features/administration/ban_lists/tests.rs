@@ -260,7 +260,8 @@ fn displays_ban_reason(reason: Option<&str>, expected: &str) {
 #[test_case("", false; "empty query")]
 fn history_matches_exact_targets(query: &str, found: bool) {
     let entries = [ban()];
-    assert_eq!(render::history(&entries, query).contains("Rule violation"), found);
+    let report = render::select(entries.iter(), Some(query));
+    assert_eq!(render::history(&report).contains("Rule violation"), found);
 }
 
 #[test_case(None, "Permanent"; "permanent")]
@@ -269,24 +270,44 @@ fn history_matches_exact_targets(query: &str, found: bool) {
 fn history_displays_natural_duration(end: Option<&str>, expected: &str) {
     let mut record = ban();
     record.expiration = end.map(time);
-    assert!(render::history(&[record], "ABC").contains(expected));
+    let report = render::select([&record].into_iter(), Some("ABC"));
+    assert!(render::history(&report).contains(expected));
 }
 
 #[test]
 fn history_escapes_control_characters() {
     let mut record = ban();
     record.reason = Some("\x1b[31mreason\ttext".into());
-    let output = render::history(&[record], "ABC");
+    let report = render::select([&record].into_iter(), Some("ABC"));
+    let output = render::history(&report);
     assert!(!output.contains(['\x1b', '\t']));
 }
 
 #[test_case(200, false; "at output limit")]
 #[test_case(201, true; "over output limit")]
 fn history_reports_truncation(count: usize, truncated: bool) {
-    let entries = vec![ban(); count];
-    let output = render::history(&entries, "ABC");
-    assert_eq!(output.matches("Rule violation").count(), 200);
+    let mut entries = vec![ban(); count];
+    entries[0].reason = Some("First in file".into());
+    entries[199].reason = Some("Last tied record".into());
+    let newest = entries.last_mut().unwrap();
+    newest.time_of_ban += TimeDelta::hours(1);
+    newest.reason = Some("Newest record".into());
+    let report = render::select(entries.iter(), Some("ABC"));
+    let output = render::history(&report);
+    assert_eq!(output.matches("Rule violation").count(), 198);
+    assert!(output.find("Newest record").unwrap() < output.find("First in file").unwrap());
+    assert!(!output.contains("Last tied record"));
     assert_eq!(output.contains("Showing 200 of 201 matching bans."), truncated);
+}
+
+#[cfg(feature = "cli_commands")]
+#[test]
+fn reports_show_future_bans_as_scheduled() {
+    let record = ban();
+    let now = record.time_of_ban - TimeDelta::seconds(1);
+    let (_dir, store) = state_with([record]);
+    assert!(render::summary(&store.report(None).unwrap(), now).contains("Scheduled"));
+    assert!(render::details(&store.report(Some("ABC")).unwrap(), now).contains("Scheduled"));
 }
 
 #[path = "writer_tests.rs"]
