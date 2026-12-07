@@ -181,6 +181,15 @@ ban list, including expired records but excluding queued or archived records.
 A queued ban applies locally before it is saved. An unban takes effect after
 it is saved. Check the host log for write failures.
 
+An unban adds audit metadata and can fail if the resulting file would exceed
+16 MiB. The ban stays in effect; unbans do not trigger archiving. To free space,
+stop all hosts sharing the file, back it up, and move only expired records to
+a separate archive file. Keep scheduled bans in the active file. Restart the
+hosts and retry the unban. If there is not enough expired history to free
+space, stop the hosts, back up the file, and remove only the active records
+matching the unban's type and offender (PlayFab ID for account bans, IP address
+for IP bans). Keep those records separately for audit, then restart the hosts.
+
 When a new ban would exceed the file's record or size limit, the server moves
 all expired bans to `ban-list.archive.jsonl`. If the pending bans still won't
 fit, it moves the first 1,000 remaining records, or the number of pending bans

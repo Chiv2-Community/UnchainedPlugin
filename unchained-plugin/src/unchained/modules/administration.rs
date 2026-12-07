@@ -262,13 +262,18 @@ impl HostModeration {
         match command {
             Self::History(cmd) => {
                 let query = cmd.query()?;
-                return Ok(history(&with_store(BanStore::snapshot)?, &query));
+                let report = with_store(|store| store.report(Some(&query)))?;
+                return Ok(history(&report));
             }
             Self::Details(cmd) => {
                 let query = cmd.query()?;
-                return Ok(details(&with_store(BanStore::snapshot)?, &query, Utc::now()));
+                let report = with_store(|store| store.report(Some(&query)))?;
+                return Ok(details(&report, Utc::now()));
             }
-            Self::List => return Ok(summary(&with_store(BanStore::snapshot)?, Utc::now())),
+            Self::List => {
+                let report = with_store(|store| store.report(None))?;
+                return Ok(summary(&report, Utc::now()));
+            }
             Self::Ban(cmd) => with_store(|store| cmd.execute(store, Identity::console()))?,
             Self::Unban(cmd) => with_store(|store| cmd.execute(store, Identity::console()))?,
         }

@@ -40,7 +40,15 @@ impl BanStore {
         )
     }
 
-    #[cfg(any(feature = "cli_commands", test))]
+    #[cfg(feature = "cli_commands")]
+    pub(crate) fn report(&self, query: Option<&str>) -> Result<render::BanReport, String> {
+        self.0.read(|snapshot| {
+            let saved = snapshot.entries().iter().filter(|e| !e.pending).map(|e| &e.value);
+            render::select(saved, query)
+        })
+    }
+
+    #[cfg(test)]
     pub fn snapshot(&self) -> Result<Vec<Ban>, String> {
         self.0.read(|snapshot| {
             snapshot

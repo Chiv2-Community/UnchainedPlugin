@@ -1,9 +1,52 @@
 use super::model::{Ban, BanType};
 use chrono::{DateTime, Utc};
+use itertools::Itertools;
+use std::{cmp::Reverse, net::IpAddr};
 use tabled::{
     builder::Builder,
     settings::{Alignment, Padding, Style},
 };
+
+const ROW_LIMIT: usize = 200;
+
+pub(crate) struct BanReport {
+    rows: Vec<Ban>,
+    total: usize,
+}
+
+pub(super) fn select<'a>(mut entries: impl Iterator<Item = &'a Ban>, query: Option<&str>) -> BanReport {
+    let Some(query) = query else {
+        let rows: Vec<_> = entries.by_ref().take(ROW_LIMIT).cloned().collect();
+        let total = rows.len() + entries.count();
+        return BanReport { rows, total };
+    };
+    if query.trim().is_empty() {
+        return BanReport {
+            rows: Vec::new(),
+            total: 0,
+        };
+    }
+
+    let ip = query.parse::<IpAddr>().ok().map(|ip| ip.to_canonical());
+    let mut total = 0;
+    let rows = entries
+        .filter(|entry| {
+            entry.playfab_id().eq_ignore_ascii_case(query)
+                || ip.is_some_and(|ip| entry.offender.ip_address == Some(ip))
+                || entry
+                    .offender
+                    .name
+                    .as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(query))
+        })
+        .inspect(|_| total += 1)
+        .enumerate()
+        // Keep file order for equal timestamps.
+        .k_smallest_by_key(ROW_LIMIT, |(i, ban)| (Reverse(ban.time_of_ban), *i))
+        .map(|(_, ban)| ban.clone())
+        .collect();
+    BanReport { rows, total }
+}
 
 pub(super) fn ban_added(ban: &Ban) -> String {
     let offender = &ban.offender;
@@ -44,7 +87,7 @@ fn table(rows: impl IntoIterator<Item = Vec<String>>) -> String {
     table.with((Style::blank(), Alignment::left(), Padding::new(0, 1, 0, 0)));
     table.to_string()
 }
-pub fn summary(entries: &[Ban], now: DateTime<Utc>) -> String {
+pub fn summary(report: &BanReport, now: DateTime<Utc>) -> String {
     let header = [
         "Offender",
         "Type",
@@ -58,7 +101,7 @@ pub fn summary(entries: &[Ban], now: DateTime<Utc>) -> String {
     ]
     .map(str::to_owned)
     .to_vec();
-    let rows = entries.iter().take(200).map(|ban| {
+    let rows = report.rows.iter().map(|ban| {
         let ip = ban.offender.ip_address.map(|ip| ip.to_string());
         vec![
             value(
@@ -84,34 +127,14 @@ pub fn summary(entries: &[Ban], now: DateTime<Utc>) -> String {
             ban.effective_expiration()
                 .map(date)
                 .unwrap_or_else(|| "Permanent".into()),
-            if ban.is_active(now) { "Active" } else { "Expired" }.into(),
+            status(ban, now).into(),
         ]
     });
     format!(
-        "Bans: {} (showing up to 200)\n{}",
-        entries.len(),
+        "Bans: {} (showing up to {ROW_LIMIT})\n{}",
+        report.total,
         table(std::iter::once(header).chain(rows))
     )
-}
-fn matching<'a>(entries: &'a [Ban], query: &str) -> Vec<&'a Ban> {
-    if query.trim().is_empty() {
-        return Vec::new();
-    }
-    let ip = query.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_canonical());
-    let mut matches: Vec<_> = entries
-        .iter()
-        .filter(|entry| {
-            entry.playfab_id().eq_ignore_ascii_case(query)
-                || ip.is_some_and(|ip| entry.offender.ip_address == Some(ip))
-                || entry
-                    .offender
-                    .name
-                    .as_deref()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(query))
-        })
-        .collect();
-    matches.sort_by_key(|ban| std::cmp::Reverse(ban.time_of_ban));
-    matches
 }
 
 pub(super) fn denial_message(reason: Option<&str>) -> String {
@@ -141,13 +164,12 @@ fn value(text: Option<&str>) -> String {
     text.filter(|s| !s.is_empty()).map(cell).unwrap_or_else(|| "-".into())
 }
 
-pub fn history(entries: &[Ban], query: &str) -> String {
-    let matches = matching(entries, query);
-    if matches.is_empty() {
+pub fn history(report: &BanReport) -> String {
+    if report.rows.is_empty() {
         return "No matching bans.".into();
     }
     let header = ["Banned by", "Reason", "Date", "Duration"].map(str::to_owned).to_vec();
-    let rows = matches.iter().take(200).map(|ban| {
+    let rows = report.rows.iter().map(|ban| {
         vec![
             value(ban.banned_by.name.as_deref()),
             value(ban.reason.as_deref()),
@@ -156,19 +178,18 @@ pub fn history(entries: &[Ban], query: &str) -> String {
         ]
     });
     let mut output = table(std::iter::once(header).chain(rows));
-    if matches.len() > 200 {
-        output.push_str(&format!("\nShowing 200 of {} matching bans.", matches.len()));
+    if report.total > ROW_LIMIT {
+        output.push_str(&format!("\nShowing {ROW_LIMIT} of {} matching bans.", report.total));
     }
     output
 }
 
-pub fn details(entries: &[Ban], query: &str, now: DateTime<Utc>) -> String {
-    let matches = matching(entries, query);
-    if matches.is_empty() {
+pub fn details(report: &BanReport, now: DateTime<Utc>) -> String {
+    if report.rows.is_empty() {
         return "No matching bans.".into();
     }
-    let mut output = format!("Matching bans: {} (showing up to 200)\n", matches.len());
-    for ban in matches.into_iter().take(200) {
+    let mut output = format!("Matching bans: {} (showing up to {ROW_LIMIT})\n", report.total);
+    for ban in &report.rows {
         let fields = [
             ("Ban type", ban_type(ban.ban_type).into()),
             ("Offender", value(ban.offender.name.as_deref())),
@@ -241,10 +262,20 @@ pub fn details(entries: &[Ban], query: &str, now: DateTime<Utc>) -> String {
                         .as_deref(),
                 ),
             ),
-            ("Status", if ban.is_active(now) { "Active" } else { "Expired" }.into()),
+            ("Status", status(ban, now).into()),
         ];
         output.push_str(&table(fields.into_iter().map(|(key, value)| vec![key.into(), value])));
         output.push('\n');
     }
     output
+}
+
+fn status(ban: &Ban, now: DateTime<Utc>) -> &'static str {
+    if ban.time_of_ban > now {
+        "Scheduled"
+    } else if ban.is_active(now) {
+        "Active"
+    } else {
+        "Expired"
+    }
 }

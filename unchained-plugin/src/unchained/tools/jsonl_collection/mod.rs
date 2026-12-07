@@ -81,7 +81,7 @@ pub enum InsertError {
     MaxFileBytesExceeded,
     /// Rejected before any record bytes were written.
     Rejected(String),
-    /// Some or all bytes may have reached disk. Reconcile before retrying.
+    /// An append or archive operation may have reached disk. Reconcile before retrying.
     Unconfirmed(String),
 }
 
@@ -107,9 +107,11 @@ pub struct JsonlCollection<I, T> {
 /// Optional write policies for a watched collection.
 pub struct WritePolicy<T> {
     /// Archive policy for inserts that exceed the file's count or byte limit.
+    /// If archive publication is unconfirmed, reconcile both files before reopening
+    /// the collection to reenable automatic rotation.
     pub rotation: Option<RotationPolicy<T>>,
     /// Treat an equivalent confirmed record as a successful insert. Equivalent
-    /// records must share at least one index; pending records are not compared.
+    /// records must share at least one index. Only confirmed records can satisfy a receipt.
     pub equivalent: Option<fn(&T, &T) -> bool>,
 }
 
@@ -322,6 +324,7 @@ struct CollectionState<I, T> {
     pending: std::collections::VecDeque<Pending<I, T>>,
     pending_inserts: usize,
     write_error: Option<String>,
+    rotation_error: Option<String>,
     needs_separator: bool,
 }
 
@@ -337,6 +340,8 @@ struct CollectionData<I, T> {
     progress: Mutex<()>,
     updated: Condvar,
     state: RwLock<CollectionState<I, T>>,
+    #[cfg(test)]
+    fail_remove_after_archive: std::sync::atomic::AtomicBool,
 }
 impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
     fn new<V: IntoIterator<Item = I>>(
@@ -358,10 +363,13 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             policy,
             progress: Default::default(),
             updated: Default::default(),
+            #[cfg(test)]
+            fail_remove_after_archive: Default::default(),
             state: RwLock::new(CollectionState {
                 pending: Default::default(),
                 pending_inserts: 0,
                 write_error: None,
+                rotation_error: None,
                 needs_separator: false,
                 snapshot: Snapshot::default(),
                 load_error: Some("loading".into()),
