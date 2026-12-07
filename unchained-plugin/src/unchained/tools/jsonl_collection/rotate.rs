@@ -38,8 +38,11 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         // Once expired rows are excluded, a prefix keeps a match iff it keeps the last match.
         let mut last_matches = vec![None; keys.len()];
         let mut candidates = Snapshot::default();
-        // None means not yet decoded; Some tracks eligibility in the current trial.
-        let mut active = vec![None; keys.len()];
+        let mut active = vec![false; keys.len()];
+        // Discovery order can differ from queue order. Zero means not yet decoded.
+        let mut discovered_at = vec![0; keys.len()];
+        let mut predecessors = vec![(0, Vec::new()); keys.len()];
+        let mut compared_for = vec![usize::MAX; keys.len()];
         // A confirmed match is usable only before the first edit to any of its indexes.
         let mut edited_live = Vec::new();
         if self.policy.equivalent.is_some() {
@@ -62,7 +65,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         let mut project = |first, expires: Option<&[bool]>| {
             let equivalent = self.policy.equivalent;
             let mut pending = entries[live.len()..].iter();
-            active.iter_mut().flatten().for_each(|active| *active = false);
+            active.fill(false);
             let (mut count, mut bytes) = (0, 0);
             for (i, op) in state.pending.iter().enumerate() {
                 let line = match op {
@@ -70,7 +73,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                     Pending::Update { index, .. } => {
                         if equivalent.is_some() {
                             for e in candidates.matching_confirmed(index.as_ref()) {
-                                active[e.metadata.line_index] = Some(false);
+                                active[e.metadata.line_index] = false;
                             }
                         }
                         continue;
@@ -110,28 +113,55 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                     } else {
                         keys.iter().any(|key| confirmed(key).any(|e| eq(&e.value, value)))
                     };
-                    if has_confirmed
-                        || keys.iter().any(|key| {
-                            candidates
-                                .matching_confirmed(key)
-                                .any(|e| active[e.metadata.line_index] == Some(true) && eq(&e.value, value))
-                        })
-                    {
+                    if has_confirmed {
                         continue;
                     }
-                    if active[i].is_none()
-                        && !self.index_append(
+                    let has_predecessor = if expires.is_some() {
+                        let (scanned, matches) = &mut predecessors[i];
+                        // Only scan newly decoded candidates. Keep equivalent predecessors even
+                        // if inactive now; FIFO replay decides eligibility in each trial.
+                        for key in keys.iter() {
+                            for e in candidates
+                                .matching_confirmed(key)
+                                .rev()
+                                .take_while(|e| discovered_at[e.metadata.line_index] > *scanned)
+                            {
+                                let row = e.metadata.line_index;
+                                if row < i && compared_for[row] != i {
+                                    // Shared keys can expose the same pair more than once.
+                                    compared_for[row] = i;
+                                    if eq(&e.value, value) {
+                                        matches.push(row);
+                                    }
+                                }
+                            }
+                        }
+                        *scanned = candidates.entries().len();
+                        matches.iter().any(|&row| active[row])
+                    } else {
+                        keys.iter().any(|key| {
+                            candidates
+                                .matching_confirmed(key)
+                                .any(|e| active[e.metadata.line_index] && eq(&e.value, value))
+                        })
+                    };
+                    if has_predecessor {
+                        continue;
+                    }
+                    if discovered_at[i] == 0 {
+                        if !self.index_append(
                             &mut candidates,
                             line,
                             RecordPosition {
                                 line_index: i,
                                 ..metadata
                             },
-                        )
-                    {
-                        return None;
+                        ) {
+                            return None;
+                        }
+                        discovered_at[i] = candidates.entries().len();
                     }
-                    active[i] = Some(true);
+                    active[i] = true;
                 }
                 count += 1;
                 bytes += metadata.byte_length;

@@ -144,6 +144,9 @@ fn open_with_options(path: PathBuf, options: jsonl::CollectionOptions) -> Result
     {
         return Err("Active ban-list filenames must not end in .archive.jsonl".into());
     }
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lock")) {
+        return Err("Active ban-list filenames must not end in .lock".into());
+    }
     let default_name = filename == NAME.as_bytes() || (cfg!(windows) && filename.eq_ignore_ascii_case(NAME.as_bytes()));
     let policy = jsonl::WritePolicy {
         rotation: Some(jsonl::RotationPolicy {
