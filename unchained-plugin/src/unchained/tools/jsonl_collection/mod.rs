@@ -196,25 +196,27 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
     /// Wait at most `timeout` for a usable snapshot and for the queue to drain.
     /// Reports write errors until a new batch is queued.
     pub fn flush(&self, timeout: Duration) -> Result<(), String> {
-        let data = &self.inner;
-        let mut guard = data.progress.lock();
-        let wait = data.updated.wait_while_for(
-            &mut guard,
-            |progress| !progress.stopped && (!progress.receipts.is_empty() || progress.load_error.is_some()),
-            timeout,
-        );
-        if guard.stopped {
-            Err("JSONL worker stopped".into())
-        } else if let Some(error) = &guard.write_error {
-            Err(error.clone())
-        } else if wait.timed_out() {
-            Err(guard
-                .load_error
-                .clone()
-                .unwrap_or_else(|| "JSONL flush timed out".into()))
-        } else {
-            Ok(())
-        }
+        watch::blocking_wait(|| {
+            let data = &self.inner;
+            let mut guard = data.progress.lock();
+            let wait = data.updated.wait_while_for(
+                &mut guard,
+                |progress| !progress.stopped && (!progress.receipts.is_empty() || progress.load_error.is_some()),
+                timeout,
+            );
+            if guard.stopped {
+                Err("JSONL worker stopped".into())
+            } else if let Some(error) = &guard.write_error {
+                Err(error.clone())
+            } else if wait.timed_out() {
+                Err(guard
+                    .load_error
+                    .clone()
+                    .unwrap_or_else(|| "JSONL flush timed out".into()))
+            } else {
+                Ok(())
+            }
+        })
     }
     /// Move matching entries to `destination` in file order and return the number moved.
     /// `predicate` sees current source positions; for example, `|e| e.metadata.line_index < 1000`.

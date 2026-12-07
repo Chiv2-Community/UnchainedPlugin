@@ -87,6 +87,37 @@ fn flush_times_out_during_observer_callback() {
 }
 
 #[test]
+fn flush_yields_the_only_tokio_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    fs::write(&path, b"1\n").unwrap();
+    let c = Numbers::open(&path, |n| [*n]).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let (resume, gate) = mpsc::channel();
+    let gate = Mutex::new(gate);
+    let receipt = c
+        .update(1, move |_| {
+            gate.lock().recv_timeout(WAIT * 2).unwrap();
+            Some(2)
+        })
+        .unwrap();
+    // The edit cannot finish until flush lets the sole worker run the release task.
+    let (result, _collection) = runtime
+        .block_on(runtime.spawn(async move {
+            let release = tokio::spawn(async move { resume.send(()).unwrap() });
+            let result = c.flush(WAIT);
+            release.await.unwrap();
+            (result, c)
+        }))
+        .unwrap();
+    assert_eq!(result, Ok(()));
+    assert_eq!(receipt.wait().unwrap(), 1);
+}
+
+#[test]
 fn worker_panic_disconnects_receipts_while_enqueue_holds_snapshot() {
     static VALIDATOR: Mutex<Option<Gate>> = Mutex::new(None);
     let dir = tempfile::tempdir().unwrap();
@@ -1262,6 +1293,27 @@ fn rotation_partitions_original_bytes(prefix: Option<&[u8]>, expected: &[u8]) {
         assert_eq!(fs::read(&archive).unwrap(), expected);
         assert_eq!(fs::read(path).unwrap(), b"2\n4");
     });
+}
+
+#[test]
+fn automatic_rotation_preserves_archive_order_across_adjacent_spans() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    let initial = b"1\r\n9\n2\n3\n9";
+    fs::write(&path, initial).unwrap();
+    let c = with_rotation(
+        &path,
+        &archive,
+        CollectionOptions {
+            max_file_bytes: initial.len() as u64,
+            ..Default::default()
+        },
+        1,
+    );
+    c.insert(444).unwrap().wait().unwrap();
+    assert_eq!(fs::read(&archive).unwrap(), b"9\n9\n1\r\n");
+    assert_eq!(fs::read(&path).unwrap(), b"2\n3\n444\n");
 }
 
 #[cfg(unix)]

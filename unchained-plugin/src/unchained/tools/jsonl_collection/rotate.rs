@@ -301,9 +301,10 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         input.rewind()?;
         let mut retained = NamedTempFile::new_in(source_parent)?;
         let mut offset = 0;
-        for pos in &selected {
-            copy_bytes(&mut input, &mut retained, pos.byte_offset - offset)?;
-            offset = pos.byte_offset + pos.byte_length;
+        for span in selected.chunk_by(|a, b| a.byte_offset + a.byte_length == b.byte_offset) {
+            copy_bytes(&mut input, &mut retained, span[0].byte_offset - offset)?;
+            let last = span[span.len() - 1];
+            offset = last.byte_offset + last.byte_length;
             input.seek(SeekFrom::Start(offset))?;
         }
         io::copy(&mut input, &mut retained)?;
