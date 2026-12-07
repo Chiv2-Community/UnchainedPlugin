@@ -72,6 +72,22 @@ fn appended_ban_is_enforced_alongside_existing_bans() {
     assert_eq!(is_banned(&store, "ABC", Utc::now()), Ok(true));
 }
 
+#[test]
+fn startup_counts_distinct_accounts_then_ip_only_offenders() {
+    let first = ban();
+    let mut second = first.clone();
+    second.offender.playfab_id = Some("DEF".into());
+    let mut anonymous = first.clone();
+    anonymous.ban_type = BanType::Ip;
+    anonymous.offender.playfab_id = None;
+    let mut mapped = anonymous.clone();
+    mapped.offender.ip_address = Some("::ffff:192.0.2.1".parse().unwrap());
+    assert_eq!(
+        super::unique_player_count([&first, &second, &first, &anonymous, &mapped].into_iter()),
+        3
+    );
+}
+
 fn is_banned(store: &BanStore, id: &str, now: DateTime<Utc>) -> Result<bool, String> {
     denial_message(store, Some(id), std::net::Ipv4Addr::LOCALHOST.into(), now).map(|r| r.is_some())
 }
