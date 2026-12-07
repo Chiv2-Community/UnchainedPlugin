@@ -29,7 +29,8 @@ pub struct Snapshot<I, T> {
     entries: Vec<JsonlEntry<T>>,
     by_index: HashMap<I, VecDeque<usize>>,
     pending_by_index: HashMap<I, VecDeque<usize>>,
-    // Pending index rows stay stable when a completed prefix is discarded.
+    pending_len: usize,
+    // Pending rows are relative to the tail, with a base that advances as rows complete.
     pending_base: usize,
 }
 impl<I, T> Default for Snapshot<I, T> {
@@ -38,6 +39,7 @@ impl<I, T> Default for Snapshot<I, T> {
             entries: Vec::new(),
             by_index: HashMap::new(),
             pending_by_index: HashMap::new(),
+            pending_len: 0,
             pending_base: 0,
         }
     }
@@ -54,7 +56,7 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
                 .get(index)
                 .into_iter()
                 .flatten()
-                .map(|&n| &self.entries[n - self.pending_base]),
+                .map(|&n| &self.pending()[n - self.pending_base]),
         )
     }
     /// Values newly present in a replacement, in incoming order. Identity is
@@ -80,6 +82,12 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
             .flatten()
             .map(|&n| &self.entries[n])
     }
+    pub(super) fn confirmed(&self) -> &[JsonlEntry<T>] {
+        &self.entries[..self.entries.len() - self.pending_len]
+    }
+    pub(super) fn pending(&self) -> &[JsonlEntry<T>] {
+        &self.entries[self.confirmed().len()..]
+    }
     pub(super) fn extend(&mut self, entries: Vec<JsonlEntry<T>>, indexes: &super::Indexer<I, T>) {
         for entry in entries {
             self.push(entry, indexes);
@@ -87,7 +95,7 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
     }
     pub(super) fn push(&mut self, entry: JsonlEntry<T>, mut indexes: impl FnMut(&T, &mut dyn FnMut(I))) {
         let (line, by_index) = if entry.pending {
-            (self.entries.len() + self.pending_base, &mut self.pending_by_index)
+            (self.pending_base + self.pending_len, &mut self.pending_by_index)
         } else {
             (self.entries.len(), &mut self.by_index)
         };
@@ -97,25 +105,49 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
                 rows.push_back(line);
             }
         });
+        self.pending_len += usize::from(entry.pending);
         self.entries.push(entry);
     }
-    pub(super) fn detach_pending(&mut self, n: usize) -> Vec<JsonlEntry<T>> {
-        self.pending_by_index.clear();
-        self.pending_base = 0;
-        self.entries.split_off(self.entries.len() - n)
+    pub(super) fn with_confirmed(&mut self, update: impl FnOnce(&mut Self)) {
+        if self.pending_len == 0 {
+            update(self);
+            return;
+        }
+        // Keep the observer's snapshot confirmed-only without rebuilding the pending index.
+        let mut tail = self.entries.split_off(self.confirmed().len());
+        let by_index = std::mem::take(&mut self.pending_by_index);
+        let base = std::mem::take(&mut self.pending_base);
+        self.pending_len = 0;
+        update(self);
+        self.pending_by_index = by_index;
+        self.pending_base = base;
+        self.pending_len = tail.len();
+        self.entries.append(&mut tail);
     }
-    pub(super) fn discard_pending(&mut self, pending: usize, count: usize, indexes: &super::Indexer<I, T>) {
-        let start = self.entries.len() - pending;
+    pub(super) fn rebase_pending(&mut self, mut separator: bool) {
+        let start = self.confirmed().len();
+        let mut last = self.confirmed().last().map(|e| e.metadata);
+        for entry in &mut self.entries[start..] {
+            entry.metadata = super::pending::position(last, separator, entry.metadata.byte_length);
+            last = Some(entry.metadata);
+            separator = false;
+        }
+    }
+    pub(super) fn discard_pending(&mut self, count: usize, indexes: &super::Indexer<I, T>) {
+        if count == 0 {
+            return;
+        }
+        let start = self.confirmed().len();
         let end = start + count;
+        self.pending_len -= count;
         if end == self.entries.len() {
             self.entries.truncate(start);
             self.pending_by_index.clear();
             self.pending_base = 0;
             return;
         }
-        let bytes = self.entries[end].metadata.byte_offset - self.entries[start].metadata.byte_offset;
         for (line, entry) in self.entries.drain(start..end).enumerate() {
-            let row = start + line + self.pending_base;
+            let row = line + self.pending_base;
             indexes(&entry.value, &mut |index| {
                 if let Entry::Occupied(mut bucket) = self.pending_by_index.entry(index) {
                     if bucket.get().front() == Some(&row) {
@@ -128,9 +160,5 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
             });
         }
         self.pending_base += count;
-        for entry in &mut self.entries[start..] {
-            entry.metadata.line_index -= count;
-            entry.metadata.byte_offset -= bytes;
-        }
     }
 }

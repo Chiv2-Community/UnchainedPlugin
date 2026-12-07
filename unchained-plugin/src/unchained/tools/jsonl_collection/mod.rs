@@ -319,7 +319,6 @@ type Observer<I, T> = fn(&Snapshot<I, T>, &[JsonlEntry<T>], bool, bool);
 struct CollectionState<I, T> {
     snapshot: Snapshot<I, T>,
     pending: VecDeque<Pending<I, T>>,
-    pending_inserts: usize,
     rotation_error: Option<String>,
     needs_separator: bool,
 }
@@ -377,7 +376,6 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             fail_remove_after_archive: Default::default(),
             state: RwLock::new(CollectionState {
                 pending: Default::default(),
-                pending_inserts: 0,
                 rotation_error: None,
                 needs_separator: false,
                 snapshot: Snapshot::default(),
@@ -399,11 +397,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         }
     }
     fn last_position(&self) -> Option<RecordPosition> {
-        let state = self.state.read();
-        let entries = state.snapshot.entries();
-        entries[..entries.len() - state.pending_inserts]
-            .last()
-            .map(|e| e.metadata)
+        self.state.read().snapshot.confirmed().last().map(|e| e.metadata)
     }
     fn refresh(&self, file: &mut FileStamp, force: bool) -> Result<(), String> {
         self.reconcile(file, force, Vec::new())
@@ -423,14 +417,9 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             return Ok(());
         }
         let mut state = self.state.write();
-        let n = state.pending_inserts;
-        let tail = if matches!(update, Ok(file::Update::Unchanged)) {
-            state.snapshot.discard_pending(n, completed.len(), &*self.indexes);
-            Vec::new()
-        } else {
-            state.snapshot.detach_pending(n)
-        };
         let confirmed = completed.len();
+        state.snapshot.discard_pending(confirmed, &*self.indexes);
+        let separator = file.needs_separator();
         // The run may have supplied the missing LF after matching this record.
         let terminated = match &update {
             Ok(file::Update::Replace(entries)) => unterminated.and_then(|mut pos| {
@@ -439,17 +428,16 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             }),
             _ => None,
         };
+        let replaced = matches!(&update, Ok(file::Update::Replace(_)));
         let loaded = match update {
-            Ok(file::Update::Replace(entries)) => {
-                (self.observe)(&state.snapshot, &entries, true, startup);
-                let mut next = Snapshot::default();
-                next.extend(entries, &*self.indexes);
-                state.snapshot = next;
-                Ok(())
-            }
-            Ok(file::Update::Append(entries)) => {
-                (self.observe)(&state.snapshot, &entries, false, false);
-                state.snapshot.extend(entries, &*self.indexes);
+            Ok(file::Update::Replace(entries) | file::Update::Append(entries)) => {
+                state.snapshot.with_confirmed(|snapshot| {
+                    (self.observe)(snapshot, &entries, replaced, startup && replaced);
+                    if replaced {
+                        *snapshot = Snapshot::default();
+                    }
+                    snapshot.extend(entries, &*self.indexes);
+                });
                 Ok(())
             }
             Ok(file::Update::Unchanged) => Ok(()),
@@ -461,16 +449,12 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                 Err(e)
             }
         };
-        state.needs_separator = file.needs_separator();
+        state.needs_separator = separator;
+        state.snapshot.rebase_pending(separator);
         for _ in 0..confirmed {
             let Some(Pending::Insert { .. }) = state.pending.pop_front() else {
                 unreachable!("completed insert must be the first queued write");
             };
-            state.pending_inserts -= 1;
-        }
-        for mut entry in tail.into_iter().skip(confirmed) {
-            entry.metadata = state.project(entry.metadata.byte_length);
-            state.snapshot.push(entry, &*self.indexes);
         }
         self.progress.lock().load_error = loaded.as_ref().err().cloned();
         for result in completed {

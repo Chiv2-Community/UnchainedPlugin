@@ -794,6 +794,71 @@ fn rejected_capacity_run_does_not_reindex_each_pending_tail() {
 }
 
 #[test]
+fn interleaved_appends_keep_the_remaining_pending_indexes() {
+    const N: u32 = 512;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    fs::write(&path, b"0\n").unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let c = Numbers::start_with_policy(
+        &path,
+        move |&n| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            [n, 0, n]
+        },
+        Default::default(),
+        |_| Ok(()),
+        |previous, incoming, replaced, startup| {
+            if !startup {
+                assert!(!replaced);
+                let [entry] = incoming else {
+                    panic!("expected one append")
+                };
+                assert_eq!(previous.entries().len(), entry.metadata.line_index);
+                assert!(previous.matching(&entry.value).next().is_none());
+                assert_eq!(previous.matching(&0).next_back().unwrap().value, entry.value - 1);
+            }
+        },
+        true,
+        Default::default(),
+    )
+    .unwrap();
+    let (started, editing) = mpsc::channel();
+    let (resume, paused) = mpsc::channel::<()>();
+    let paused = Mutex::new(paused);
+    let first = c.insert(1).unwrap();
+    let edit = c
+        .update(1, move |_| {
+            started.send(()).unwrap();
+            let _ = paused.lock().recv_timeout(WAIT * 2);
+            None
+        })
+        .unwrap();
+    let rest: Vec<_> = (2..=N)
+        .map(|n| (c.insert(n).unwrap(), c.update(n, |_| None).unwrap()))
+        .collect();
+    calls.store(0, Ordering::Relaxed);
+    drop(lock);
+    editing.recv_timeout(WAIT).unwrap();
+    let matches = c.get_all(&0).unwrap();
+    assert_eq!(matches.len(), N as usize + 1);
+    assert!(!matches[1].pending);
+    assert!(matches[2].pending);
+    assert_eq!(c.get_all(&2).unwrap(), matches[2..3]);
+    assert_eq!(matches[2].metadata.byte_offset, 4);
+    drop(resume);
+    for ((insert, edit), expected) in std::iter::once((first, edit)).chain(rest).zip(&matches[1..]) {
+        assert_eq!(insert.wait().unwrap(), expected.metadata);
+        assert_eq!(edit.wait().unwrap(), 0);
+    }
+    assert_eq!(c.get_all(&0).unwrap().last().unwrap().value, N);
+    let indexed = calls.load(Ordering::Relaxed);
+    assert!(indexed <= 2 * N as usize, "worker indexed {indexed} times");
+}
+
+#[test]
 fn interleaved_rejections_keep_the_remaining_pending_indexes() {
     const N: u32 = 512;
     let dir = tempfile::tempdir().unwrap();
