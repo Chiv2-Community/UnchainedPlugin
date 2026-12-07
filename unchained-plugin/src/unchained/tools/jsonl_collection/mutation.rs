@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io::{self, Seek, SeekFrom, Write},
 };
-impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
+impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
     pub(super) fn rewrite_matches(
         &self,
         stamp: &mut FileStamp,
@@ -56,12 +56,15 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             let parent = self.path.parent().expect("absolute path");
             let mut output = tempfile::NamedTempFile::new_in(parent)?;
             let mut at = 0;
-            for Edit { position: pos, bytes } in edits {
-                let skip = pos.byte_offset - at;
-                file::copy_bytes(&mut input, &mut output, skip)?;
-                at = pos.byte_offset + pos.byte_length;
+            for span in edits.chunk_by(|a, b| a.position.byte_offset + a.position.byte_length == b.position.byte_offset)
+            {
+                file::copy_bytes(&mut input, &mut output, span[0].position.byte_offset - at)?;
+                for edit in span {
+                    output.write_all(&edit.bytes)?;
+                }
+                let last = span[span.len() - 1].position;
+                at = last.byte_offset + last.byte_length;
                 input.seek(SeekFrom::Start(at))?;
-                output.write_all(&bytes)?;
             }
             file::copy_bytes(&mut input, &mut output, tail)?;
             drop(input);

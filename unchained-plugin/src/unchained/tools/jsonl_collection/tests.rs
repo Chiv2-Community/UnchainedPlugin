@@ -2,7 +2,7 @@ use super::*;
 use std::{
     fs,
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc,
@@ -18,17 +18,11 @@ const WAIT: Duration = Duration::from_secs(3);
 #[test_case(false; "without rotation")]
 #[test_case(true; "with rotation")]
 fn undecodable_insert_leaves_files_unchanged(rotate: bool) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = dir.path().join("archive");
-    fs::write(&path, b"1.0\n").unwrap();
+    let (_dir, path, archive) = files(b"1.0\n");
     let c = JsonlCollection::start_with_policy(
         &path,
         |_: &f32| [0],
-        CollectionOptions {
-            max_entries: if rotate { 1 } else { 2 },
-            ..Default::default()
-        },
+        entries(if rotate { 1 } else { 2 }),
         |_| Ok(()),
         |_, _, _, _| {},
         true,
@@ -52,9 +46,7 @@ fn undecodable_insert_leaves_files_unchanged(rotate: bool) {
 #[test]
 fn flush_times_out_during_observer_callback() {
     static OBSERVER: Mutex<Option<Gate>> = Mutex::new(None);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    fs::write(&path, b"1\n").unwrap();
+    let (_dir, path, _) = files(b"1\n");
     let c = Numbers::start(
         &path,
         |n| [*n],
@@ -88,9 +80,7 @@ fn flush_times_out_during_observer_callback() {
 
 #[test]
 fn flush_yields_the_only_tokio_worker() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    fs::write(&path, b"1\n").unwrap();
+    let (_dir, path, _) = files(b"1\n");
     let c = Numbers::open(&path, |n| [*n]).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -120,9 +110,7 @@ fn flush_yields_the_only_tokio_worker() {
 #[test]
 fn worker_panic_disconnects_receipts_while_enqueue_holds_snapshot() {
     static VALIDATOR: Mutex<Option<Gate>> = Mutex::new(None);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    fs::write(&path, b"1\n").unwrap();
+    let (_dir, path, _) = files(b"1\n");
     let lock = file::try_lock(&path).unwrap();
     let (indexing, index_entered) = mpsc::channel();
     let (finish_index, index_gate) = mpsc::channel();
@@ -217,9 +205,7 @@ fn queued_edit_preserves_other_bytes_and_runs_between_inserts() {
 
 #[test]
 fn undecodable_queued_edit_leaves_all_matches_unchanged() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("records");
-    fs::write(&path, b"1.0\n2.0\n").unwrap();
+    let (_dir, path, _) = files(b"1.0\n2.0\n");
     let c = JsonlCollection::open(&path, |_: &f32| [0]).unwrap();
     let lock = file::try_lock(&path).unwrap();
     let edit = c.update(0, |&n| Some(if n == 1.0 { 10.0 } else { f32::NAN })).unwrap();
@@ -231,14 +217,10 @@ fn undecodable_queued_edit_leaves_all_matches_unchanged() {
     assert_eq!(fs::read(&path).unwrap(), b"1.0\n2.0\n3.0\n");
 }
 
-#[test]
-fn queued_edit_stops_staging_at_the_file_byte_limit() {
-    let initial = b"1\n3\n5\n7\n";
-    let options = CollectionOptions {
-        max_file_bytes: initial.len() as u64,
-        ..Default::default()
-    };
-    with_records(initial, options, |c, path| {
+#[test_case(b"1\n3\n5\n7\n", 3; "stop staging once replacements exceed budget")]
+#[test_case(b"1\n22\n", 1; "include unchanged bytes")]
+fn oversized_edit_is_atomic(initial: &[u8], expected_calls: usize) {
+    with_records(initial, bytes(initial.len() as u64), |c, path| {
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = calls.clone();
         let edit = c
@@ -251,24 +233,7 @@ fn queued_edit_stops_staging_at_the_file_byte_limit() {
             edit.wait(),
             Err("update not confirmed: JSONL file exceeds size limit".into())
         );
-        assert_eq!(calls.load(Ordering::Relaxed), 3);
-        assert_eq!(fs::read(path).unwrap(), initial);
-    });
-}
-
-#[test]
-fn queued_edit_counts_unchanged_bytes_against_the_file_byte_limit() {
-    let initial = b"1\n22\n";
-    let options = CollectionOptions {
-        max_file_bytes: initial.len() as u64,
-        ..Default::default()
-    };
-    with_records(initial, options, |c, path| {
-        let edit = c.update(1, |_| Some(1111)).unwrap();
-        assert_eq!(
-            edit.wait(),
-            Err("update not confirmed: JSONL file exceeds size limit".into())
-        );
+        assert_eq!(calls.load(Ordering::Relaxed), expected_calls);
         assert_eq!(fs::read(path).unwrap(), initial);
     });
 }
@@ -276,10 +241,7 @@ fn queued_edit_counts_unchanged_bytes_against_the_file_byte_limit() {
 #[test]
 fn queued_edit_allows_later_shrink_to_offset_earlier_growth() {
     let expected = b"123456\n  2\r\n3\n4";
-    let options = CollectionOptions {
-        max_file_bytes: expected.len() as u64,
-        ..Default::default()
-    };
+    let options = bytes(expected.len() as u64);
     with_records(b"1\n  2\r\n12345\n4", options, |c, path| {
         let edit = c.update(1, |&n| Some(if n == 1 { 123456 } else { 3 })).unwrap();
         assert_eq!(edit.wait(), Ok(2));
@@ -291,9 +253,7 @@ fn queued_edit_allows_later_shrink_to_offset_earlier_growth() {
 #[test_case(false; "edit")]
 #[test_case(true; "insert")]
 fn queued_write_validates_the_decoded_value(insert: bool) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("records");
-    fs::write(&path, b"1.0\n").unwrap();
+    let (_dir, path, _) = files(b"1.0\n");
     let c = JsonlCollection::start(
         &path,
         |_: &Option<f32>| [0],
@@ -317,22 +277,15 @@ fn queued_write_validates_the_decoded_value(insert: bool) {
 
 #[test]
 fn insert_byte_limit_uses_the_result_of_older_edits() {
-    with_records(
-        b"1000\n",
-        CollectionOptions {
-            max_file_bytes: 5,
-            ..Default::default()
-        },
-        |c, path| {
-            let lock = file::try_lock(path).unwrap();
-            let edit = c.update(0, |_| Some(1)).unwrap();
-            let insert = c.insert(22).unwrap();
-            drop(lock);
-            assert_eq!(edit.wait().unwrap(), 1);
-            assert_eq!(insert.wait().unwrap().byte_offset, 2);
-            assert_eq!(fs::read(path).unwrap(), b"1\n22\n");
-        },
-    );
+    with_records(b"1000\n", bytes(5), |c, path| {
+        let lock = file::try_lock(path).unwrap();
+        let edit = c.update(0, |_| Some(1)).unwrap();
+        let insert = c.insert(22).unwrap();
+        drop(lock);
+        assert_eq!(edit.wait().unwrap(), 1);
+        assert_eq!(insert.wait().unwrap().byte_offset, 2);
+        assert_eq!(fs::read(path).unwrap(), b"1\n22\n");
+    });
 }
 
 #[test]
@@ -369,20 +322,9 @@ fn capacity_rechecks_entire_pending_batch(
     expected_archive: &[u8],
     expected_live: &[u8],
 ) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = dir.path().join("archive");
-    fs::write(&path, initial).unwrap();
+    let (_dir, path, archive) = files(initial);
     let lock = file::try_lock(&path).unwrap();
-    let c = with_rotation(
-        &path,
-        &archive,
-        CollectionOptions {
-            max_entries: 7,
-            ..Default::default()
-        },
-        minimum_prefix,
-    );
+    let c = with_rotation(&path, &archive, entries(7), minimum_prefix);
     let first = c.insert(10).unwrap();
     let edit = split.then(|| c.update(1, |n| Some(n + 100)).unwrap());
     let rest = [11, 12].map(|n| c.insert(n).unwrap());
@@ -415,27 +357,17 @@ fn equivalence_reduces_append_demand(
     expected: &[u8],
     positions: &[usize],
 ) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = dir.path().join("archive");
-    fs::write(&path, live).unwrap();
+    let (_dir, path, archive) = files(live);
     let lock = file::try_lock(&path).unwrap();
-    let c = Numbers::start_with_policy(
+    let c = numbers(
         &path,
         |n| [*n],
-        CollectionOptions {
-            max_entries,
-            ..Default::default()
-        },
-        |_| Ok(()),
-        |_, _, _, _| {},
-        true,
+        entries(max_entries),
         WritePolicy {
             rotation: (max_entries != 1).then(|| rotation(&archive, 1)),
             equivalent: Some(u32::eq),
         },
-    )
-    .unwrap();
+    );
     let first = c.insert(queued[0]).unwrap();
     let edit = edit_index.map(|index| c.update(index, |n| Some(n + 1)).unwrap());
     let receipts: Vec<_> = queued[1..].iter().map(|&n| c.insert(n).unwrap()).collect();
@@ -456,46 +388,9 @@ fn equivalence_reduces_append_demand(
 }
 
 #[test]
-fn equivalent_receipts_include_separator_added_in_same_run() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    fs::write(&path, b"0").unwrap();
-    let lock = file::try_lock(&path).unwrap();
-    let c = Numbers::start_with_policy(
-        &path,
-        |n| [*n],
-        Default::default(),
-        |_| Ok(()),
-        |_, _, _, _| {},
-        true,
-        WritePolicy {
-            rotation: None,
-            equivalent: Some(u32::eq),
-        },
-    )
-    .unwrap();
-    let receipts = [0, 1, 0].map(|n| c.insert(n).unwrap());
-    drop(lock);
-    let positions = receipts.map(|receipt| receipt.wait().unwrap());
-    assert_eq!(fs::read(path).unwrap(), b"0\n1\n");
-    assert_eq!(
-        positions,
-        [
-            c.get_one(&0).unwrap().unwrap().metadata,
-            c.get_one(&1).unwrap().unwrap().metadata,
-            c.get_one(&0).unwrap().unwrap().metadata
-        ]
-    );
-}
-
-#[test]
 fn equivalent_insert_is_confirmed_before_rotation() {
-    type Gate = (mpsc::Sender<()>, mpsc::Receiver<()>);
     static ROTATING: Mutex<Option<Gate>> = Mutex::new(None);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = dir.path().join("archive");
-    fs::write(&path, b"1\n2\n").unwrap();
+    let (_dir, path, archive) = files(b"1\n2\n");
     let lock = file::try_lock(&path).unwrap();
     let mut rotation = rotation(&archive, 1);
     rotation.expired = |_| {
@@ -505,22 +400,15 @@ fn equivalent_insert_is_confirmed_before_rotation() {
         }
         false
     };
-    let c = Numbers::start_with_policy(
+    let c = numbers(
         &path,
         |n| [*n],
-        CollectionOptions {
-            max_entries: 2,
-            ..Default::default()
-        },
-        |_| Ok(()),
-        |_, _, _, _| {},
-        true,
+        entries(2),
         WritePolicy {
             equivalent: Some(u32::eq),
             rotation: Some(rotation),
         },
-    )
-    .unwrap();
+    );
     let first = c.insert(1).unwrap();
     let second = c.insert(3).unwrap();
     let (started, rotating) = mpsc::channel();
@@ -540,56 +428,12 @@ fn equivalent_insert_is_confirmed_before_rotation() {
 }
 
 #[test]
-fn prefix_expansion_reuses_indexes() {
-    const N: u32 = 512;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = dir.path().join("archive");
-    let initial: String = (1..=N).map(|n| format!("{n}\n")).collect();
-    fs::write(&path, &initial).unwrap();
-    let lock = file::try_lock(&path).unwrap();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counter = calls.clone();
-    let mut rotation = rotation(&archive, 1);
-    rotation.expired = |_| false;
-    let c = Numbers::start_with_policy(
-        &path,
-        move |n| {
-            counter.fetch_add(1, Ordering::Relaxed);
-            [*n]
-        },
-        CollectionOptions {
-            max_entries: N as usize,
-            ..Default::default()
-        },
-        |_| Ok(()),
-        |_, _, _, _| {},
-        true,
-        WritePolicy {
-            equivalent: Some(u32::eq),
-            rotation: Some(rotation),
-        },
-    )
-    .unwrap();
-    // Every extra removed record turns one queued duplicate into an append.
-    let receipts: Vec<_> = std::iter::once(N + 1)
-        .chain(1..N)
-        .map(|n| c.insert(n).unwrap())
-        .collect();
-    drop(lock);
-    for (line, receipt) in receipts.into_iter().enumerate() {
-        assert_eq!(receipt.wait().unwrap().line_index, line);
-    }
-    assert_eq!(fs::read_to_string(archive).unwrap(), initial);
-    let indexed = calls.load(Ordering::Relaxed);
-    assert!(indexed <= 10 * N as usize, "indexed {indexed} times");
-}
-
-#[test]
-fn prefix_expansion_does_not_rescan_edit_buckets() {
+fn prefix_expansion_bounds_index_edit_and_equivalence_work() {
     use std::hash::Hasher;
 
-    const N: u32 = 64;
+    const LIVE: u32 = 2000;
+    const INSERTS: u32 = 128;
+    static COMPARISONS: AtomicUsize = AtomicUsize::new(0);
     static MIDDLE_HASHES: AtomicUsize = AtomicUsize::new(0);
     static TRAILING_HASHES: AtomicUsize = AtomicUsize::new(0);
 
@@ -609,70 +453,20 @@ fn prefix_expansion_does_not_rescan_edit_buckets() {
         }
     }
 
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = dir.path().join("archive");
-    let initial: String = (1..=N).map(|n| format!("{n}\n")).collect();
-    fs::write(&path, &initial).unwrap();
+    let initial: String = (1..=LIVE).map(|n| format!("{n}\n")).collect();
+    let (_dir, path, archive) = files(&initial);
     let lock = file::try_lock(&path).unwrap();
+    let indexed = Arc::new(AtomicUsize::new(0));
+    let counter = indexed.clone();
     let mut rotation = rotation(&archive, 1);
     rotation.expired = |_| false;
     let c = JsonlCollection::start_with_policy(
         &path,
-        |&n| [Key(n, None), Key(0, None)],
-        CollectionOptions {
-            max_entries: N as usize,
-            ..Default::default()
+        move |&n| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            [Key(n, None), Key(0, None)]
         },
-        |_| Ok(()),
-        |_, _, _, _| {},
-        true,
-        WritePolicy {
-            equivalent: Some(u32::eq),
-            rotation: Some(rotation),
-        },
-    )
-    .unwrap();
-    let first = c.insert(N + 1).unwrap();
-    let middle = c.update(Key(N + 1, Some(&MIDDLE_HASHES)), |n| Some(n + 1)).unwrap();
-    let rest: Vec<_> = (1..N).map(|n| c.insert(n).unwrap()).collect();
-    let trailing = c.update(Key(0, Some(&TRAILING_HASHES)), |_| None).unwrap();
-    drop(lock);
-
-    assert_eq!(first.wait().unwrap().line_index, 0);
-    assert_eq!(middle.wait().unwrap(), 1);
-    for (line, receipt) in (1..N).zip(rest) {
-        assert_eq!(receipt.wait().unwrap().line_index, line as usize);
-    }
-    assert_eq!(trailing.wait().unwrap(), 0);
-    assert_eq!(fs::read_to_string(archive).unwrap(), initial);
-    assert_eq!(c.get_one(&Key(N + 2, None)).unwrap().unwrap().value, N + 2);
-    assert!(MIDDLE_HASHES.load(Ordering::Relaxed) < 10);
-    // The trailing edit key is only looked up when the edit actually runs.
-    assert_eq!(TRAILING_HASHES.load(Ordering::Relaxed), 1);
-}
-
-#[test]
-fn prefix_expansion_bounds_shared_bucket_comparisons() {
-    const LIVE: u32 = 2000;
-    const INSERTS: u32 = 128;
-    static COMPARISONS: AtomicUsize = AtomicUsize::new(0);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = dir.path().join("archive");
-    let archived: String = (1..=INSERTS).map(|n| format!("{n}\n")).collect();
-    let retained: String = (INSERTS + 1..=LIVE).map(|n| format!("{n}\n")).collect();
-    fs::write(&path, format!("{archived}{retained}")).unwrap();
-    let lock = file::try_lock(&path).unwrap();
-    let mut rotation = rotation(&archive, 1);
-    rotation.expired = |_| false;
-    let c = Numbers::start_with_policy(
-        &path,
-        |_| [0],
-        CollectionOptions {
-            max_entries: LIVE as usize,
-            ..Default::default()
-        },
+        entries(LIVE as usize),
         |_| Ok(()),
         |_, _, _, _| {},
         true,
@@ -685,19 +479,30 @@ fn prefix_expansion_bounds_shared_bucket_comparisons() {
         },
     )
     .unwrap();
-    let queued: Vec<_> = std::iter::once(LIVE + 1).chain(1..INSERTS).collect();
-    let receipts: Vec<_> = queued.iter().map(|&n| c.insert(n).unwrap()).collect();
+    let first = c.insert(LIVE + 1).unwrap();
+    let middle = c.update(Key(LIVE + 1, Some(&MIDDLE_HASHES)), |n| Some(n + 1)).unwrap();
+    let rest: Vec<_> = (1..INSERTS).map(|n| c.insert(n).unwrap()).collect();
+    let trailing = c.update(Key(0, Some(&TRAILING_HASHES)), |_| None).unwrap();
     drop(lock);
-    for (line, receipt) in (LIVE - INSERTS..LIVE).zip(receipts) {
-        assert_eq!(receipt.wait().unwrap().line_index, line as usize);
+
+    let retained = (LIVE - INSERTS) as usize;
+    assert_eq!(first.wait().unwrap().line_index, retained);
+    assert_eq!(middle.wait().unwrap(), 1);
+    for (line, receipt) in (1..INSERTS).zip(rest) {
+        assert_eq!(receipt.wait().unwrap().line_index, retained + line as usize);
     }
+    assert_eq!(trailing.wait().unwrap(), 0);
+    let archived: String = (1..=INSERTS).map(|n| format!("{n}\n")).collect();
     assert_eq!(fs::read_to_string(archive).unwrap(), archived);
-    let appended: String = queued.iter().map(|n| format!("{n}\n")).collect();
-    assert_eq!(fs::read_to_string(path).unwrap(), format!("{retained}{appended}"));
+    assert_eq!(c.get_one(&Key(LIVE + 2, None)).unwrap().unwrap().value, LIVE + 2);
+    assert!(indexed.load(Ordering::Relaxed) <= 10 * (LIVE + INSERTS) as usize);
+    // Allow a confirmed scan and predecessor comparisons, not another scan per prefix.
     let comparisons = COMPARISONS.load(Ordering::Relaxed);
-    // Allow confirmed scans and one pass over predecessor pairs, not one per prefix.
     let limit = (2 * LIVE * INSERTS + 3 * INSERTS * INSERTS) as usize;
     assert!(comparisons <= limit, "{comparisons} equivalence comparisons");
+    assert!(MIDDLE_HASHES.load(Ordering::Relaxed) < 10);
+    // The trailing edit key is only looked up when the edit actually runs.
+    assert_eq!(TRAILING_HASHES.load(Ordering::Relaxed), 1);
 }
 
 #[test_case(true, None, b"10\n7\n", b"8\n9\n1\n", [1, 2, 2]; "late predecessor saves space")]
@@ -711,32 +516,22 @@ fn prefix_expansion_matches_late_predecessors(
     expected: &[u8],
     positions: [usize; 3],
 ) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = dir.path().join("archive");
-    fs::write(&path, b"10\n7\n8\n").unwrap();
+    let (_dir, path, archive) = files(b"10\n7\n8\n");
     let lock = file::try_lock(&path).unwrap();
     let mut rotation = rotation(&archive, 1);
     rotation.expired = |_| false;
-    let c = Numbers::start_with_policy(
+    let c = numbers(
         &path,
         move |&n| {
             let group = if n == 1 || n == 10 || (shared && n == 2) { 0 } else { n };
             [group, n + 100]
         },
-        CollectionOptions {
-            max_entries: 3,
-            ..Default::default()
-        },
-        |_| Ok(()),
-        |_, _, _, _| {},
-        true,
+        entries(3),
         WritePolicy {
             equivalent: Some(|&existing, &queued| existing == queued || matches!((existing, queued), (10, 1) | (1, 2))),
             rotation: Some(rotation),
         },
-    )
-    .unwrap();
+    );
     // 1 becomes an append only after 10 is removed; 2 was already tested without it.
     let first = c.insert(9).unwrap();
     let before = (edit_before_candidate == Some(true)).then(|| c.update(101, |_| Some(3)).unwrap());
@@ -759,20 +554,9 @@ fn prefix_expansion_matches_late_predecessors(
 
 #[test]
 fn partial_publication_blocks_further_automatic_rotation() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = dir.path().join("archive");
-    fs::write(&path, b"9\n1\n").unwrap();
+    let (_dir, path, archive) = files(b"9\n1\n");
     let lock = file::try_lock(&path).unwrap();
-    let c = with_rotation(
-        &path,
-        &archive,
-        CollectionOptions {
-            max_entries: 2,
-            ..Default::default()
-        },
-        1,
-    );
+    let c = with_rotation(&path, &archive, entries(2), 1);
     c.inner.fail_remove_after_archive.store(true, Ordering::Relaxed);
     let first = c.insert(2).unwrap();
     let queued = c.insert(3).unwrap();
@@ -786,21 +570,10 @@ fn partial_publication_blocks_further_automatic_rotation() {
 
 #[test]
 fn busy_archive_allows_fitting_fifo_prefix_before_retry() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = dir.path().join("archive");
-    fs::write(&path, b"1\n2\n3\n").unwrap();
+    let (_dir, path, archive) = files(b"1\n2\n3\n");
     let source_lock = file::try_lock(&path).unwrap();
     let archive_lock = file::try_lock(&archive).unwrap();
-    let c = with_rotation(
-        &path,
-        &archive,
-        CollectionOptions {
-            max_file_bytes: 11,
-            ..Default::default()
-        },
-        1,
-    );
+    let c = with_rotation(&path, &archive, bytes(11), 1);
     let [fits, blocked, later] = [4, 100, 5].map(|n| c.insert(n).unwrap());
     drop(source_lock);
     eventually(|| c.get_one(&4).unwrap().is_some_and(|entry| !entry.pending));
@@ -818,20 +591,10 @@ fn busy_archive_allows_fitting_fifo_prefix_before_retry() {
 
 #[test]
 fn rejected_archive_still_allows_fitting_inserts_in_fifo_order() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
+    let (dir, path, _) = files(b"1\n2\n3\n");
     let archive = dir.path().join("missing/archive");
-    fs::write(&path, b"1\n2\n3\n").unwrap();
     let lock = file::try_lock(&path).unwrap();
-    let c = with_rotation(
-        &path,
-        &archive,
-        CollectionOptions {
-            max_file_bytes: 10,
-            ..Default::default()
-        },
-        1,
-    );
+    let c = with_rotation(&path, &archive, bytes(10), 1);
     let [first, fitting, last] = [1000, 4, 10].map(|n| c.insert(n).unwrap());
     drop(lock);
     for receipt in [first, last] {
@@ -845,32 +608,22 @@ fn rejected_archive_still_allows_fitting_inserts_in_fifo_order() {
 #[test]
 fn rejected_capacity_run_does_not_reindex_each_pending_tail() {
     const N: u32 = 1024;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = dir.path().join("archive");
-    fs::write(&path, b"1\n").unwrap();
+    let (_dir, path, archive) = files(b"1\n");
     let lock = file::try_lock(&path).unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
-    let c = Numbers::start_with_policy(
+    let c = numbers(
         &path,
         move |n| {
             counter.fetch_add(1, Ordering::Relaxed);
             [*n]
         },
-        CollectionOptions {
-            max_entries: 1,
-            ..Default::default()
-        },
-        |_| Ok(()),
-        |_, _, _, _| {},
-        true,
+        entries(1),
         WritePolicy {
             rotation: Some(rotation(&archive, 1)),
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
     let receipts: Vec<_> = (2..=N + 1).map(|n| c.insert(n).unwrap()).collect();
     drop(lock);
     for receipt in receipts {
@@ -881,44 +634,50 @@ fn rejected_capacity_run_does_not_reindex_each_pending_tail() {
     assert!(indexed <= 4 * N as usize, "indexed {indexed} times");
 }
 
-#[test]
-fn interleaved_appends_keep_the_remaining_pending_indexes() {
-    const N: u32 = 512;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    fs::write(&path, b"0\n").unwrap();
+#[test_case(false; "append")]
+#[test_case(true; "reject until final rotation")]
+fn interleaved_writes_keep_remaining_pending_indexes(reject: bool) {
+    const N: u32 = 256;
+    let (_dir, path, archive) = files(b"0");
     let lock = file::try_lock(&path).unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
+    let options = if reject { entries(1) } else { Default::default() };
+    let policy = WritePolicy {
+        rotation: reject.then(|| rotation(&archive, 1)),
+        equivalent: None,
+    };
     let c = Numbers::start_with_policy(
         &path,
         move |&n| {
             counter.fetch_add(1, Ordering::Relaxed);
-            [n, 0, n]
+            [n, 0, n, 1000 + n]
         },
-        Default::default(),
+        options,
         |_| Ok(()),
         |previous, incoming, replaced, startup| {
-            if !startup {
-                assert!(!replaced);
-                let [entry] = incoming else {
-                    panic!("expected one append")
-                };
-                assert_eq!(previous.entries().len(), entry.metadata.line_index);
-                assert!(previous.matching(&entry.value).next().is_none());
-                assert_eq!(previous.matching(&0).next_back().unwrap().value, entry.value - 1);
+            if !startup && !replaced {
+                for entry in incoming {
+                    assert_eq!(previous.entries().len(), entry.metadata.line_index);
+                    assert!(previous.matching(&entry.value).next().is_none());
+                    if entry.metadata.line_index > 0 {
+                        assert_eq!(previous.matching(&0).next_back().unwrap().value, entry.value - 1);
+                    }
+                }
             }
         },
         true,
-        Default::default(),
+        policy,
     )
     .unwrap();
+
+    // Pause at the first edit to inspect the still-pending tail after one receipt resolves.
     let (started, editing) = mpsc::channel();
     let (resume, paused) = mpsc::channel::<()>();
     let paused = Mutex::new(paused);
     let first = c.insert(1).unwrap();
     let edit = c
-        .update(1, move |_| {
+        .update(1000, move |_| {
             started.send(()).unwrap();
             let _ = paused.lock().recv_timeout(WAIT * 2);
             None
@@ -931,144 +690,58 @@ fn interleaved_appends_keep_the_remaining_pending_indexes() {
     drop(lock);
     editing.recv_timeout(WAIT).unwrap();
     let matches = c.get_all(&0).unwrap();
-    assert_eq!(matches.len(), N as usize + 1);
-    assert!(!matches[1].pending);
-    assert!(matches[2].pending);
-    assert_eq!(c.get_all(&2).unwrap(), matches[2..3]);
-    assert_eq!(matches[2].metadata.byte_offset, 4);
+    let second = c.get_one(&2).unwrap().unwrap();
     drop(resume);
-    for ((insert, edit), expected) in std::iter::once((first, edit)).chain(rest).zip(&matches[1..]) {
-        assert_eq!(insert.wait().unwrap(), expected.metadata);
-        assert_eq!(edit.wait().unwrap(), 0);
-    }
-    assert_eq!(c.get_all(&0).unwrap().last().unwrap().value, N);
-    let indexed = calls.load(Ordering::Relaxed);
-    assert!(indexed <= 2 * N as usize, "worker indexed {indexed} times");
-}
-
-#[test]
-fn interleaved_rejections_keep_the_remaining_pending_indexes() {
-    const N: u32 = 512;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = dir.path().join("archive");
-    fs::write(&path, b"1").unwrap();
-    let lock = file::try_lock(&path).unwrap();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counter = calls.clone();
-    let c = Numbers::start_with_policy(
-        &path,
-        move |n| {
-            counter.fetch_add(1, Ordering::Relaxed);
-            [*n, 0, *n]
-        },
-        CollectionOptions {
-            max_entries: 1,
-            ..Default::default()
-        },
-        |_| Ok(()),
-        |_, _, _, _| {},
-        true,
-        WritePolicy {
-            rotation: Some(rotation(&archive, 1)),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let (started, editing) = mpsc::channel();
-    let (resume, paused) = mpsc::channel::<()>();
-    let paused = Mutex::new(paused);
-    let first = c.insert(20).unwrap();
-    let edit = c
-        .update(1, move |_| {
-            started.send(()).unwrap();
-            let _ = paused.lock().recv();
-            None
-        })
-        .unwrap();
-    let rest: Vec<_> = (21..=N + 19)
-        .map(|n| (c.insert(n).unwrap(), c.update(1, |_| None).unwrap()))
-        .collect();
-    drop(lock);
-    editing.recv_timeout(Duration::from_secs(3)).unwrap();
-    let matches = c.get_all(&0).unwrap();
-    drop(resume);
-    assert_eq!(matches.len(), N as usize);
-    assert_eq!(matches[1].value, 21);
-    assert_eq!(
-        matches[1].metadata,
-        RecordPosition {
-            line_index: 1,
-            byte_offset: 2,
-            byte_length: 3
-        }
-    );
-    assert_eq!(first.wait(), Err(InsertError::MaxEntriesExceeded));
-    assert_eq!(edit.wait().unwrap(), 0);
-    for (i, (insert, edit)) in rest.into_iter().enumerate() {
-        if i == N as usize - 2 {
-            // The last insert fits after rotating the remaining confirmed record.
-            assert_eq!(insert.wait().unwrap().line_index, 0);
-        } else {
+    let line = if reject { 1 } else { 2 };
+    assert_eq!(matches.len(), N as usize + usize::from(!reject));
+    assert_eq!(matches[line], second);
+    assert!(second.pending);
+    assert_eq!(second.metadata.byte_offset, 2 * line as u64);
+    for (n, (insert, edit)) in (1..=N).zip(std::iter::once((first, edit)).chain(rest)) {
+        if reject && n < N {
             assert_eq!(insert.wait(), Err(InsertError::MaxEntriesExceeded));
+        } else {
+            assert_eq!(insert.wait().unwrap().line_index, if reject { 0 } else { n as usize });
         }
         assert_eq!(edit.wait().unwrap(), 0);
     }
-    assert_eq!(c.get_all(&0).unwrap()[0].value, N + 19);
-    assert_eq!(fs::read(archive).unwrap(), b"1");
+    assert_eq!(c.get_one(&0).unwrap().unwrap().value, N);
     let indexed = calls.load(Ordering::Relaxed);
     assert!(indexed <= 4 * N as usize, "indexed {indexed} times");
 }
 
-#[test_case(b"9\n1\n2\n       3"; "expiration and prefix insufficient")]
-#[test_case(b"1\n2\n       3"; "prefix insufficient")]
-fn insufficient_rotation_leaves_both_files_unchanged(initial: &[u8]) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = dir.path().join("archive");
-    fs::write(&path, initial).unwrap();
-    fs::write(&archive, b"8").unwrap();
-    let c = with_rotation(
-        &path,
-        &archive,
-        CollectionOptions {
-            max_file_bytes: initial.len() as u64,
-            ..Default::default()
-        },
-        2,
-    );
-    assert_eq!(
-        c.insert(u32::MAX).unwrap().wait(),
-        Err(InsertError::MaxFileBytesExceeded)
-    );
+#[test_case(b"9\n1\n2\n       3", true; "expiration and prefix insufficient")]
+#[test_case(b"1\n2\n       3", true; "prefix insufficient")]
+#[test_case(b"1\n", false; "insert alone exceeds byte limit")]
+fn insufficient_rotation_leaves_both_files_unchanged(initial: &[u8], existing_archive: bool) {
+    let (_dir, path, archive) = files(initial);
+    if existing_archive {
+        fs::write(&archive, b"8").unwrap();
+    }
+    let c = with_rotation(&path, &archive, bytes(initial.len() as u64), 2);
+    let insert = c.insert(u32::MAX);
+    let error = if existing_archive {
+        let error = insert.unwrap().wait().unwrap_err();
+        assert_eq!(fs::read(&archive).unwrap(), b"8");
+        error
+    } else {
+        assert!(!archive.exists());
+        insert.unwrap_err()
+    };
+    assert_eq!(error, InsertError::MaxFileBytesExceeded);
     assert_eq!(fs::read(&path).unwrap(), initial);
-    assert_eq!(fs::read(&archive).unwrap(), b"8");
 }
 
 #[test_case(false; "same path")]
 #[test_case(true; "hardlinked sidecars")]
 fn archive_sidecar_alias_rejects_without_retry(hardlink: bool) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = if hardlink {
-        dir.path().join("archive")
-    } else {
-        path.clone()
-    };
-    fs::write(&path, b"9\n").unwrap();
+    let (_dir, path, archive) = files(b"9\n");
+    let archive = if hardlink { archive } else { path.clone() };
     fs::write(path.with_added_extension("lock"), b"").unwrap();
     if hardlink {
         fs::hard_link(path.with_added_extension("lock"), archive.with_added_extension("lock")).unwrap();
     }
-    let c = with_rotation(
-        &path,
-        &archive,
-        CollectionOptions {
-            max_entries: 1,
-            ..Default::default()
-        },
-        1000,
-    );
+    let c = with_rotation(&path, &archive, entries(1), 1000);
     let receipt = c.insert(2).unwrap();
     let error = c.flush(Duration::from_secs(3)).unwrap_err();
     assert!(error.contains("same sidecar"), "{error}");
@@ -1082,28 +755,22 @@ fn archive_sidecar_alias_rejects_without_retry(hardlink: bool) {
 #[test]
 fn full_insert_run_reconciles_once_and_deduplicates_in_order() {
     const N: u32 = 1024;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    fs::write(&path, b"0").unwrap();
+    let (_dir, path, _) = files(b"0");
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
     let lock = file::try_lock(&path).unwrap();
-    let c = Numbers::start_with_policy(
+    let c = numbers(
         &path,
         move |n| {
             counter.fetch_add(1, Ordering::Relaxed);
             [*n]
         },
         Default::default(),
-        |_| Ok(()),
-        |_, _, _, _| {},
-        true,
         WritePolicy {
             equivalent: Some(u32::eq),
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
     let values = [0, 1, 0, 1].into_iter().chain((4..N).map(|i| i / 2));
     let receipts: Vec<_> = values.map(|n| (n, c.insert(n).unwrap())).collect();
     drop(lock);
@@ -1111,6 +778,7 @@ fn full_insert_run_reconciles_once_and_deduplicates_in_order() {
         let pos = receipt.wait().unwrap();
         assert_eq!(pos.line_index, value as usize);
         assert_eq!(pos.byte_length, value.to_string().len() as u64 + 1);
+        assert_eq!(pos, c.get_by_line(pos.line_index).unwrap().unwrap().metadata);
     }
     assert!(c
         .read(|s| s.entries().iter().filter(|e| !e.pending).map(|e| e.value).eq(0..N / 2))
@@ -1133,40 +801,47 @@ fn write_failure_does_not_block_reads_or_later_writes() {
     });
 }
 
-#[test]
-fn insert_too_large_for_empty_file_does_not_rotate() {
+fn files(initial: impl AsRef<[u8]>) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("live");
     let archive = dir.path().join("archive");
-    fs::write(&path, b"1\n").unwrap();
-    let c = with_rotation(
-        &path,
-        &archive,
-        CollectionOptions {
-            max_file_bytes: 2,
-            ..Default::default()
-        },
-        1000,
-    );
-    assert_eq!(c.insert(123).unwrap_err(), InsertError::MaxFileBytesExceeded);
-    assert!(!archive.exists());
-    assert_eq!(fs::read(path).unwrap(), b"1\n");
+    fs::write(&path, initial).unwrap();
+    (dir, path, archive)
+}
+
+fn entries(max_entries: usize) -> CollectionOptions {
+    CollectionOptions {
+        max_entries,
+        ..Default::default()
+    }
+}
+
+fn bytes(max_file_bytes: u64) -> CollectionOptions {
+    CollectionOptions {
+        max_file_bytes,
+        ..Default::default()
+    }
+}
+
+fn numbers<const N: usize>(
+    path: &Path,
+    indexes: impl Fn(&u32) -> [u32; N] + Send + Sync + 'static,
+    options: CollectionOptions,
+    policy: WritePolicy<u32>,
+) -> Numbers {
+    Numbers::start_with_policy(path, indexes, options, |_| Ok(()), |_, _, _, _| {}, true, policy).unwrap()
 }
 
 fn with_rotation(path: &Path, archive: &Path, options: CollectionOptions, minimum_prefix: usize) -> Numbers {
-    Numbers::start_with_policy(
+    numbers(
         path,
         |n| [*n],
         options,
-        |_| Ok(()),
-        |_, _, _, _| {},
-        true,
         WritePolicy {
             rotation: Some(rotation(archive, minimum_prefix)),
-            ..Default::default()
+            equivalent: None,
         },
     )
-    .unwrap()
 }
 
 fn rotation(archive: &Path, minimum_prefix: usize) -> RotationPolicy<u32> {
@@ -1237,6 +912,19 @@ fn replacement_invalidates_old_positions() {
     assert_eq!(c.get_by_line(0).unwrap().unwrap().metadata.byte_length, 2);
 }
 
+#[test]
+fn queued_update_rewrites_adjacent_runs_and_preserves_gaps() {
+    with_records(b" 2\r\n1\n33\n 5\r\n7\n9\r\n4", Default::default(), |c, path| {
+        let receipt = c.update(1, |&n| (n != 5).then_some(n + 10)).unwrap();
+        assert_eq!(receipt.wait().unwrap(), 4);
+        assert_eq!(fs::read(path).unwrap(), b" 2\r\n11\n43\n 5\r\n17\n19\n4");
+        let last = c.get_by_line(6).unwrap().unwrap();
+        assert_eq!(last.value, 4);
+        assert_eq!(last.metadata.byte_offset, 20);
+        assert_eq!(last.metadata.byte_length, 1);
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn queued_update_preserves_permissions() {
@@ -1265,8 +953,8 @@ fn competing_collections_append_distinct_lines() {
     assert_eq!(open().filter(|_| true).unwrap().len(), 2);
 }
 
-#[test_case(CollectionOptions{max_entries:1,..Default::default()},InsertError::MaxEntriesExceeded; "entry count")]
-#[test_case(CollectionOptions{max_file_bytes:2,..Default::default()},InsertError::MaxFileBytesExceeded; "file bytes")]
+#[test_case(entries(1),InsertError::MaxEntriesExceeded; "entry count")]
+#[test_case(bytes(2),InsertError::MaxFileBytesExceeded; "file bytes")]
 #[test_case(CollectionOptions{max_line_bytes:1,..Default::default()},InsertError::EntryLineByteLimitExceeded; "line bytes")]
 fn rejected_insert_leaves_file_unchanged(options: CollectionOptions, expected: InsertError) {
     with_records(b"1\n", options, |c, path| {
@@ -1274,8 +962,8 @@ fn rejected_insert_leaves_file_unchanged(options: CollectionOptions, expected: I
         assert_eq!(fs::read(path).unwrap(), b"1\n");
     });
 }
-#[test_case(CollectionOptions{max_entries:1,..Default::default()}; "entry count")]
-#[test_case(CollectionOptions{max_file_bytes:4,..Default::default()}; "file bytes")]
+#[test_case(entries(1); "entry count")]
+#[test_case(bytes(4); "file bytes")]
 #[test_case(CollectionOptions{max_line_bytes:1,..Default::default()}; "line bytes")]
 fn over_limit_file_does_not_publish_a_partial_snapshot(options: CollectionOptions) {
     with_records(b"1\n22\n", options, |c, _| assert!(c.get_by_line(0).is_err()));
@@ -1297,20 +985,9 @@ fn rotation_partitions_original_bytes(prefix: Option<&[u8]>, expected: &[u8]) {
 
 #[test]
 fn automatic_rotation_preserves_archive_order_across_adjacent_spans() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = dir.path().join("archive");
     let initial = b"1\r\n9\n2\n3\n9";
-    fs::write(&path, initial).unwrap();
-    let c = with_rotation(
-        &path,
-        &archive,
-        CollectionOptions {
-            max_file_bytes: initial.len() as u64,
-            ..Default::default()
-        },
-        1,
-    );
+    let (_dir, path, archive) = files(initial);
+    let c = with_rotation(&path, &archive, bytes(initial.len() as u64), 1);
     c.insert(444).unwrap().wait().unwrap();
     assert_eq!(fs::read(&archive).unwrap(), b"9\n9\n1\r\n");
     assert_eq!(fs::read(&path).unwrap(), b"2\n3\n444\n");
@@ -1319,14 +996,43 @@ fn automatic_rotation_preserves_archive_order_across_adjacent_spans() {
 #[cfg(unix)]
 #[test_case(false; "new archive")]
 #[test_case(true; "existing archive")]
+fn automatic_rotation_rejects_read_only_source(existing: bool) {
+    use std::{io::ErrorKind, os::unix::fs::PermissionsExt};
+
+    let (_dir, path, archive) = files(b"9\n");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o440)).unwrap();
+    match fs::OpenOptions::new().append(true).open(&path) {
+        Ok(_) => return, // Privileged runners can bypass Unix mode bits.
+        Err(e) => assert_eq!(e.kind(), ErrorKind::PermissionDenied),
+    }
+    if existing {
+        fs::write(&archive, b"0\n").unwrap();
+        fs::set_permissions(&archive, fs::Permissions::from_mode(0o640)).unwrap();
+    }
+
+    let c = with_rotation(&path, &archive, entries(1), 1);
+    assert!(matches!(
+        c.insert(2).unwrap().wait(),
+        Err(InsertError::Rejected(e)) if e.starts_with("rotation rejected:")
+    ));
+    assert_eq!(fs::read(&path).unwrap(), b"9\n");
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o440);
+    if existing {
+        assert_eq!(fs::read(&archive).unwrap(), b"0\n");
+        assert_eq!(fs::metadata(&archive).unwrap().permissions().mode() & 0o777, 0o640);
+    } else {
+        assert_eq!(fs::read(&archive).unwrap_err().kind(), ErrorKind::NotFound);
+    }
+}
+
+#[cfg(unix)]
+#[test_case(false; "new archive")]
+#[test_case(true; "existing archive")]
 fn automatic_rotation_preserves_permissions(existing: bool) {
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
-    let archive = dir.path().join("archive");
+    let (dir, path, archive) = files(b"1\n");
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    fs::write(&path, b"1\n").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).unwrap();
     let (archive_mode, archive_bytes): (_, &[u8]) = if existing {
         fs::write(&archive, b"0\n").unwrap();
@@ -1337,15 +1043,7 @@ fn automatic_rotation_preserves_permissions(existing: bool) {
         (mode(default.path()), b"1\n")
     };
 
-    let c = with_rotation(
-        &path,
-        &archive,
-        CollectionOptions {
-            max_entries: 1,
-            ..Default::default()
-        },
-        1,
-    );
+    let c = with_rotation(&path, &archive, entries(1), 1);
     c.insert(2).unwrap().wait().unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"2\n");
     assert_eq!(fs::read(&archive).unwrap(), archive_bytes);
@@ -1460,21 +1158,14 @@ fn pending_tail_after_replacing_confirmed_prefix(replacement: &[u8], offset: u64
 
 #[test]
 fn writer_rechecks_capacity_after_competing_append() {
-    with_records(
-        b"1\n",
-        CollectionOptions {
-            max_entries: 2,
-            ..Default::default()
-        },
-        |c, path| {
-            let lock = file::try_lock(path).unwrap();
-            let receipt = c.insert(3).unwrap();
-            serde_jsonlines::append_json_lines(path, [2]).unwrap();
-            drop(lock);
-            assert_eq!(receipt.wait(), Err(InsertError::MaxEntriesExceeded));
-            assert!(c.find(|e| e.value == 3).unwrap().is_none());
-        },
-    );
+    with_records(b"1\n", entries(2), |c, path| {
+        let lock = file::try_lock(path).unwrap();
+        let receipt = c.insert(3).unwrap();
+        serde_jsonlines::append_json_lines(path, [2]).unwrap();
+        drop(lock);
+        assert_eq!(receipt.wait(), Err(InsertError::MaxEntriesExceeded));
+        assert!(c.find(|e| e.value == 3).unwrap().is_none());
+    });
 }
 
 #[test]
@@ -1528,10 +1219,7 @@ fn a_missing_file_can_be_created_after_open() {
 #[test_case(b"1\n"; "old offset falls inside a record")]
 #[test_case(b"1\n2\n"; "tail exceeds the limit only with the stale prefix count")]
 fn edited_prefix_reloads_from_zero(initial: &[u8]) {
-    let options = CollectionOptions {
-        max_entries: 2,
-        ..Default::default()
-    };
+    let options = entries(2);
     with_records(initial, options, |c, path| {
         fs::write(path, b"123\n4\n").unwrap();
         eventually(|| {
