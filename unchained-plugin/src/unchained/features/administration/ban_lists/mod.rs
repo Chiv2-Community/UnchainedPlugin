@@ -58,10 +58,16 @@ impl BanStore {
 
     fn unban(&self, key: BanKey, mut expiration: ForcedExpiration) -> Result<(), String> {
         expiration.normalize()?;
+        let ban_type = key.ban_type();
         self.0
-            .update(key.clone(), move |ban| {
+            .update(key, move |ban| {
+                // The collection already matched the exact key, including audit identities.
+                if ban.ban_type != ban_type || !ban.is_active(expiration.date) {
+                    return None;
+                }
                 let mut ban = ban.clone();
-                ban.expire_if_matching(&key, &expiration).then_some(ban)
+                ban.forced_expiration = Some(expiration.clone());
+                Some(ban)
             })
             .map(drop)
     }
@@ -97,14 +103,22 @@ pub(super) fn denial_message(
     let account = playfab_id.map(BanKey::playfab).transpose()?;
     store.0.read(|snapshot| {
         account.into_iter().chain([BanKey::ip(ip)]).find_map(|key| {
+            let mut confirmed = None;
             snapshot
                 .matching(&key)
-                .filter(|e| key.enforces(e.value.ban_type) && e.value.is_active(now))
+                .filter(|e| e.value.ban_type == key.ban_type() && e.value.is_active(now))
                 .filter(|e| {
                     !e.pending
-                        || !snapshot
-                            .matching(&key)
-                            .any(|saved| !saved.pending && saved.value.record_id() == e.value.record_id())
+                        || !confirmed
+                            .get_or_insert_with(|| {
+                                // Saved unbans also suppress retries of the original ban.
+                                snapshot
+                                    .matching(&key)
+                                    .filter(|saved| !saved.pending)
+                                    .map(|saved| saved.value.record_id())
+                                    .collect::<HashSet<_>>()
+                            })
+                            .contains(&e.value.record_id())
                 })
                 .max_by_key(|e| e.value.time_of_ban)
                 .map(|e| render::denial_message(e.value.reason.as_deref()))

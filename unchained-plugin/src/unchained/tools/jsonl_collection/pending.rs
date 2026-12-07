@@ -1,5 +1,9 @@
 use super::*;
-use std::{fs::OpenOptions, io::Write, sync::mpsc};
+use std::{
+    fs::{File, OpenOptions},
+    io::{self, Write},
+    sync::mpsc,
+};
 
 const MAX_PENDING: usize = 1024;
 
@@ -132,51 +136,37 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
         if self.refresh(file, force).is_err() {
             return Pass::LoadFailed;
         }
-        if guard
-            .as_ref()
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
-        {
+        if guard.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock) {
             return Pass::Busy;
         }
         let state = self.state.read();
         match state.pending.front().expect("only the watcher drains writes") {
-            Pending::Insert { line, .. } => {
-                let line = line.clone();
-                let entries = state.snapshot.entries();
-                let value = &entries[entries.len() - state.pending_inserts].value;
-                let same = self.confirmed_equivalent(&state.snapshot, value);
+            Pending::Insert { .. } => {
+                let lines: Vec<_> = state
+                    .pending
+                    .iter()
+                    .map_while(|pending| match pending {
+                        Pending::Insert { line, .. } => Some(line.clone()),
+                        Pending::Update { .. } => None,
+                    })
+                    .collect();
                 drop(state);
-                let result = match (&guard, same) {
-                    (Err(e), _) => Err(InsertError::Rejected(e.to_string())),
-                    (Ok(_), Some(pos)) => Ok(pos),
-                    (Ok(_), None) => {
-                        if let Err(e) = self.recover_capacity(file) {
-                            if matches!(&e, RotateError::Rejected(e) if e.kind() == std::io::ErrorKind::WouldBlock) {
-                                return Pass::Busy;
-                            }
-                            let _ = self.reconcile(file, false, Some(Err(InsertError::Rejected(e.to_string()))));
-                            return self.after_write();
-                        }
-                        append(
-                            &self.path,
-                            self.options,
-                            self.last_position(),
-                            file.needs_separator(),
-                            &line,
-                        )
-                    }
+                let completed = match &guard {
+                    Err(e) => (0..lines.len())
+                        .map(|_| Err(InsertError::Rejected(e.to_string())))
+                        .collect(),
+                    Ok(lock) => match self.append_run(file, lock, &lines) {
+                        Some(completed) => completed,
+                        None => return Pass::Busy,
+                    },
                 };
-                let _ = self.reconcile(file, false, Some(result));
+                let _ = self.reconcile(file, false, completed);
             }
             Pending::Update { index, edit, .. } => {
                 let (index, edit) = (index.clone(), edit.clone());
                 drop(state);
                 let result = match &guard {
-                    Ok(_) => self.rewrite_matches(&index, &*edit).and_then(|count| {
-                        self.refresh(file, false)
-                            .map_err(|e| format!("update not confirmed: {e}"))?;
-                        Ok(count)
-                    }),
+                    Ok(_) => self.rewrite_matches(file, &index, &*edit),
                     Err(e) => Err(e.to_string()),
                 };
                 let mut state = self.state.write();
@@ -192,6 +182,66 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
         self.after_write()
     }
 
+    fn append_run(
+        &self,
+        file: &mut FileStamp,
+        lock: &File,
+        lines: &[Arc<[u8]>],
+    ) -> Option<Vec<Result<RecordPosition, InsertError>>> {
+        let mut completed = Vec::with_capacity(lines.len());
+        let mut last = self.last_position();
+        let mut separator = file.needs_separator();
+        let mut unterminated = if separator { last } else { None };
+        let mut appended = Snapshot::default();
+        let mut wrote = false;
+        for (i, line) in lines.iter().enumerate() {
+            if let Some(mut pos) = self.confirmed_equivalent(i, &appended) {
+                if wrote && Some(pos) == unterminated {
+                    // The first append supplied this record's missing LF.
+                    pos.byte_length += 1;
+                }
+                completed.push(Ok(pos));
+                continue;
+            }
+            if self.policy.rotation.is_some() {
+                if i == 0 {
+                    match self.recover_capacity(file, lock) {
+                        Ok(()) => {
+                            last = self.last_position();
+                            separator = file.needs_separator();
+                            unterminated = if separator { last } else { None };
+                        }
+                        Err(RotateError::Rejected(e)) if e.kind() == io::ErrorKind::WouldBlock => return None,
+                        Err(e) => {
+                            completed.push(Err(InsertError::Rejected(e.to_string())));
+                            break;
+                        }
+                    }
+                } else if !wrote || check(self.options, position(last, separator, line.len() as u64)).is_err() {
+                    // Reconcile before planning for a new head (including after leading duplicates).
+                    break;
+                }
+            }
+            let result = append(&self.path, self.options, last, separator, line);
+            let stop = match &result {
+                Ok(pos) => {
+                    wrote = true;
+                    last = Some(*pos);
+                    separator = false;
+                    // Match only confirmed values, including decoded writes from this run.
+                    self.policy.equivalent.is_some() && !self.index_append(&mut appended, line, *pos)
+                }
+                Err(InsertError::Unconfirmed(_)) => true,
+                Err(_) => self.policy.rotation.is_some(),
+            };
+            completed.push(result);
+            if stop {
+                break;
+            }
+        }
+        Some(completed)
+    }
+
     fn after_write(&self) -> Pass {
         let state = self.state.read();
         if state.load_error.is_some() {
@@ -203,18 +253,41 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
         }
     }
 
-    fn confirmed_equivalent(&self, snapshot: &Snapshot<I, T>, value: &T) -> Option<RecordPosition> {
+    fn confirmed_equivalent(&self, pending_index: usize, appended: &Snapshot<I, T>) -> Option<RecordPosition> {
         let equivalent = self.policy.equivalent?;
+        let state = self.state.read();
+        let entries = state.snapshot.entries();
+        let value = &entries[entries.len() - state.pending_inserts + pending_index].value;
         let mut found = None;
         (self.indexes)(value, &mut |index| {
             if found.is_none() {
-                found = snapshot
+                found = state
+                    .snapshot
                     .matching(&index)
+                    .chain(appended.matching(&index))
                     .find(|entry| !entry.pending && equivalent(&entry.value, value))
                     .map(|entry| entry.metadata);
             }
         });
         found
+    }
+
+    fn index_append(&self, appended: &mut Snapshot<I, T>, line: &[u8], metadata: RecordPosition) -> bool {
+        let Ok(mut value) = serde_json::from_slice(line) else {
+            return false;
+        };
+        if (self.validate)(&mut value).is_err() {
+            return false;
+        }
+        appended.push(
+            JsonlEntry {
+                pending: false,
+                value,
+                metadata,
+            },
+            &*self.indexes,
+        );
+        true
     }
 }
 pub(super) fn position(last: Option<RecordPosition>, separator: bool, length: u64) -> RecordPosition {
@@ -247,7 +320,7 @@ fn append(
         .append(true)
         .open(path)
         .map_err(|e| InsertError::Rejected(e.to_string()))?;
-    let mut write = || -> std::io::Result<()> {
+    let mut write = || -> io::Result<()> {
         if separator {
             out.write_all(b"\n")?;
         }

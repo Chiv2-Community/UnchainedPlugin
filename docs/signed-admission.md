@@ -167,9 +167,16 @@ must use fresh registration UUIDs.
 
 ### Moderation commands
 
-The local server console accepts `BanByIp <ip> <hours|permanent> [reason]`,
+With player validation enabled, the game's native admin RPC handles
+`BanById <PlayFab ID> <hours|permanent> [reason]`,
+`BanByName <name> <hours|permanent> [reason]`, and
+`UnbanById <PlayFab ID> [reason]` for authorized admins.
+
+Dedicated server stdin accepts `BanByIp <ip> <hours|permanent> [reason]`,
 `UnbanByIp <ip> [reason]`, `banlist`, `banhistory <query>`, and `bandetails <query>`.
-These commands are not available through RCON, game chat, or Discord.
+Those stdin commands are not available through RCON, game chat, Discord,
+or the native admin RPC. Reports show up to 200 saved records from the current
+ban list, including expired records but excluding queued or archived records.
 
 A queued ban applies locally before it is saved. An unban takes effect after
 it is saved. Check the host log for write failures.
