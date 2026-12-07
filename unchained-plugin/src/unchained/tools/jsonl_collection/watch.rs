@@ -29,7 +29,6 @@ impl Drop for WatchTask {
 
 pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static>(
     shared: Arc<Inner<I, T>>,
-    interval: Duration,
     wait: bool,
 ) -> Result<WatchTask, String> {
     let (ready, initial) = mpsc::channel();
@@ -38,7 +37,6 @@ pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + 
     let task = TOKIO_RUNTIME.spawn(async move {
         let worker = worker;
         let shared = &worker.shared;
-        let wake = shared.wake.clone();
         let rescan = Arc::new(AtomicBool::new(false));
         let mut watcher = None;
         let mut ready = Some(ready);
@@ -46,7 +44,7 @@ pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + 
             let pass = block_in_place(|| {
                 let force = rescan.swap(false, Ordering::AcqRel);
                 if force || watcher.is_none() {
-                    watcher = watch_file(&shared.path, wake.clone(), rescan.clone()).ok();
+                    watcher = watch_file(&shared.path, shared.wake.clone(), rescan.clone()).ok();
                 }
                 let mut file = shared.file.lock();
                 shared.sync_pass(&mut file, force)
@@ -54,17 +52,15 @@ pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + 
             if let Some(tx) = ready.take() {
                 let _ = tx.send(());
             }
-            match pass {
-                Pass::More => tokio::task::yield_now().await,
-                Pass::Busy | Pass::Idle => {
-                    let delay = if matches!(pass, Pass::Busy) {
-                        Duration::from_millis(100)
-                    } else {
-                        interval
-                    };
-                    let _ = tokio::time::timeout(delay, wake.notified()).await;
+            let delay = match pass {
+                Pass::More => {
+                    tokio::task::yield_now().await;
+                    continue;
                 }
-            }
+                Pass::Busy => Duration::from_millis(100),
+                Pass::Idle => shared.options.check_interval,
+            };
+            let _ = tokio::time::timeout(delay, shared.wake.notified()).await;
         }
     });
     let task = WatchTask {
