@@ -69,20 +69,19 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         let mut edited_keys = HashSet::new();
         let mut edited_live = HashSet::new();
         let mut edited_candidates = HashSet::new();
-        let last = state
-            .pending
-            .iter()
-            .rposition(|op| matches!(op, Pending::Insert { .. }))
-            .unwrap();
-        for op in state.pending.iter().take(last + 1) {
+        let writes = self.progress.lock().pending.clone();
+        for op in writes.iter().map(AsRef::as_ref) {
+            if pending.len() == 0 {
+                break;
+            } // Trailing edits cannot affect append demand.
             let (line, decoded) = match op {
-                Pending::Insert { line, decoded } => (line, decoded),
+                Pending::Insert { line, decoded, .. } => (line, decoded),
                 Pending::Update { index, .. } => {
                     // Only earlier candidates can be affected; don't run the edit twice.
-                    if edited_keys.insert(index.as_ref()) {
+                    if edited_keys.insert(index) {
                         edited_live.extend(state.snapshot.matching_confirmed(index).map(|e| e.metadata.line_index));
                     }
-                    if let Some(bucket) = candidates.remove(index.as_ref()) {
+                    if let Some(bucket) = candidates.remove(index) {
                         edited_candidates.extend(bucket.into_iter().map(|(n, _)| n));
                     }
                     continue;
@@ -118,7 +117,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
             insert.predecessors.sort_unstable();
             insert.predecessors.dedup();
             // Queries use the enqueued value; a prior append matches by its decoded value.
-            let decoded = decoded.as_deref().expect("equivalence requires a decoded candidate");
+            let decoded = decoded.as_ref().expect("equivalence requires a decoded candidate");
             (self.indexes)(decoded, &mut |key| {
                 candidates.entry(key).or_default().push((plan.len(), decoded))
             });
@@ -341,9 +340,9 @@ pub(super) fn rotate<I: Eq + Hash, T: DeserializeOwned>(
         .state
         .read()
         .snapshot
-        .entries()
+        .confirmed()
         .iter()
-        .filter(|e| !e.pending && predicate(e))
+        .filter(|e| predicate(e))
         .map(|e| e.metadata)
         .collect();
     data.rotate_selected(&mut stamp, &source_lock, &dest, selected, false)

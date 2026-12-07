@@ -66,14 +66,8 @@ fn flush_times_out_during_observer_callback() {
     *OBSERVER.lock() = Some((entered, gate));
     let receipt = c.insert(2).unwrap();
     observing.recv_timeout(WAIT).unwrap();
-    thread::scope(|scope| {
-        let (done, result) = mpsc::channel();
-        let c = &c;
-        scope.spawn(move || done.send(c.flush(Duration::from_millis(20))).unwrap());
-        let outcome = result.recv_timeout(WAIT);
-        resume.send(()).unwrap();
-        assert_eq!(outcome.unwrap(), Err("JSONL flush timed out".into()));
-    });
+    assert_eq!(c.flush(Duration::from_millis(20)), Err("JSONL flush timed out".into()));
+    resume.send(()).unwrap();
     receipt.wait().unwrap();
     assert_eq!(c.flush(WAIT), Ok(()));
 }
@@ -389,7 +383,7 @@ fn equivalent_insert_is_confirmed_before_rotation() {
     rotation.expired = |_| {
         if let Some((started, resume)) = ROTATING.lock().take() {
             started.send(()).unwrap();
-            let _ = resume.recv();
+            resume.recv_timeout(WAIT * 2).unwrap();
         }
         false
     };
@@ -407,14 +401,10 @@ fn equivalent_insert_is_confirmed_before_rotation() {
     let (started, rotating) = mpsc::channel();
     let (resume, paused) = mpsc::channel::<()>();
     *ROTATING.lock() = Some((started, paused));
-    let (done, receipt) = mpsc::channel();
-    let waiter = thread::spawn(move || done.send(first.wait()));
     drop(lock);
-    rotating.recv_timeout(Duration::from_secs(3)).unwrap();
-    let first = receipt.recv_timeout(Duration::from_secs(3));
-    drop(resume);
-    assert_eq!(first.unwrap().unwrap().line_index, 0);
-    waiter.join().unwrap().unwrap();
+    rotating.recv_timeout(WAIT).unwrap();
+    assert_eq!(first.wait().unwrap().line_index, 0);
+    resume.send(()).unwrap();
     assert_eq!(second.wait().unwrap().line_index, 1);
     assert_eq!(fs::read(archive).unwrap(), b"1\n");
     assert_eq!(fs::read(path).unwrap(), b"2\n3\n");
@@ -432,16 +422,13 @@ fn prefix_expansion_bounds_index_edit_and_equivalence_work() {
     let counter = indexed.clone();
     let mut rotation = rotation(&archive, 1);
     rotation.expired = |_| false;
-    let c = JsonlCollection::start_with_policy(
+    let c = numbers(
         &path,
         move |&n| {
             counter.fetch_add(1, Ordering::Relaxed);
             [n, 0]
         },
         entries(LIVE as usize),
-        |_| Ok(()),
-        |_, _, _, _| {},
-        true,
         WritePolicy {
             equivalent: Some(|a, b| {
                 COMPARISONS.fetch_add(1, Ordering::Relaxed);
@@ -449,8 +436,7 @@ fn prefix_expansion_bounds_index_edit_and_equivalence_work() {
             }),
             rotation: Some(rotation),
         },
-    )
-    .unwrap();
+    );
     let first = c.insert(LIVE + 1).unwrap();
     let middle = c.update(LIVE + 1, |n| Some(n + 1)).unwrap();
     let rest: Vec<_> = (1..INSERTS).map(|n| c.insert(n).unwrap()).collect();
@@ -1038,21 +1024,22 @@ fn invalid_rotation_destination_is_rejected_before_locking_or_selection() {
     });
 }
 
-#[test]
-fn pending_insert_is_visible_and_rebased_after_a_competing_append() {
-    with_records(b"1\n", Default::default(), |c, path| {
+#[test_case(2, Err(InsertError::MaxEntriesExceeded); "external append fills the file")]
+#[test_case(3, Ok(2); "external append shifts the pending row")]
+fn writer_rechecks_after_competing_append(limit: usize, expected: Result<usize, InsertError>) {
+    with_records(b"1\n", entries(limit), |c, path| {
         let lock = file::try_lock(path).unwrap();
         let receipt = c.insert(3).unwrap();
-        let entry = c.get_one(&1).unwrap().unwrap();
-        assert!(entry.pending);
-        assert_eq!(entry.value, 3);
+        assert!(c.get_one(&1).unwrap().is_some_and(|e| e.pending && e.value == 3));
         assert_eq!(fs::read(path).unwrap(), b"1\n");
         serde_jsonlines::append_json_lines(path, [2]).unwrap();
         drop(lock);
-        let pos = receipt.wait().unwrap();
-        assert_eq!(pos.line_index, 2);
-        assert!(!c.get_by_line(2).unwrap().unwrap().pending);
-        assert_eq!(fs::read(path).unwrap(), b"1\n2\n3\n");
+        assert_eq!(receipt.wait().map(|pos| pos.line_index), expected);
+        let row = c.find(|e| e.value == 3).unwrap();
+        assert_eq!(
+            row.map(|e| (e.metadata.line_index, e.pending)),
+            expected.ok().map(|n| (n, false))
+        );
     });
 }
 
@@ -1084,18 +1071,6 @@ fn pending_tail_after_replacing_confirmed_prefix(replacement: &[u8], offset: u64
         assert!(tail.iter().map(|entry| entry.metadata).eq(expected));
         drop(lock);
         assert_eq!([first.wait().unwrap(), second.wait().unwrap()], expected);
-    });
-}
-
-#[test]
-fn writer_rechecks_capacity_after_competing_append() {
-    with_records(b"1\n", entries(2), |c, path| {
-        let lock = file::try_lock(path).unwrap();
-        let receipt = c.insert(3).unwrap();
-        serde_jsonlines::append_json_lines(path, [2]).unwrap();
-        drop(lock);
-        assert_eq!(receipt.wait(), Err(InsertError::MaxEntriesExceeded));
-        assert!(c.find(|e| e.value == 3).unwrap().is_none());
     });
 }
 
