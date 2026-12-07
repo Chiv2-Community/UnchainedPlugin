@@ -31,8 +31,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             return Ok(());
         };
         let state = self.state.read();
-        let entries = state.snapshot.entries();
-        let live = &entries[..entries.len() - state.pending_inserts];
+        let live = state.snapshot.confirmed();
         // Edits after the last insert cannot change append demand.
         let queue_end = state
             .pending
@@ -76,7 +75,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         // Reserve across edits without running their callbacks out of FIFO order.
         let mut project = |first, expires: Option<&[bool]>| {
             let equivalent = self.policy.equivalent;
-            let mut pending = entries[live.len()..].iter();
+            let mut pending = state.snapshot.pending().iter();
             active_until.fill(0);
             let (mut count, mut bytes) = (0, 0);
             for (i, op) in ops() {
