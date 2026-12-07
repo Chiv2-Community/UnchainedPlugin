@@ -124,13 +124,25 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
         self.pending_len = tail.len();
         self.entries.append(&mut tail);
     }
-    pub(super) fn rebase_pending(&mut self, mut separator: bool) {
+    pub(super) fn rebase_pending(&mut self, separator: bool) {
         let start = self.confirmed().len();
-        let mut last = self.confirmed().last().map(|e| e.metadata);
-        for entry in &mut self.entries[start..] {
-            entry.metadata = super::pending::position(last, separator, entry.metadata.byte_length);
-            last = Some(entry.metadata);
-            separator = false;
+        let (confirmed, pending) = self.entries.split_at_mut(start);
+        let Some((first, rest)) = pending.split_first_mut() else {
+            return;
+        };
+        let mut pos = super::pending::position(
+            confirmed.last().map(|e| e.metadata),
+            separator,
+            first.metadata.byte_length,
+        );
+        // Enqueue projects a contiguous tail, and reconciliation only removes prefixes.
+        if pos == first.metadata {
+            return;
+        }
+        first.metadata = pos;
+        for entry in rest {
+            pos = super::pending::position(Some(pos), false, entry.metadata.byte_length);
+            entry.metadata = pos;
         }
     }
     pub(super) fn discard_pending(&mut self, count: usize, indexes: &super::Indexer<I, T>) {
