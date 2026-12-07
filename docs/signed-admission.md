@@ -204,15 +204,17 @@ active records matching the unban's type and offender (PlayFab ID for account
 bans, IP address for IP bans). Keep those records for audit, then restart the
 hosts.
 
-When a new ban would exceed the file's record or size limit, the server moves
-all expired bans to an archive. If the pending bans still won't fit, it moves
-the first 1,000 remaining records, or the number of pending bans if that's
-larger. If fewer records remain, it moves all of them.
+When pending bans would exceed the file's record or size limit, the server
+tries to archive all expired bans. If the pending bans still won't fit, it
+also tries to archive the first 1,000 remaining records, or the number of
+pending bans if that's larger. If fewer records remain, it considers all of
+them. If the batch still won't fit, the server archives nothing. Pending
+bans that fit without archiving can still be saved.
 **Archived bans are no longer enforced.** The default list (`ban-list.jsonl`)
 uses `ban-list.archive.jsonl`. For a custom list, the server appends
 `.custom.archive.jsonl` to the full filename (for example,
 `ban-list.custom.archive.jsonl` for `ban-list`). Active ban-list filenames must
-not end in `.archive.jsonl`, regardless of case. An oversized record is
+not end in `.archive.jsonl` or `.lock`, regardless of case. An oversized record is
 rejected without archiving any bans.
 
 ## Credential handling

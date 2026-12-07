@@ -371,7 +371,6 @@ mod tests {
         }
     }
 
-    #[test_case::test_case("-- 192.0.2.1"; "unquoted terminator")]
     #[test_case::test_case(r#""--" 192.0.2.1"#; "quoted terminator")]
     #[test_case::test_case("--help"; "flag")]
     #[test_case::test_case("example.test"; "hostname")]

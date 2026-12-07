@@ -416,7 +416,9 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
     ) -> Result<(), String> {
         let full = force || self.progress.lock().load_error.is_some();
         let startup = file.initial_load();
-        let update = file.read_changes(&self.path, self.options, self.last_position(), full, self.validate);
+        let last = self.last_position();
+        let unterminated = last.filter(|_| !completed.is_empty() && file.needs_separator());
+        let update = file.read_changes(&self.path, self.options, last, full, self.validate);
         if completed.is_empty() && matches!(update, Ok(file::Update::Unchanged)) {
             return Ok(());
         }
@@ -429,6 +431,14 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             state.snapshot.detach_pending(n)
         };
         let confirmed = completed.len();
+        // The run may have supplied the missing LF after matching this record.
+        let terminated = match &update {
+            Ok(file::Update::Replace(entries)) => unterminated.and_then(|mut pos| {
+                pos.byte_length += 1;
+                entries.get(pos.line_index).map(|e| e.metadata).filter(|&p| p == pos)
+            }),
+            _ => None,
+        };
         let loaded = match update {
             Ok(file::Update::Replace(entries)) => {
                 (self.observe)(&state.snapshot, &entries, true, startup);
@@ -467,7 +477,13 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
             let result = result.and_then(|pos| {
                 loaded
                     .as_ref()
-                    .map(|_| pos)
+                    .map(|_| {
+                        if Some(pos) == unterminated {
+                            terminated.unwrap_or(pos)
+                        } else {
+                            pos
+                        }
+                    })
                     .map_err(|e| InsertError::Unconfirmed(e.clone()))
             });
             self.finish_write(result, |done, result| {

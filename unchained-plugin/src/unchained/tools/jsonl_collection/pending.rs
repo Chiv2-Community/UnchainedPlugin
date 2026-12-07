@@ -209,17 +209,12 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
         let mut completed = Vec::with_capacity(records.len());
         let mut last = self.last_position();
         let mut separator = file.needs_separator();
-        let mut unterminated = separator.then_some(last).flatten();
         let mut appended = Snapshot::default();
         // Plan once per run. Definitive rejections don't require reloading the file.
         let mut capacity_checked = self.policy.rotation.is_none();
         let mut rejected_rotation = None;
         for (i, (line, decoded)) in records.into_iter().enumerate() {
-            if let Some(mut pos) = self.confirmed_equivalent(i, &appended) {
-                if !separator && Some(pos) == unterminated {
-                    // The first append supplied this record's missing LF.
-                    pos.byte_length += 1;
-                }
+            if let Some(pos) = self.confirmed_equivalent(i, &appended) {
                 completed.push(Ok(pos));
                 continue;
             }
@@ -237,7 +232,6 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
                     Ok(()) => {
                         last = self.last_position();
                         separator = file.needs_separator();
-                        unterminated = separator.then_some(last).flatten();
                     }
                     Err(e @ RotateError::Rejected(_)) => rejected_rotation = Some(e),
                     Err(e) => {
@@ -264,7 +258,7 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
                     separator = false;
                     // Match only confirmed values, including decoded writes from this run.
                     if let Some(value) = decoded {
-                        self.index_append(&mut appended, value, *pos);
+                        self.index_append(&mut appended, value, *pos, |_| {});
                     }
                     false
                 }
@@ -314,14 +308,25 @@ impl<I: Hash + Eq, T: DeserializeOwned> CollectionData<I, T> {
         found
     }
 
-    pub(super) fn index_append(&self, appended: &mut Snapshot<I, Arc<T>>, value: Arc<T>, metadata: RecordPosition) {
+    pub(super) fn index_append(
+        &self,
+        appended: &mut Snapshot<I, Arc<T>>,
+        value: Arc<T>,
+        metadata: RecordPosition,
+        mut inspect_index: impl FnMut(&I),
+    ) {
         appended.push(
             JsonlEntry {
                 pending: false,
                 value,
                 metadata,
             },
-            &|value, emit| (self.indexes)(value, emit),
+            |value, emit| {
+                (self.indexes)(value, &mut |key| {
+                    inspect_index(&key);
+                    emit(key);
+                });
+            },
         );
     }
 }
