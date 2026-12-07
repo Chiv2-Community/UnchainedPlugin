@@ -29,8 +29,8 @@
 mod file;
 mod pending;
 pub use pending::InsertReceipt;
+use pending::Pending;
 pub use pending::UpdateReceipt;
-use pending::{Completion, Pending};
 mod rotate;
 pub use rotate::{RotateError, RotationPolicy};
 mod mutation;
@@ -191,7 +191,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
     }
     /// Whether any writes are waiting for confirmation.
     pub fn has_pending_writes(&self) -> bool {
-        !self.inner.progress.lock().receipts.is_empty()
+        !self.inner.progress.lock().pending.is_empty()
     }
     /// Wait at most `timeout` for a usable snapshot and for the queue to drain.
     /// Reports write errors until a new batch is queued.
@@ -201,7 +201,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             let mut guard = data.progress.lock();
             let wait = data.updated.wait_while_for(
                 &mut guard,
-                |progress| !progress.stopped && (!progress.receipts.is_empty() || progress.load_error.is_some()),
+                |progress| !progress.stopped && (!progress.pending.is_empty() || progress.load_error.is_some()),
                 timeout,
             );
             if guard.stopped {
@@ -319,14 +319,13 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             progress: Mutex::new(Progress {
                 load_error: Some("loading".into()),
                 write_error: None,
-                receipts: VecDeque::new(),
+                pending: VecDeque::new(),
                 stopped: false,
             }),
             updated: Default::default(),
             #[cfg(test)]
             fail_remove_after_archive: Default::default(),
             state: RwLock::new(CollectionState {
-                pending: Default::default(),
                 rotation_error: None,
                 needs_separator: false,
                 snapshot: Snapshot::default(),
@@ -344,17 +343,16 @@ type Observer<I, T> = fn(&Snapshot<I, T>, &[JsonlEntry<T>], bool, bool);
 /// Retain the last published snapshot for reconciliation while a load error blocks reads.
 struct CollectionState<I, T> {
     snapshot: Snapshot<I, T>,
-    pending: VecDeque<Pending<I, T>>,
     rotation_error: Option<String>,
     needs_separator: bool,
 }
 
 // Lock after state when both are needed. Never held across callbacks or I/O.
-// Receipts follow pending queue order but can be disconnected without state.
-struct Progress {
+// Each operation owns its receipt. Stopping the worker disconnects them all.
+struct Progress<I, T> {
     load_error: Option<String>,
     write_error: Option<String>,
-    receipts: VecDeque<Completion>,
+    pending: VecDeque<Arc<Pending<I, T>>>,
     stopped: bool,
 }
 
@@ -367,7 +365,7 @@ struct Inner<I, T> {
     file: Mutex<FileStamp>,
     options: CollectionOptions,
     policy: WritePolicy<T>,
-    progress: Mutex<Progress>,
+    progress: Mutex<Progress<I, T>>,
     updated: Condvar,
     state: RwLock<CollectionState<I, T>>,
     #[cfg(test)]
@@ -419,7 +417,6 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         };
         state.needs_separator = separator;
         state.snapshot.rebase_pending(separator);
-        state.pending.drain(..confirmed);
         self.progress.lock().load_error = loaded.as_ref().err().cloned();
         for result in completed {
             let result = result.and_then(|pos| {
@@ -433,7 +430,9 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
                     .ok_or_else(|| InsertError::Unconfirmed("record missing after append".into()))
             });
             self.finish_write(result, |done, result| {
-                let Completion::Insert(done) = done else { unreachable!() };
+                let Pending::Insert { done, .. } = done else {
+                    unreachable!()
+                };
                 let _ = done.send(result);
             });
         }
@@ -441,7 +440,11 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         loaded
     }
 
-    fn finish_write<R, E: std::fmt::Display>(&self, result: Result<R, E>, send: impl FnOnce(Completion, Result<R, E>)) {
+    fn finish_write<R, E: std::fmt::Display>(
+        &self,
+        result: Result<R, E>,
+        send: impl FnOnce(&Pending<I, T>, Result<R, E>),
+    ) {
         let message = result.as_ref().err().map(|error| {
             let message = format!("JSONL write not confirmed for {}: {error}", self.path.display());
             log::error!("{message}");
@@ -451,10 +454,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         if message.is_some() {
             progress.write_error = message;
         }
-        send(
-            progress.receipts.pop_front().expect("receipt for completed write"),
-            result,
-        );
+        send(&progress.pending.pop_front().expect("completed write"), result);
     }
 }
 

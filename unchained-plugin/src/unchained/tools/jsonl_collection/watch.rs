@@ -111,8 +111,10 @@ impl<I, T> Drop for WorkerExit<I, T> {
     fn drop(&mut self) {
         let mut progress = self.shared.progress.lock();
         progress.stopped = true;
-        progress.receipts.clear();
+        let pending = std::mem::take(&mut progress.pending);
+        drop(progress);
         self.shared.updated.notify_all();
+        drop(pending);
     }
 }
 
