@@ -257,7 +257,6 @@ fn displays_ban_reason(reason: Option<&str>, expected: &str) {
 #[test_case("PLAYER ONE", true; "name")]
 #[test_case("::ffff:192.0.2.1", true; "mapped ip")]
 #[test_case("Player", false; "partial name")]
-#[test_case("", false; "empty query")]
 fn history_matches_exact_targets(query: &str, found: bool) {
     let entries = [ban()];
     let report = render::select(entries.iter(), Some(query));

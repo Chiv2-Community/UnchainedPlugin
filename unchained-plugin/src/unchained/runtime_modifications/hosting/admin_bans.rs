@@ -85,7 +85,7 @@ unsafe fn connected_players(
 
 unsafe fn player_identity(state: &ATBLPlayerState, controller: &APlayerController) -> Identity {
     Identity {
-        name: state.base.player_name_private.copy_to_string_bounded(513).ok(),
+        name: unsafe { state.base.get_player_name_bounded(513) },
         playfab_id: unsafe { state.playfab_oss_unique_id.to_native_string() },
         network_id: unsafe { state.base.unique_id.to_native_string() },
         ip_address: unsafe { peer_address::connection_ip(controller.player) },

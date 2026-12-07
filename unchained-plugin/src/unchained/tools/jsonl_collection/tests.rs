@@ -32,6 +32,26 @@ fn queued_edit_preserves_other_bytes_and_runs_between_inserts() {
     });
 }
 
+#[test]
+fn insert_byte_limit_uses_the_result_of_older_edits() {
+    with_records(
+        b"1000\n",
+        CollectionOptions {
+            max_file_bytes: 5,
+            ..Default::default()
+        },
+        |c, path| {
+            let lock = file::try_lock(path).unwrap();
+            let edit = c.update(0, |_| Some(1)).unwrap();
+            let insert = c.insert(22).unwrap();
+            drop(lock);
+            assert_eq!(edit.wait().unwrap(), 1);
+            assert_eq!(insert.wait().unwrap().byte_offset, 2);
+            assert_eq!(fs::read(path).unwrap(), b"1\n22\n");
+        },
+    );
+}
+
 #[test_case(b"1\n2\n3\n4\n5\n6\n9", 2, false, b"9\n1\n2\n3\n", b"4\n5\n6\n10\n11\n12\n"; "expiration then pending count")]
 #[test_case(b"1\n2\n3\n4\n9\n9\n9", 2, false, b"9\n9\n9", b"1\n2\n3\n4\n10\n11\n12\n"; "expiration alone")]
 #[test_case(b"1\n2\n3\n4\n5\n6\n", 2, true, b"1\n2\n3\n", b"4\n5\n6\n10\n11\n12\n"; "counts inserts across queued edits")]
@@ -226,6 +246,52 @@ fn prefix_expansion_reuses_indexes() {
 }
 
 #[test]
+fn prefix_expansion_does_not_rescan_shared_confirmed_buckets() {
+    const LIVE: u32 = 2000;
+    const INSERTS: u32 = 128;
+    static COMPARISONS: AtomicUsize = AtomicUsize::new(0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("archive");
+    let archived: String = (1..=INSERTS).map(|n| format!("{n}\n")).collect();
+    let retained: String = (INSERTS + 1..=LIVE).map(|n| format!("{n}\n")).collect();
+    fs::write(&path, format!("{archived}{retained}")).unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let mut rotation = rotation(&archive, 1);
+    rotation.expired = |_| false;
+    let c = Numbers::start_with_policy(
+        &path,
+        |_| [0],
+        CollectionOptions {
+            max_entries: LIVE as usize,
+            ..Default::default()
+        },
+        |_| Ok(()),
+        |_, _, _, _| {},
+        true,
+        WritePolicy {
+            equivalent: Some(|a, b| {
+                COMPARISONS.fetch_add(1, Ordering::Relaxed);
+                a == b
+            }),
+            rotation: Some(rotation),
+        },
+    )
+    .unwrap();
+    let queued: Vec<_> = std::iter::once(LIVE + 1).chain(1..INSERTS).collect();
+    let receipts: Vec<_> = queued.iter().map(|&n| c.insert(n).unwrap()).collect();
+    drop(lock);
+    for (line, receipt) in (LIVE - INSERTS..LIVE).zip(receipts) {
+        assert_eq!(receipt.wait().unwrap().line_index, line as usize);
+    }
+    assert_eq!(fs::read_to_string(archive).unwrap(), archived);
+    let appended: String = queued.iter().map(|n| format!("{n}\n")).collect();
+    assert_eq!(fs::read_to_string(path).unwrap(), format!("{retained}{appended}"));
+    let comparisons = COMPARISONS.load(Ordering::Relaxed);
+    assert!(comparisons < 1_000_000, "{comparisons} equivalence comparisons");
+}
+
+#[test]
 fn partial_publication_blocks_further_automatic_rotation() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("live");
@@ -250,6 +316,32 @@ fn partial_publication_blocks_further_automatic_rotation() {
     assert!(matches!(c.insert(4).unwrap().wait(), Err(InsertError::Rejected(_))));
     assert_eq!(fs::read(&path).unwrap(), b"9\n1\n");
     assert_eq!(fs::read(&archive).unwrap(), b"9\n1\n");
+}
+
+#[test]
+fn rejected_archive_still_allows_fitting_inserts_in_fifo_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let archive = dir.path().join("missing/archive");
+    fs::write(&path, b"1\n2\n3\n").unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let c = with_rotation(
+        &path,
+        &archive,
+        CollectionOptions {
+            max_file_bytes: 10,
+            ..Default::default()
+        },
+        1,
+    );
+    let [first, fitting, last] = [1000, 4, 10].map(|n| c.insert(n).unwrap());
+    drop(lock);
+    for receipt in [first, last] {
+        assert!(matches!(receipt.wait(), Err(InsertError::Rejected(e)) if e.starts_with("rotation rejected:")));
+    }
+    assert_eq!(fitting.wait().unwrap().byte_offset, 6);
+    assert_eq!(fs::read(path).unwrap(), b"1\n2\n3\n4\n");
+    assert!(!archive.exists());
 }
 
 #[test]
