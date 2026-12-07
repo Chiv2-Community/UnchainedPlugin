@@ -40,11 +40,28 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
         let mut candidates = Snapshot::default();
         // None means not yet decoded; Some tracks eligibility in the current trial.
         let mut active = vec![None; keys.len()];
+        // A confirmed match is usable only before the first edit to any of its indexes.
+        let mut edited_live = Vec::new();
+        if self.policy.equivalent.is_some() {
+            let mut seen = HashSet::new();
+            for (i, op) in state.pending.iter().enumerate() {
+                if let Pending::Update { index, .. } = op {
+                    if seen.insert(index.as_ref()) {
+                        for entry in state.snapshot.matching_confirmed(index) {
+                            if edited_live.is_empty() {
+                                edited_live.resize(live.len(), usize::MAX);
+                            }
+                            let row = entry.metadata.line_index;
+                            edited_live[row] = edited_live[row].min(i);
+                        }
+                    }
+                }
+            }
+        }
         // Reserve across edits without running their callbacks out of FIFO order.
         let mut project = |first, expires: Option<&[bool]>| {
             let equivalent = self.policy.equivalent;
             let mut pending = entries[live.len()..].iter();
-            let mut edited_live = HashSet::new();
             active.iter_mut().flatten().for_each(|active| *active = false);
             let (mut count, mut bytes) = (0, 0);
             for (i, op) in state.pending.iter().enumerate() {
@@ -52,8 +69,6 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                     Pending::Insert { line, .. } => line,
                     Pending::Update { index, .. } => {
                         if equivalent.is_some() {
-                            // Don't assume a match survives an edit to any of its indexes.
-                            edited_live.extend(state.snapshot.matching_confirmed(index).map(|e| e.metadata.line_index));
                             for e in candidates.matching_confirmed(index.as_ref()) {
                                 active[e.metadata.line_index] = Some(false);
                             }
@@ -75,7 +90,8 @@ impl<I: Eq + Hash, T: DeserializeOwned> CollectionData<I, T> {
                     let confirmed = |key| {
                         state.snapshot.matching_confirmed(key).filter(|e| {
                             let row = e.metadata.line_index;
-                            expires.is_none_or(|expires| !expires[row]) && !edited_live.contains(&row)
+                            expires.is_none_or(|expires| !expires[row])
+                                && edited_live.get(row).is_none_or(|&edit| i < edit)
                         })
                     };
                     let has_confirmed = if expires.is_some() {
