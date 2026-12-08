@@ -231,6 +231,23 @@ fn returns_only_the_enforced_ban_reason(account: Option<&str>, ip: &str, expecte
 }
 
 #[test]
+fn keyed_history_uses_file_order_but_latest_uses_creation_time() {
+    let mut latest = ban();
+    latest.time_of_ban += TimeDelta::hours(1);
+    latest.expiration = Some(latest.time_of_ban);
+    let mut audit = ban();
+    audit.ban_type = BanType::Ip;
+    let (_dir, manager) = state_with([latest.clone(), audit, ban()]);
+    let key = BanKey::playfab("abc").unwrap();
+    assert_eq!(manager.get_bans(&key).unwrap(), [latest.clone(), ban()]);
+    assert_eq!(manager.get_latest_ban(&key).unwrap(), Some(latest));
+
+    let missing = BanKey::playfab("DEF").unwrap();
+    assert!(manager.get_bans(&missing).unwrap().is_empty());
+    assert_eq!(manager.get_latest_ban(&missing).unwrap(), None);
+}
+
+#[test]
 fn newest_active_ban_wins_even_if_an_older_record_comes_last() {
     let mut newest = ban();
     newest.time_of_ban += TimeDelta::hours(1);
