@@ -23,7 +23,6 @@
 //! 3. It identifies the target command by name.
 //! 4. It verifies permissions and execution source.
 //! 5. It executes the command and publishes results to the [`BroadcastMessage`] bus.
-use crate::unchained::commands::CommandSources;
 use crate::unchained::events::broadcast::BroadcastMessage;
 use crate::unchained::events::bus::{EventPublisher, Subscriber};
 use crate::unchained::events::models::{
@@ -99,7 +98,7 @@ impl CommandSubscriber {
         };
 
         let mut commands_by_group: HashMap<String, Vec<&dyn ErasedCommand>> = HashMap::new();
-        let mut seen_sources = std::collections::HashSet::new();
+        let mut seen_sources = std::collections::BTreeSet::new();
 
         for command in self.commands.values() {
             let sources = command.sources();
@@ -143,43 +142,8 @@ impl CommandSubscriber {
         let mut footer_parts = Vec::new();
 
         if show_all {
-            if seen_sources.contains(&CommandSources::Only(CommandSource::Discord)) {
-                footer_parts.push(if show_emojis {
-                    "💬-Discord Only"
-                } else {
-                    "[Discord]-Discord Only"
-                });
-            }
-            if seen_sources.contains(&CommandSources::Only(CommandSource::GameChat)) {
-                footer_parts.push(if show_emojis {
-                    "🎮-Game Only"
-                } else {
-                    "[Game]-Game Only"
-                });
-            }
-            if seen_sources.contains(&CommandSources::Only(CommandSource::ServerConsole)) {
-                footer_parts.push(if show_emojis {
-                    "🖳-Server Console Only"
-                } else {
-                    "[Console]-Server Console Only"
-                });
-            }
-            if seen_sources.contains(&CommandSources::ConsoleAndChat) {
-                footer_parts.push(if show_emojis { "🖳🎮-Console or Game" } else { "[Console+Game]-Console or Game" });
-            }
-            if seen_sources.contains(&CommandSources::All) {
-                footer_parts.push(if show_emojis {
-                    "🌐-Executable from anywhere"
-                } else {
-                    "[Global]-Executable from anywhere"
-                });
-            }
-
-            footer_parts.push(if show_emojis {
-                "🔒-Admin only"
-            } else {
-                "[Admin]-Admin only"
-            });
+            footer_parts.extend(seen_sources.into_iter().map(|sources| sources.legend(show_emojis)));
+            footer_parts.push(if show_emojis { "🔒-Admin only" } else { "[Admin]-Admin only" }.to_owned());
         }
 
         footer.push_str(&footer_parts.join(" | "));
@@ -214,7 +178,7 @@ impl CommandSubscriber {
                 #[cfg(test)]
                 self.broadcaster.publish(full_msg.into());
             }
-            CommandSource::ServerConsole => {
+            CommandSource::ServerConsole | CommandSource::ClientConsole => {
                 sinfo!("{}: {}\n{}\n{}", title, content, full_text_game, footer);
             }
         }
@@ -225,9 +189,12 @@ impl CommandSubscriber {
         command: &dyn ErasedCommand,
         req: &CommandRequest,
     ) -> CommandOutcome {
-        let executed_from_console = req.source == CommandSource::ServerConsole;
+        let executed_from_console = matches!(req.source, CommandSource::ServerConsole | CommandSource::ClientConsole);
+        let host_console = req.source == CommandSource::ServerConsole
+            && matches!(req.actor.identity, crate::unchained::events::models::ActorIdentity::ServerConsole)
+            && req.actor.permissions.flags.is_all();
 
-        if command.declaration().is_some_and(|declaration| declaration.rpc.is_some()) {
+        if !host_console && command.declaration().is_some_and(|declaration| declaration.rpc.is_some()) {
             return CommandOutcome::Rejected(CommandRejected {
                 name: req.name.clone(),
                 args: req.args.clone(),
@@ -240,11 +207,7 @@ impl CommandSubscriber {
 
         let sources = command.sources();
         if !sources.accepts(&req.source) {
-            let allowed = match sources {
-                CommandSources::Only(source) => source.to_string(),
-                CommandSources::ConsoleAndChat => "ServerConsole or GameChat".to_string(),
-                CommandSources::All => unreachable!(),
-            };
+            let allowed = sources.allowed().map(|source| source.to_string()).collect::<Vec<_>>().join(" or ");
             let rejection_reason = format!("Command '{}' must be executed from {}, but request source was {}", req.name, allowed, req.source);
             if !executed_from_console {
                 self.broadcaster.publish(format!("Error: {rejection_reason}").into());
@@ -428,6 +391,17 @@ mod tests {
             self.executed
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }
+    }
+
+    #[test]
+    fn game_info_derives_admin_and_host_console_requirements() {
+        use crate::unchained::modules::game_info::GameInfoCommand;
+        let handler = CommandHandler::new(GameInfoCommand);
+        assert!(handler.required_permissions().contains(PermissionFlags::ADMIN));
+        assert!(handler.sources().accepts(&CommandSource::ServerConsole));
+        assert!(!handler.sources().accepts(&CommandSource::ClientConsole));
+        assert!(!handler.sources().accepts(&CommandSource::GameChat));
+        assert!(!handler.sources().accepts(&CommandSource::Discord));
     }
 
     #[test]

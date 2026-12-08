@@ -6,9 +6,15 @@ mod unchained {
     pub mod commands {
         pub struct CommandDeclaration {
             pub args: fn() -> std::any::TypeId,
-            pub console: bool,
-            pub chat: bool,
+            pub sources: CommandSources,
             pub rpc: Option<RpcRole>,
+        }
+        #[derive(Debug, PartialEq, Eq)]
+        pub struct CommandSources {
+            pub console: bool,
+            pub server_console: bool,
+            pub chat: bool,
+            pub discord: bool,
         }
         #[derive(Debug, PartialEq, Eq)]
         pub enum RpcRole {
@@ -33,6 +39,18 @@ struct Local {}
 #[derive(Parser)]
 struct Message {}
 
+#[game_command(input = [discord, chat])]
+#[derive(Parser)]
+struct ChatAndDiscord {}
+
+#[game_command(input = [server_console])]
+#[derive(Parser)]
+struct HostOnly {}
+
+#[game_command(input = any)]
+#[derive(Parser)]
+struct Anywhere {}
+
 #[test]
 fn declarations_preserve_clap_and_register_each_args_type_once() {
     fn declaration<T: 'static>() -> &'static unchained::commands::CommandDeclaration {
@@ -45,13 +63,19 @@ fn declarations_preserve_clap_and_register_each_args_type_once() {
     }
     let lookup = declaration::<Lookup>();
     use unchained::commands::RpcRole;
-    assert!(lookup.console && lookup.chat);
+    assert!(lookup.sources.console && lookup.sources.chat && !lookup.sources.discord);
     assert_eq!(lookup.rpc, Some(RpcRole::Required("moderator")));
     assert_eq!(Lookup::command().get_name(), "lookup");
     assert_eq!(Lookup::parse_from(["lookup", "Ada"]).player, "Ada");
     let local = declaration::<Local>();
-    assert!(local.console && !local.chat && local.rpc.is_none());
+    assert!(local.sources.console && !local.sources.chat && local.rpc.is_none());
     let message = declaration::<Message>();
-    assert!(!message.console && message.chat);
+    assert!(!message.sources.console && message.sources.chat);
     assert_eq!(message.rpc, Some(RpcRole::Inherit));
+    let mixed = &declaration::<ChatAndDiscord>().sources;
+    assert!(mixed.discord && mixed.chat && !mixed.console);
+    let all = &declaration::<Anywhere>().sources;
+    assert!(all.discord && all.chat && all.console && all.server_console);
+    let host = &declaration::<HostOnly>().sources;
+    assert!(host.server_console && !host.console && !host.discord && !host.chat);
 }

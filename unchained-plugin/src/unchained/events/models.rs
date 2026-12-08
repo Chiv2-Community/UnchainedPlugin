@@ -130,6 +130,7 @@ impl GameChatMessage {
 pub enum CommandSource {
     GameChat,
     Discord,
+    ClientConsole,
     ServerConsole
 }
 
@@ -172,6 +173,7 @@ impl CommandActor {
 
 #[derive(Debug, Clone, Display)]
 pub enum ActorIdentity {
+    ClientConsole,
     ServerConsole,
     GamePlayer {
         player_id: u64,
