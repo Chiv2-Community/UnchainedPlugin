@@ -1,5 +1,6 @@
 use proc_macro::TokenStream;
 
+mod command;
 mod common;
 mod docs;
 mod function;
@@ -10,6 +11,22 @@ mod runtime;
 mod selection;
 mod signature;
 mod value;
+
+/// Expose a Clap argument struct as a console command. Place before `derive(Parser)`.
+#[proc_macro_attribute]
+pub fn console_command(args: TokenStream, item: TokenStream) -> TokenStream {
+    command::expand("console_command", args.into(), item.into())
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// Expose a Clap argument struct as a chat command. May be stacked with `console_command`.
+#[proc_macro_attribute]
+pub fn chat_command(args: TokenStream, item: TokenStream) -> TokenStream {
+    command::expand("chat_command", args.into(), item.into())
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
 
 /// Register an immutable `Patch` static.
 /// An optional enum variant restricts applicability. Required coverage is grouped

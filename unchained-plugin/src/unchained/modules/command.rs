@@ -23,6 +23,7 @@
 //! 3. It identifies the target command by name.
 //! 4. It verifies permissions and execution source.
 //! 5. It executes the command and publishes results to the [`BroadcastMessage`] bus.
+use crate::unchained::commands::CommandSources;
 use crate::unchained::events::broadcast::BroadcastMessage;
 use crate::unchained::events::bus::{EventPublisher, Subscriber};
 use crate::unchained::events::models::{
@@ -101,14 +102,9 @@ impl CommandSubscriber {
         let mut seen_sources = std::collections::HashSet::new();
 
         for command in self.commands.values() {
-            let req_source = command.required_source();
-
-            if !show_all {
-                if let Some(ref rs) = req_source {
-                    if *rs != source {
-                        continue;
-                    }
-                }
+            let sources = command.sources();
+            if !show_all && !sources.accepts(&source) {
+                continue;
             }
 
             commands_by_group
@@ -116,11 +112,7 @@ impl CommandSubscriber {
                 .or_default()
                 .push(command.as_ref());
 
-            if let Some(rs) = req_source {
-                seen_sources.insert(Some(rs));
-            } else {
-                seen_sources.insert(None);
-            }
+            seen_sources.insert(sources);
         }
 
         let mut sorted_groups: Vec<String> = commands_by_group.keys().cloned().collect();
@@ -151,28 +143,31 @@ impl CommandSubscriber {
         let mut footer_parts = Vec::new();
 
         if show_all {
-            if seen_sources.contains(&Some(CommandSource::Discord)) {
+            if seen_sources.contains(&CommandSources::Only(CommandSource::Discord)) {
                 footer_parts.push(if show_emojis {
                     "💬-Discord Only"
                 } else {
                     "[Discord]-Discord Only"
                 });
             }
-            if seen_sources.contains(&Some(CommandSource::GameChat)) {
+            if seen_sources.contains(&CommandSources::Only(CommandSource::GameChat)) {
                 footer_parts.push(if show_emojis {
                     "🎮-Game Only"
                 } else {
                     "[Game]-Game Only"
                 });
             }
-            if seen_sources.contains(&Some(CommandSource::ServerConsole)) {
+            if seen_sources.contains(&CommandSources::Only(CommandSource::ServerConsole)) {
                 footer_parts.push(if show_emojis {
                     "🖳-Server Console Only"
                 } else {
                     "[Console]-Server Console Only"
                 });
             }
-            if seen_sources.contains(&None) {
+            if seen_sources.contains(&CommandSources::ConsoleAndChat) {
+                footer_parts.push(if show_emojis { "🖳🎮-Console or Game" } else { "[Console+Game]-Console or Game" });
+            }
+            if seen_sources.contains(&CommandSources::All) {
                 footer_parts.push(if show_emojis {
                     "🌐-Executable from anywhere"
                 } else {
@@ -232,27 +227,32 @@ impl CommandSubscriber {
     ) -> CommandOutcome {
         let executed_from_console = req.source == CommandSource::ServerConsole;
 
-        if let Some(required_source) = command.required_source() {
-            if required_source != req.source {
-                let rejection_reason = format!(
-                    "Command '{}' must be executed from {}, but request source was {}",
-                    req.name, required_source, req.source
-                );
+        if command.declaration().is_some_and(|declaration| declaration.rpc) {
+            return CommandOutcome::Rejected(CommandRejected {
+                name: req.name.clone(),
+                args: req.args.clone(),
+                raw_args: req.raw_args.clone(),
+                actor: req.actor.clone(),
+                source: req.source.clone(),
+                rejection_reason: "Command requires server RPC dispatch".to_owned(),
+            });
+        }
 
-                if !executed_from_console {
-                    self
-                        .broadcaster
-                        .publish(format!("Error: User '{}' attempted to execute command '{}' from {}, but it must be executed from {}", req.actor.display_name, req.name, req.source, required_source).into());
-                }
-                return CommandOutcome::Rejected(CommandRejected {
-                    name: req.name.clone(),
-                    args: req.args.clone(),
-                    raw_args: req.raw_args.clone(),
-                    actor: req.actor.clone(),
-                    source: req.source.clone(),
-                    rejection_reason,
-                });
+        let sources = command.sources();
+        if !sources.accepts(&req.source) {
+            let allowed = match sources {
+                CommandSources::Only(source) => source.to_string(),
+                CommandSources::ConsoleAndChat => "ServerConsole or GameChat".to_string(),
+                CommandSources::All => unreachable!(),
+            };
+            let rejection_reason = format!("Command '{}' must be executed from {}, but request source was {}", req.name, allowed, req.source);
+            if !executed_from_console {
+                self.broadcaster.publish(format!("Error: {rejection_reason}").into());
             }
+            return CommandOutcome::Rejected(CommandRejected {
+                name: req.name.clone(), args: req.args.clone(), raw_args: req.raw_args.clone(),
+                actor: req.actor.clone(), source: req.source.clone(), rejection_reason,
+            });
         }
 
         if !req
@@ -410,8 +410,9 @@ mod tests {
         handler.execute(&req).await;
     }
 
+    #[unchained_macros_core::console_command(name = "setbool", about = "sets a bool when executed")]
+    #[unchained_macros_core::chat_command]
     #[derive(Parser, Debug)]
-    #[command(name = "setbool", about = "sets a bool when executed")]
     struct SetBoolArgs {}
 
     struct SetBoolCommand {
@@ -428,6 +429,16 @@ mod tests {
             self.executed
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }
+    }
+
+    #[test]
+    fn stacked_attributes_expose_one_handler_to_console_and_chat() {
+        let handler = CommandHandler::new(SetBoolCommand { executed: Arc::default() });
+        assert_eq!(handler.name(), "setbool");
+        assert!(handler.sources().accepts(&CommandSource::ServerConsole));
+        assert!(handler.sources().accepts(&CommandSource::GameChat));
+        assert!(!handler.sources().accepts(&CommandSource::Discord));
+        assert!(!handler.declaration().unwrap().rpc);
     }
 
     #[tokio::test]
