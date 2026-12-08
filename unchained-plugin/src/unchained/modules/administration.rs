@@ -45,7 +45,7 @@ pub enum AccountBanCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostModeration {
+pub enum HostModerationCommand {
     Ban {
         ip: IpAddr,
         duration: BanDuration,
@@ -173,7 +173,7 @@ impl AccountBanCommand {
     }
 }
 
-impl HostModeration {
+impl HostModerationCommand {
     pub(crate) fn parse(name: &str, args: &[String]) -> Option<Result<Self, String>> {
         // The console has already tokenized the line. Every operand is literal.
         let mut operands = args.iter();
@@ -302,7 +302,7 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(3);
 
-    fn parse_host(line: &str) -> HostModeration {
+    fn parse_host(line: &str) -> HostModerationCommand {
         use crate::unchained::commands::{route_console_line, ConsoleRoute};
         let ConsoleRoute::HostModeration(command) = route_console_line(line, true, |_| false) else {
             panic!("expected host moderation");
