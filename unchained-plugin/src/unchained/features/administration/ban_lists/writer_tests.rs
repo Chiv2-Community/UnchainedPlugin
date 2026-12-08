@@ -89,7 +89,10 @@ fn rejects_reserved_filename_as_active_list(filename: &str, reserved_suffix: &st
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(filename);
     let error = open(path, Duration::from_secs(300)).err().expect("reserved filename");
-    assert_eq!(error, format!("Active ban-list filenames must not end in {reserved_suffix}"));
+    assert_eq!(
+        error,
+        format!("Active ban-list filenames must not end in {reserved_suffix}")
+    );
 }
 
 #[test]
@@ -117,12 +120,37 @@ fn queued_ban_is_enforced_until_queued_unban_is_saved() {
     assert!(store.snapshot().unwrap()[0].forced_expiration.is_some());
     // Flush can report completion just before the worker drops its lock.
     lock.lock().unwrap();
-    store.ban(ban()).unwrap();
-    assert_eq!(is_banned(&store, "ABC", Utc::now()), Ok(false));
+    let mut retry = ban();
+    retry.ban_type = BanType::Ip;
+    retry.reason = Some("Updated audit note".into());
+    let other_ip = "192.0.2.99".parse().unwrap();
+    retry.offender.ip_address = Some(other_ip);
+    store.ban(retry).unwrap();
+    assert_eq!(denial_message(&store, None, other_ip, Utc::now()), Ok(None));
     drop(lock);
     store.flush(WAIT).unwrap();
     assert_eq!(is_banned(&store, "ABC", Utc::now()), Ok(false));
     assert_eq!(store.snapshot().unwrap().len(), 1);
+}
+
+#[test]
+fn ip_only_event_uses_canonical_ip_and_ban_time() {
+    let mut original = ban();
+    original.ban_type = BanType::Ip;
+    original.offender.playfab_id = None;
+    let (_dir, store) = state_with([original.clone()]);
+    let mut retry = original.clone();
+    retry.offender.ip_address = Some("::ffff:192.0.2.1".parse().unwrap());
+    retry.banned_by = Identity::console();
+    store.ban(retry).unwrap();
+    let mut later = original.clone();
+    later.time_of_ban += TimeDelta::seconds(1);
+    store.ban(later.clone()).unwrap();
+    let mut different_ip = original.clone();
+    different_ip.offender.ip_address = Some("192.0.2.2".parse().unwrap());
+    store.ban(different_ip.clone()).unwrap();
+    store.flush(WAIT).unwrap();
+    assert_eq!(store.snapshot().unwrap(), [original, later, different_ip]);
 }
 
 #[test_case(BanType::Account, BanType::Ip; "PlayFab audit identity is not unbanned")]

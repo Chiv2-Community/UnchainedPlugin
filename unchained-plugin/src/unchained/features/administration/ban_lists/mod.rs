@@ -5,7 +5,12 @@ use model::ForcedExpiration;
 pub(crate) use model::{Ban, BanKey, BanType, Identity};
 #[cfg(feature = "cli_commands")]
 pub(crate) use render::{details, history, summary};
-use std::{collections::HashSet, net::IpAddr, path::PathBuf, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    net::IpAddr,
+    path::PathBuf,
+    time::Duration,
+};
 
 mod model;
 #[cfg_attr(
@@ -107,23 +112,28 @@ pub(super) fn denial_message(
 ) -> Result<Option<String>, String> {
     let account = playfab_id.map(BanKey::playfab).transpose()?;
     store.0.read(|snapshot| {
+        let mut confirmed = HashMap::new();
         account.into_iter().chain([BanKey::ip(ip)]).find_map(|key| {
-            let mut confirmed = None;
             snapshot
                 .matching(&key)
                 .filter(|e| e.value.ban_type == key.ban_type() && e.value.is_active(now))
                 .filter(|e| {
-                    !e.pending
-                        || !confirmed
-                            .get_or_insert_with(|| {
-                                // Saved unbans also suppress retries of the original ban.
-                                snapshot
-                                    .matching(&key)
-                                    .filter(|saved| !saved.pending)
-                                    .map(|saved| saved.value.record_id())
-                                    .collect::<HashSet<_>>()
+                    if !e.pending {
+                        return true;
+                    }
+                    // A retry can match a saved event under a different enforcement address.
+                    let (subject, time) = e.value.record_id();
+                    let saved = confirmed.entry(subject).or_insert_with_key(|subject| {
+                        snapshot
+                            .matching(subject)
+                            .filter(|row| !row.pending)
+                            .filter_map(|row| {
+                                let (id, time) = row.value.record_id();
+                                (id == *subject).then_some(time)
                             })
-                            .contains(&e.value.record_id())
+                            .collect::<HashSet<_>>()
+                    });
+                    !saved.contains(&time)
                 })
                 .max_by_key(|e| e.value.time_of_ban)
                 .map(|e| render::denial_message(e.value.reason.as_deref()))
