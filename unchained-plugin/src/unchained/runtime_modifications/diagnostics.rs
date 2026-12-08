@@ -5,7 +5,6 @@ use unchained_sdk::Chivalry2::Engine::Runtime::Engine::Kismet::GameplayStatics::
 #[cfg(feature = "kismet_log")]
 use unchained_sdk::Chivalry2::Engine::{FFrame, UObject};
 use unchained_sdk::Chivalry2::Engine::{FName, FString, USaveGame, TCHAR};
-use unchained_sdk::Chivalry2::TBL::TBLUtilityLibrary::TBLUtility;
 use unchained_sdk::Chivalry2::TBL::UserFeedbackAndBugReportsLibrary::UUserFeedbackAndBugReportsLibrary;
 
 #[unchained_macros_core::bind_func_detour(UUserFeedbackAndBugReportsLibrary::GetGameInfo)]
@@ -16,20 +15,6 @@ pub(crate) unsafe fn get_game_info_detour(
     let result = unsafe { UUserFeedbackAndBugReportsLibrary::GetGameInfo(storage, world) };
     sinfo!("{}", unsafe { (&*result).to_string() });
     result
-}
-
-#[unchained_macros_core::bind_func_detour(TBLUtility::ExecuteConsoleCommand)]
-pub(crate) unsafe fn execute_console_command_detour(command: *const FString) {
-    #[cfg(feature = "server_registration")]
-    if !crate::cli_args().is_server() {
-        if let Some(line) = unsafe { command.as_ref() }.and_then(|s| s.copy_to_string().ok()) {
-            if crate::unchained::commands::rpc::try_forward_console(&line) {
-                return;
-            }
-        }
-    }
-    sinfo!("Executing: {}", unsafe { &*command });
-    unsafe { TBLUtility::ExecuteConsoleCommand(command) }
 }
 
 #[unchained_macros_core::bind_func_detour(UGameplayStatics::LoadGameFromSlot)]

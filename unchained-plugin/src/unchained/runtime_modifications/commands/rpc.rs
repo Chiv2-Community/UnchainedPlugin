@@ -1,6 +1,6 @@
 //! Dispatch declared commands through the game's reliable ServerAdminCmd RPC.
-use super::{rpc_declaration, CommandDeclaration, RpcRole};
 use crate::unchained::{
+    commands::{rpc_declaration, CommandDeclaration, RpcRole},
     events::models::{
         ActorIdentity, ActorPermissions, CommandActor, CommandRequest, CommandSource, GameEvent, PermissionFlags,
     },
