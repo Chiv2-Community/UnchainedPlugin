@@ -12,6 +12,8 @@ pub enum BanType {
     Ip,
 }
 
+/// Stored keys own their PlayFab ID (`String`). Counting distinct players uses
+/// `BanKey<&str>` to borrow the ID from each ban without cloning it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum BanKey<S = String> {
     Playfab(S),
