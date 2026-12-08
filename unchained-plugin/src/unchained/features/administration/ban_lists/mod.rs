@@ -5,12 +5,7 @@ use model::ForcedExpiration;
 pub(crate) use model::{Ban, BanKey, BanType, Identity};
 #[cfg(feature = "cli_commands")]
 pub(crate) use render::{details, history, summary};
-use std::{
-    collections::{HashMap, HashSet},
-    net::IpAddr,
-    path::PathBuf,
-    time::Duration,
-};
+use std::{collections::HashSet, net::IpAddr, path::PathBuf, time::Duration};
 
 mod model;
 #[cfg_attr(
@@ -22,7 +17,8 @@ mod render;
 pub const NAME: &str = "ban-list.jsonl";
 const MINIMUM_ARCHIVE_PREFIX: usize = 1000;
 
-type Records = JsonlCollection<BanKey, Ban>;
+type RecordId = (BanKey, DateTime<Utc>);
+type Records = JsonlCollection<RecordId, BanKey, Ban>;
 
 pub struct BanStore(Records);
 
@@ -103,31 +99,12 @@ pub(super) fn denial_message(
 ) -> Result<Option<String>, String> {
     let account = playfab_id.map(BanKey::playfab).transpose()?;
     store.0.read(|snapshot| {
-        let mut confirmed = HashMap::new();
         account.into_iter().chain([BanKey::ip(ip)]).find_map(|key| {
             snapshot
                 .matching(&key)
                 .filter(|e| e.value.ban_type == key.ban_type() && e.value.is_active(now))
-                .filter(|e| {
-                    if !e.pending {
-                        return true;
-                    }
-                    // A retry can match a saved event under a different enforcement address.
-                    let (subject, time) = e.value.record_id();
-                    let saved = confirmed.entry(subject).or_insert_with_key(|subject| {
-                        let key = match subject {
-                            BanKey::Playfab(id) => BanKey::Playfab((*id).to_owned()),
-                            BanKey::Ip(ip) => BanKey::Ip(*ip),
-                        };
-                        snapshot
-                            .matching(&key)
-                            .take_while(|row| !row.pending)
-                            .filter(|row| row.value.subject() == *subject)
-                            .map(|row| row.value.time_of_ban)
-                            .collect::<HashSet<_>>()
-                    });
-                    !saved.contains(&time)
-                })
+                // A saved event (including an unban) takes precedence over a pending retry.
+                .filter(|e| !e.pending || snapshot.confirmed_by_key(&e.value.record_id()).is_none())
                 .max_by_key(|e| e.value.time_of_ban)
                 .map(|e| render::denial_message(e.value.reason.as_deref()))
         })
@@ -159,7 +136,7 @@ fn open_with_options(path: PathBuf, options: jsonl::CollectionOptions) -> Result
             expired: |ban: &Ban| ban.effective_expiration().is_some_and(|end| end <= Utc::now()),
             minimum_prefix: MINIMUM_ARCHIVE_PREFIX,
         }),
-        equivalent: Some(|a: &Ban, b: &Ban| a.record_id() == b.record_id()),
+        key: Some(Ban::record_id),
     };
     Records::start_with_policy(
         path,
@@ -173,7 +150,7 @@ fn open_with_options(path: PathBuf, options: jsonl::CollectionOptions) -> Result
     .map(BanStore)
 }
 
-fn log_ban_changes(old: &Snapshot<BanKey, Ban>, incoming: &[JsonlEntry<Ban>], replace: bool, startup: bool) {
+fn log_ban_changes(old: &Snapshot<RecordId, BanKey, Ban>, incoming: &[JsonlEntry<Ban>], replace: bool, startup: bool) {
     let bans = incoming.iter().map(|entry| &entry.value);
     let log_added = |ban: &Ban| sinfo!("{}", render::ban_added(ban));
     if startup {

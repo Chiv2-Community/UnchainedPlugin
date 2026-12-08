@@ -1,7 +1,7 @@
 //! Atomic edits of confirmed records under the collection's writer lock.
 use super::*;
 use std::{fs::File, io};
-impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
+impl<K: Eq + Hash, I: Eq + Hash, T: DeserializeOwned> Inner<K, I, T> {
     pub(super) fn rewrite_matches(
         &self,
         stamp: &mut FileStamp,
@@ -13,7 +13,10 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         let mut replaced_bytes = 0;
         for entry in self.state.read().confirmed.matching(index) {
             if let Some(bytes) = edit(&entry.value)? {
-                file::decode(&bytes, self.validate)?;
+                let decoded = file::decode(&bytes, self.validate)?;
+                if self.policy.key.is_some_and(|key| key(&decoded) != key(&entry.value)) {
+                    return Err("update cannot change the record key".into());
+                }
                 remaining_bytes = remaining_bytes
                     .checked_sub(bytes.len() as u64)
                     .ok_or_else(|| format!("update not confirmed: {}", InsertError::MaxFileBytesExceeded))?;

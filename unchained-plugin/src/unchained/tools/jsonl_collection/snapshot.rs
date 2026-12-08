@@ -25,11 +25,17 @@ pub struct JsonlEntry<T> {
 }
 
 /// Read-only view in file order. Observers see only confirmed records.
-pub struct Snapshot<'a, I, T> {
+pub struct Snapshot<'a, K, I, T> {
+    pub(super) by_key: &'a HashMap<K, usize>,
     pub(super) confirmed: &'a Rows<I, T>,
     pub(super) pending: Option<&'a Rows<I, T>>,
 }
-impl<I: Eq + Hash, T> Snapshot<'_, I, T> {
+impl<K: Eq + Hash, I: Eq + Hash, T> Snapshot<'_, K, I, T> {
+    /// First confirmed row with this primary key in the current file.
+    pub fn confirmed_by_key(&self, key: &K) -> Option<&JsonlEntry<T>> {
+        self.by_key.get(key).map(|&i| &self.confirmed.entries[i])
+    }
+
     /// Iterate over confirmed records followed by locally queued inserts.
     pub fn entries(&self) -> impl DoubleEndedIterator<Item = &JsonlEntry<T>> {
         self.confirmed
@@ -45,10 +51,10 @@ impl<I: Eq + Hash, T> Snapshot<'_, I, T> {
     }
     /// Values newly present in a replacement, in incoming order. Identity is
     /// caller-defined; each previous occurrence accounts for one incoming occurrence.
-    pub fn additions<'a, K: Eq + Hash + 'a>(
+    pub fn additions<'a, Id: Eq + Hash + 'a>(
         &'a self,
         incoming: impl Iterator<Item = &'a T> + 'a,
-        identity: impl Fn(&'a T) -> K + 'a,
+        identity: impl Fn(&'a T) -> Id + 'a,
     ) -> impl Iterator<Item = &'a T> + 'a {
         let mut counts = self.entries().counts_by(|entry| identity(&entry.value));
         incoming.filter(move |value| match counts.get_mut(&identity(value)) {
