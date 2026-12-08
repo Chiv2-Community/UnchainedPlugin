@@ -126,17 +126,6 @@ impl BanManager {
         })
     }
 
-    #[cfg(test)]
-    pub fn snapshot(&self) -> Result<Vec<Ban>, String> {
-        self.0.read(|snapshot| {
-            snapshot
-                .entries()
-                .filter(|e| !e.pending)
-                .map(|e| e.value.clone())
-                .collect()
-        })
-    }
-
     pub fn flush(&self, timeout: Duration) -> Result<(), String> {
         self.0.flush(timeout)
     }
