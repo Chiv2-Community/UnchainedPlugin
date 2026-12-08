@@ -87,7 +87,7 @@ jobs:
         run: >-
           cargo test --locked ${{ matrix.build_type == 'release' && '--release' || '' }}
           -p UnchainedPlugin -p unchained-sdk
-          -p unchained-macros-core -p unchained-macros-core-impl
+          -p unchained-plugin-proc-macros -p unchained-macros-core -p unchained-macros-core-impl
           -p unchained-macros-patternsleuth -p unchained-macros-patternsleuth-impl
           -p unchained-macros-kismet -p unchained-macros-kismet-impl
 

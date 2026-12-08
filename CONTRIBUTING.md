@@ -383,7 +383,7 @@ use clap::Parser;
 use crate::unchained::commands::Command;
 use crate::unchained::events::models::CommandRequest;
 
-#[unchained_macros_core::game_command(input = [server_console], role = "admin", name = "example-log", about = "Write a diagnostic message")]
+#[unchained_plugin_proc_macros::game_command(input = [server_console], role = "admin", name = "example-log", about = "Write a diagnostic message")]
 #[derive(Parser, Clone)]
 pub struct ExampleLogArgs {
     pub message: String,

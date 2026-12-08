@@ -30,6 +30,7 @@ pub mod TBLGameMode;
 pub mod TBLGameSession;
 pub mod TBLGameState;
 pub mod TBLLocalPlayer;
+pub mod TBLOnlineAccount;
 pub mod TBLOnlineStats;
 pub mod TBLPlayerController;
 pub mod TBLPlayerState;

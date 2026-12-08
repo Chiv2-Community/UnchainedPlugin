@@ -1,10 +1,11 @@
 use clap::{CommandFactory, Parser};
 use std::any::TypeId;
-use unchained_macros_core_impl::game_command;
+use unchained_plugin_proc_macros::game_command;
 
 mod unchained {
     pub mod commands {
         pub struct CommandDeclaration {
+            pub name: fn() -> String,
             pub args: fn() -> std::any::TypeId,
             pub sources: CommandSources,
             pub rpc: Option<RpcRole>,
@@ -62,6 +63,7 @@ fn declarations_preserve_clap_and_register_each_args_type_once() {
         declaration
     }
     let lookup = declaration::<Lookup>();
+    assert_eq!((lookup.name)(), "lookup");
     use unchained::commands::RpcRole;
     assert!(lookup.sources.console && lookup.sources.chat && !lookup.sources.discord);
     assert_eq!(lookup.rpc, Some(RpcRole::Required("moderator")));

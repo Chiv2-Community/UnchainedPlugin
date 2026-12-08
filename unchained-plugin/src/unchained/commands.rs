@@ -29,6 +29,9 @@ use clap::{CommandFactory, Parser};
 use crate::unchained::events::models::{ActorIdentity, ActorPermissions, CommandActor, CommandRequest, CommandSource, GameEvent, PermissionFlags};
 use crate::unchained::features::events::EVENT_SYSTEM;
 
+#[cfg(feature = "server_registration")]
+pub(crate) mod rpc;
+
 pub type CommandResult = anyhow::Result<()>;
 
 pub static NATIVE_COMMAND_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -36,6 +39,7 @@ pub static NATIVE_COMMAND_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Routing metadata emitted by `#[game_command]`.
 #[derive(Debug)]
 pub struct CommandDeclaration {
+    pub name: fn() -> String,
     pub args: fn() -> std::any::TypeId,
     pub sources: CommandSources,
     /// `None` is local execution. Every RPC has a server-side role policy.
@@ -50,6 +54,14 @@ pub enum RpcRole {
 }
 
 inventory::collect!(CommandDeclaration);
+
+/// Read-only on the game thread; do not lock the asynchronous command subscriber here.
+fn rpc_declaration(name: &str) -> Option<&'static CommandDeclaration> {
+    static COMMANDS: std::sync::LazyLock<std::collections::HashMap<String, &'static CommandDeclaration>> =
+        std::sync::LazyLock::new(|| inventory::iter::<CommandDeclaration>.into_iter()
+            .filter(|d| d.rpc.is_some()).map(|d| ((d.name)().to_ascii_lowercase(), d)).collect());
+    COMMANDS.get(&name.to_ascii_lowercase()).copied()
+}
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct CommandSources {
@@ -174,6 +186,19 @@ pub fn spawn_cli_handler() {
         let is_server = crate::cli_args().is_server();
         let source = if is_server { CommandSource::ServerConsole } else { CommandSource::ClientConsole };
         while input_source.read_line(&mut buffer).is_ok_and(|count| count != 0) {
+            let line = buffer.trim();
+            if !is_server {
+                #[cfg(feature = "server_registration")]
+                let handled = rpc::try_forward_console(line);
+                #[cfg(not(feature = "server_registration"))]
+                let handled = line.split_whitespace().next().and_then(rpc_declaration).is_some();
+                if handled {
+                    #[cfg(not(feature = "server_registration"))]
+                    swarn!("Admin RPC support is disabled");
+                    buffer.clear();
+                    continue;
+                }
+            }
             // A line names a plugin command when it matches a registered
             // command that is console-eligible (ServerConsole or
             // source-agnostic). This check runs on every instance so the
