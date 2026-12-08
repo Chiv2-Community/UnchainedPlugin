@@ -39,7 +39,7 @@ fn undecodable_insert_leaves_files_unchanged() {
         |_: &f32| [0],
         entries(1),
         |_| Ok(()),
-        |_, _, _, _| {},
+        |_, _, _| {},
         true,
         WritePolicy {
             rotation: Some(RotationPolicy {
@@ -67,7 +67,7 @@ fn flush_times_out_during_observer_callback() {
         |n| [*n],
         Default::default(),
         |_| Ok(()),
-        |_, _, _, _| pause(&OBSERVER),
+        |_, _, _| pause(&OBSERVER),
         true,
         Default::default(),
     )
@@ -133,7 +133,7 @@ fn worker_panic_disconnects_receipts_while_enqueue_holds_snapshot() {
             }
             Ok(())
         },
-        |_, _, _, _| {},
+        |_, _, _| {},
         true,
         Default::default(),
     )
@@ -250,7 +250,7 @@ fn queued_write_validates_the_decoded_value(insert: bool) {
         |_: &Option<f32>| [0],
         Default::default(),
         |value| value.is_some().then_some(()).ok_or("missing value"),
-        |_, _, _, _| {},
+        |_, _, _| {},
         true,
         Default::default(),
     )
@@ -322,20 +322,12 @@ fn capacity_rechecks_entire_pending_batch(
     assert_eq!(fs::read(&path).unwrap(), expected_live);
 }
 
-#[test_case(b"1\n", 2, &[2, 2], None, b"", b"1\n2\n"; "queued duplicates fit")]
-#[test_case(b"1\n", 2, &[2, 2], Some(99), b"", b"1\n2\n"; "unrelated edit preserves equivalence")]
-#[test_case(b"1\n2\n3\n", 3, &[4, 2], None, b"1\n", b"2\n3\n4\n"; "retained equivalent reduces prefix")]
-#[test_case(b"2\n2\n3\n", 3, &[4, 2], None, b"2\n", b"2\n3\n4\n"; "retained duplicate still satisfies its key")]
-#[test_case(b"1\n2\n3\n4\n", 4, &[5, 6, 2], None, b"1\n2\n3\n", b"4\n5\n6\n2\n"; "removed equivalent expands prefix")]
-#[test_case(b"9\n1\n", 2, &[2, 9], None, b"9\n1\n", b"2\n9\n"; "expired equivalent needs appending")]
-fn equivalence_reduces_append_demand(
-    live: &[u8],
-    max_entries: usize,
-    queued: &[u32],
-    edit_index: Option<u32>,
-    archived: &[u8],
-    expected: &[u8],
-) {
+#[test_case(b"1\n", 2, &[2, 2], b"", b"1\n2\n"; "queued duplicates fit")]
+#[test_case(b"1\n2\n3\n", 3, &[4, 2], b"1\n", b"2\n3\n4\n"; "retained equivalent reduces prefix")]
+#[test_case(b"2\n2\n3\n", 3, &[4, 2], b"2\n", b"2\n3\n4\n"; "retained duplicate still satisfies its key")]
+#[test_case(b"1\n2\n3\n4\n", 4, &[5, 6, 2], b"1\n2\n3\n", b"4\n5\n6\n2\n"; "removed equivalent expands prefix")]
+#[test_case(b"9\n1\n", 2, &[2, 9], b"9\n1\n", b"2\n9\n"; "expired equivalent needs appending")]
+fn keys_determine_append_demand(live: &[u8], max_entries: usize, queued: &[u32], archived: &[u8], expected: &[u8]) {
     let (_dir, path, archive) = files(live);
     let lock = file::try_lock(&path).unwrap();
     let c = numbers(
@@ -347,12 +339,7 @@ fn equivalence_reduces_append_demand(
             key: Some(|n| *n),
         },
     );
-    let (&first, rest) = queued.split_first().unwrap();
-    c.insert(first).unwrap();
-    if let Some(index) = edit_index {
-        c.update(index, |n| Some(n + 1)).unwrap();
-    }
-    for &value in rest {
+    for &value in queued {
         c.insert(value).unwrap();
     }
     drop(lock);
@@ -503,8 +490,8 @@ fn interleaved_writes_keep_remaining_pending_indexes(reject: bool) {
         },
         options,
         |_| Ok(()),
-        |previous, incoming, replaced, startup| {
-            if !startup && !replaced {
+        |previous, incoming, change| {
+            if change == LoadChange::Append {
                 for entry in incoming {
                     assert_eq!(previous.entries().count(), entry.metadata.line_index);
                     assert!(previous.matching(&entry.value).next().is_none());
@@ -671,7 +658,7 @@ fn numbers<const N: usize>(
     options: CollectionOptions,
     policy: WritePolicy<u32, u32>,
 ) -> KeyedNumbers {
-    KeyedNumbers::start_with_policy(path, indexes, options, |_| Ok(()), |_, _, _, _| {}, true, policy).unwrap()
+    KeyedNumbers::start_with_policy(path, indexes, options, |_| Ok(()), |_, _, _| {}, true, policy).unwrap()
 }
 
 fn with_rotation(path: &Path, archive: &Path, options: CollectionOptions, minimum_prefix: usize) -> KeyedNumbers {
