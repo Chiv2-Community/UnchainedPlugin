@@ -21,17 +21,19 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
                 edits.push((entry.metadata, bytes));
             }
         }
-        let count = edits.len();
-        if count == 0 {
+        if edits.is_empty() {
             return Ok(0);
         }
-        let result = self.rewrite(&edits, replaced_bytes, remaining_bytes);
+        let result = self
+            .rewrite(&edits, replaced_bytes, remaining_bytes)
+            .map_err(|e| e.to_string());
         // Replacement or directory sync can fail after publication. Read before
         // completing the receipt or allowing the next queued write.
         let refreshed = self.refresh(stamp, result.is_err());
-        result.map_err(|e| format!("update not confirmed: {e}"))?;
-        refreshed.map_err(|e| format!("update not confirmed: {e}"))?;
-        Ok(count)
+        result
+            .and(refreshed)
+            .map_err(|e| format!("update not confirmed: {e}"))?;
+        Ok(edits.len())
     }
     fn rewrite(
         &self,
