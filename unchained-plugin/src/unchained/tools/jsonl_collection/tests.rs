@@ -325,6 +325,7 @@ fn capacity_rechecks_entire_pending_batch(
 #[test_case(b"1\n", 2, &[2, 2], None, b"", b"1\n2\n"; "queued duplicates fit")]
 #[test_case(b"1\n", 2, &[2, 2], Some(99), b"", b"1\n2\n"; "unrelated edit preserves equivalence")]
 #[test_case(b"1\n2\n3\n", 3, &[4, 2], None, b"1\n", b"2\n3\n4\n"; "retained equivalent reduces prefix")]
+#[test_case(b"2\n2\n3\n", 3, &[4, 2], None, b"2\n", b"2\n3\n4\n"; "retained duplicate still satisfies its key")]
 #[test_case(b"1\n2\n3\n4\n", 4, &[5, 6, 2], None, b"1\n2\n3\n", b"4\n5\n6\n2\n"; "removed equivalent expands prefix")]
 #[test_case(b"9\n1\n", 2, &[2, 9], None, b"9\n1\n", b"2\n9\n"; "expired equivalent needs appending")]
 fn equivalence_reduces_append_demand(

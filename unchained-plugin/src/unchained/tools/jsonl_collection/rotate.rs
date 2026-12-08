@@ -7,7 +7,7 @@ use super::{
 };
 use serde::de::DeserializeOwned;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs::File,
     hash::Hash,
     io::{self, BufReader, Seek, SeekFrom, Write},
@@ -83,51 +83,43 @@ impl<K: Eq + Hash, I: Eq + Hash, T: DeserializeOwned> Inner<K, I, T> {
             return Ok(());
         }
         let live_bytes = pending[0].metadata.byte_offset;
-        let demand = (pending.len(), last.byte_offset + last.byte_length - live_bytes);
-        let expires: Vec<_> = live.iter().map(|e| (policy.expired)(&e.value)).collect();
-        // Only the first fitting insert for each key can append. Edits preserve keys.
-        // For duplicate rows in older files, any surviving copy satisfies that key.
-        let plan = self.policy.key.map(|key| {
-            let last_retained: HashMap<_, _> = live
+        let mut demand = (pending.len(), last.byte_offset + last.byte_length - live_bytes);
+        let mut queued = HashMap::new();
+        if let Some(key) = self.policy.key {
+            for row in pending {
+                let bytes = row.metadata.byte_length;
+                if bytes <= self.options.max_file_bytes {
+                    queued.entry(key(&row.value)).or_insert(bytes);
+                }
+            }
+            let missing = queued
                 .iter()
-                .zip(&expires)
-                .filter(|(_, expired)| !**expired)
-                .map(|(row, _)| (key(&row.value), row.metadata.line_index))
-                .collect();
-            let mut seen = HashSet::new();
-            pending
-                .iter()
-                .filter_map(|row| {
-                    let bytes = row.metadata.byte_length;
-                    let id = key(&row.value);
-                    let present = state.by_key.contains_key(&id);
-                    let last = last_retained.get(&id).copied();
-                    (bytes <= self.options.max_file_bytes && seen.insert(id)).then_some((bytes, present, last))
-                })
-                .collect::<Vec<_>>()
-        });
-        let demand_for = |first: Option<usize>| {
-            plan.as_ref().map_or(demand, |plan| {
-                plan.iter()
-                    .filter(|(_, present, last)| !match first {
-                        None => *present,
-                        Some(first) => last.is_some_and(|line| line >= first),
-                    })
-                    .fold((0, 0), |(count, bytes), (len, _, _)| (count + 1, bytes + len))
-            })
-        };
-        if fits(live.len(), live_bytes, demand_for(None)) {
-            return Ok(());
+                .filter(|(id, _)| !state.by_key.contains_key(*id))
+                .fold((0, 0), |(count, bytes), (_, len)| (count + 1, bytes + len));
+            if fits(live.len(), live_bytes, missing) {
+                return Ok(());
+            }
         }
-        let (expired, retained): (Vec<_>, Vec<_>) = live.iter().partition(|e| expires[e.metadata.line_index]);
+        let (expired, retained): (Vec<_>, Vec<_>) = live.iter().partition(|e| (policy.expired)(&e.value));
+        let mut append_if_removed = HashMap::new();
+        if let Some(key) = self.policy.key {
+            // A key becomes an append only when the prefix removes its last surviving copy.
+            for row in retained.iter().rev() {
+                if let Some(bytes) = queued.remove(&key(&row.value)) {
+                    append_if_removed.insert(row.metadata.line_index, bytes);
+                    if queued.is_empty() {
+                        break;
+                    }
+                }
+            }
+            demand = (queued.len(), queued.values().sum());
+        }
         let mut prefix = 0;
         let mut bytes = retained.iter().map(|e| e.metadata.byte_length).sum::<u64>();
         loop {
             let rest = &retained[prefix..];
             let separator =
                 stamp.needs_separator() && rest.last().is_some_and(|e| e.metadata.line_index + 1 == live.len());
-            let first = rest.first().map_or(live.len(), |e| e.metadata.line_index);
-            let demand = demand_for(Some(first));
             let required = policy.minimum_prefix.max(demand.0).min(retained.len());
             if fits(rest.len(), bytes + u64::from(separator), demand) && (prefix == 0 || required <= prefix) {
                 break;
@@ -135,10 +127,13 @@ impl<K: Eq + Hash, I: Eq + Hash, T: DeserializeOwned> Inner<K, I, T> {
             if required <= prefix {
                 return Ok(());
             }
-            bytes -= retained[prefix..required]
-                .iter()
-                .map(|e| e.metadata.byte_length)
-                .sum::<u64>();
+            for row in &retained[prefix..required] {
+                bytes -= row.metadata.byte_length;
+                if let Some(len) = append_if_removed.get(&row.metadata.line_index) {
+                    demand.0 += 1;
+                    demand.1 += len;
+                }
+            }
             prefix = required;
         }
         let selected = expired
