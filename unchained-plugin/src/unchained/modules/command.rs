@@ -227,7 +227,7 @@ impl CommandSubscriber {
     ) -> CommandOutcome {
         let executed_from_console = req.source == CommandSource::ServerConsole;
 
-        if command.declaration().is_some_and(|declaration| declaration.rpc) {
+        if command.declaration().is_some_and(|declaration| declaration.rpc.is_some()) {
             return CommandOutcome::Rejected(CommandRejected {
                 name: req.name.clone(),
                 args: req.args.clone(),
@@ -410,8 +410,7 @@ mod tests {
         handler.execute(&req).await;
     }
 
-    #[unchained_macros_core::console_command(name = "setbool", about = "sets a bool when executed")]
-    #[unchained_macros_core::chat_command]
+    #[unchained_macros_core::game_command(input = [chat, console], name = "setbool", about = "sets a bool when executed")]
     #[derive(Parser, Debug)]
     struct SetBoolArgs {}
 
@@ -432,13 +431,13 @@ mod tests {
     }
 
     #[test]
-    fn stacked_attributes_expose_one_handler_to_console_and_chat() {
+    fn both_inputs_expose_one_handler_to_console_and_chat() {
         let handler = CommandHandler::new(SetBoolCommand { executed: Arc::default() });
         assert_eq!(handler.name(), "setbool");
         assert!(handler.sources().accepts(&CommandSource::ServerConsole));
         assert!(handler.sources().accepts(&CommandSource::GameChat));
         assert!(!handler.sources().accepts(&CommandSource::Discord));
-        assert!(!handler.declaration().unwrap().rpc);
+        assert!(handler.declaration().unwrap().rpc.is_none());
     }
 
     #[tokio::test]
