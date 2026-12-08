@@ -1,6 +1,6 @@
 use super::{
     model::{Ban, BanType, ForcedExpiration, Identity},
-    render, BanManager, NAME,
+    render, BanKey, BanManager, NAME,
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_jsonlines::{append_json_lines, write_json_lines};
@@ -63,12 +63,14 @@ fn appended_ban_is_enforced_alongside_existing_bans() {
     let path = dir.path().join(NAME);
     write_json_lines(&path, [ban()]).unwrap();
     let manager = BanManager::open(path.clone(), Duration::from_secs(300)).unwrap();
-    eventually(|| is_banned(&manager, "ABC", Utc::now()) == Ok(true));
+    let abc = BanKey::playfab("ABC").unwrap();
+    let def = BanKey::playfab("DEF").unwrap();
+    eventually(|| manager.is_banned(&abc, Utc::now()) == Ok(true));
     let mut next = ban();
     next.offender.playfab_id = Some("DEF".into());
     append_json_lines(&path, [&next]).unwrap();
-    eventually(|| is_banned(&manager, "DEF", Utc::now()) == Ok(true));
-    assert_eq!(is_banned(&manager, "ABC", Utc::now()), Ok(true));
+    eventually(|| manager.is_banned(&def, Utc::now()) == Ok(true));
+    assert_eq!(manager.is_banned(&abc, Utc::now()), Ok(true));
 }
 
 #[test]
@@ -97,12 +99,6 @@ fn ip_only_event_key_uses_canonical_address_and_creation_time() {
         record.record_id(),
         (super::BanKey::Ip("192.0.2.1".parse().unwrap()), record.time_of_ban)
     );
-}
-
-fn is_banned(manager: &BanManager, id: &str, now: DateTime<Utc>) -> Result<bool, String> {
-    manager
-        .denial_message(Some(id), std::net::Ipv4Addr::LOCALHOST.into(), now)
-        .map(|r| r.is_some())
 }
 
 fn eventually(mut predicate: impl FnMut() -> bool) {
@@ -184,7 +180,9 @@ fn bad_record_blocks_admission_until_repaired() {
     let path = dir.path().join(NAME);
     write_json_lines(&path, [ban()]).unwrap();
     let manager = BanManager::open(path.clone(), Duration::from_secs(300)).unwrap();
-    eventually(|| is_banned(&manager, "ABC", Utc::now()) == Ok(true));
+    let abc = BanKey::playfab("ABC").unwrap();
+    let def = BanKey::playfab("DEF").unwrap();
+    eventually(|| manager.is_banned(&abc, Utc::now()) == Ok(true));
     // A valid first record must not make a partially malformed snapshot usable.
     let bad = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
     fs::write(
@@ -193,12 +191,12 @@ fn bad_record_blocks_admission_until_repaired() {
     )
     .unwrap();
     bad.persist(&path).unwrap();
-    eventually(|| is_banned(&manager, "DEF", Utc::now()).is_err_and(|e| e.contains("line 2")));
+    eventually(|| manager.is_banned(&def, Utc::now()).is_err_and(|e| e.contains("line 2")));
     let repaired = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
     write_json_lines(repaired.path(), [ban()]).unwrap();
     repaired.persist(path).unwrap();
-    eventually(|| is_banned(&manager, "DEF", Utc::now()) == Ok(false));
-    assert_eq!(is_banned(&manager, "ABC", Utc::now()), Ok(true));
+    eventually(|| manager.is_banned(&def, Utc::now()) == Ok(false));
+    assert_eq!(manager.is_banned(&abc, Utc::now()), Ok(true));
 }
 
 fn state_with(bans: impl IntoIterator<Item = Ban>) -> (tempfile::TempDir, BanManager) {
@@ -206,7 +204,7 @@ fn state_with(bans: impl IntoIterator<Item = Ban>) -> (tempfile::TempDir, BanMan
     let path = dir.path().join(NAME);
     write_json_lines(&path, bans).unwrap();
     let manager = BanManager::open(path, Duration::from_secs(300)).unwrap();
-    eventually(|| is_banned(&manager, "ABC", Utc::now()).is_ok());
+    manager.flush(WAIT).unwrap();
     (dir, manager)
 }
 
