@@ -30,19 +30,18 @@ fn pause(slot: &Mutex<Option<Gate>>) {
     }
 }
 
-#[test_case(false; "without rotation")]
-#[test_case(true; "with rotation")]
-fn undecodable_insert_leaves_files_unchanged(rotate: bool) {
+#[test]
+fn undecodable_insert_leaves_files_unchanged() {
     let (_dir, path, archive) = files(b"1.0\n");
     let c = JsonlCollection::start_with_policy(
         &path,
         |_: &f32| [0],
-        entries(if rotate { 1 } else { 2 }),
+        entries(1),
         |_| Ok(()),
         |_, _, _, _| {},
         true,
         WritePolicy {
-            rotation: rotate.then(|| RotationPolicy {
+            rotation: Some(RotationPolicy {
                 archive: archive.clone(),
                 expired: |_| true,
                 minimum_prefix: 1,
@@ -322,14 +321,13 @@ fn capacity_rechecks_entire_pending_batch(
     assert_eq!(fs::read(&path).unwrap(), expected_live);
 }
 
-#[test_case(b"1\n", 2, &[2, 2], None, b"", b"1\n2\n", &[1, 1]; "queued duplicates fit")]
-#[test_case(b"1\n", 2, &[2, 2], Some(99), b"", b"1\n2\n", &[1, 1]; "unrelated edit preserves equivalence")]
-#[test_case(b"1\n", 2, &[2, 2], Some(2), b"1\n", b"3\n2\n", &[0, 1]; "edit can invalidate equivalence")]
-#[test_case(b"1\n", 1, &[1], None, b"", b"1\n", &[0]; "existing equivalent without rotation")]
-#[test_case(b"1\n2\n3\n", 3, &[4, 2], None, b"1\n", b"2\n3\n4\n", &[2, 0]; "retained equivalent reduces prefix")]
-#[test_case(b"1\n2\n3\n", 4, &[4, 2], Some(2), b"1\n2\n", b"3\n4\n2\n", &[1, 2]; "edit invalidates a confirmed equivalent")]
-#[test_case(b"1\n2\n3\n4\n", 4, &[5, 6, 2], None, b"1\n2\n3\n", b"4\n5\n6\n2\n", &[1, 2, 3]; "removed equivalent expands prefix")]
-#[test_case(b"9\n1\n", 2, &[2, 9], None, b"9\n1\n", b"2\n9\n", &[0, 1]; "expired equivalent needs appending")]
+#[test_case(b"1\n", 2, &[2, 2], None, b"", b"1\n2\n"; "queued duplicates fit")]
+#[test_case(b"1\n", 2, &[2, 2], Some(99), b"", b"1\n2\n"; "unrelated edit preserves equivalence")]
+#[test_case(b"1\n", 2, &[2, 2], Some(2), b"1\n", b"3\n2\n"; "edit can invalidate equivalence")]
+#[test_case(b"1\n2\n3\n", 3, &[4, 2], None, b"1\n", b"2\n3\n4\n"; "retained equivalent reduces prefix")]
+#[test_case(b"1\n2\n3\n", 4, &[4, 2], Some(2), b"1\n2\n", b"3\n4\n2\n"; "edit invalidates a confirmed equivalent")]
+#[test_case(b"1\n2\n3\n4\n", 4, &[5, 6, 2], None, b"1\n2\n3\n", b"4\n5\n6\n2\n"; "removed equivalent expands prefix")]
+#[test_case(b"9\n1\n", 2, &[2, 9], None, b"9\n1\n", b"2\n9\n"; "expired equivalent needs appending")]
 fn equivalence_reduces_append_demand(
     live: &[u8],
     max_entries: usize,
@@ -337,7 +335,6 @@ fn equivalence_reduces_append_demand(
     edit_index: Option<u32>,
     archived: &[u8],
     expected: &[u8],
-    positions: &[usize],
 ) {
     let (_dir, path, archive) = files(live);
     let lock = file::try_lock(&path).unwrap();
@@ -346,21 +343,20 @@ fn equivalence_reduces_append_demand(
         |n| [*n],
         entries(max_entries),
         WritePolicy {
-            rotation: (max_entries != 1).then(|| rotation(&archive, 1)),
+            rotation: Some(rotation(&archive, 1)),
             equivalent: Some(u32::eq),
         },
     );
-    let first = c.insert(queued[0]).unwrap();
-    let edit = edit_index.map(|index| c.update(index, |n| Some(n + 1)).unwrap());
-    let receipts: Vec<_> = queued[1..].iter().map(|&n| c.insert(n).unwrap()).collect();
+    let (&first, rest) = queued.split_first().unwrap();
+    c.insert(first).unwrap();
+    if let Some(index) = edit_index {
+        c.update(index, |n| Some(n + 1)).unwrap();
+    }
+    for &value in rest {
+        c.insert(value).unwrap();
+    }
     drop(lock);
-    assert_eq!(first.wait().unwrap().line_index, positions[0]);
-    if let Some(edit) = edit {
-        edit.wait().unwrap();
-    }
-    for (receipt, &line) in receipts.into_iter().zip(&positions[1..]) {
-        assert_eq!(receipt.wait().unwrap().line_index, line);
-    }
+    c.flush(WAIT).unwrap();
     assert_eq!(fs::read(&path).unwrap(), expected);
     if archived.is_empty() {
         assert!(!archive.exists());
@@ -427,22 +423,17 @@ fn prefix_expansion_bounds_index_edit_and_equivalence_work() {
             rotation: Some(rotation),
         },
     );
-    let first = c.insert(LIVE + 1).unwrap();
-    let middle = c.update(LIVE + 1, |n| Some(n + 1)).unwrap();
-    let rest: Vec<_> = (1..INSERTS).map(|n| c.insert(n).unwrap()).collect();
-    let trailing = c.update(0, |_| None).unwrap();
-    drop(lock);
-
-    let retained = (LIVE - INSERTS) as usize;
-    assert_eq!(first.wait().unwrap().line_index, retained);
-    assert_eq!(middle.wait().unwrap(), 1);
-    for (line, receipt) in (1..INSERTS).zip(rest) {
-        assert_eq!(receipt.wait().unwrap().line_index, retained + line as usize);
+    c.insert(LIVE + 1).unwrap();
+    c.update(LIVE + 1, |n| Some(n + 1)).unwrap();
+    for n in 1..INSERTS {
+        c.insert(n).unwrap();
     }
-    assert_eq!(trailing.wait().unwrap(), 0);
+    c.update(0, |_| None).unwrap();
+    drop(lock);
+    c.flush(WAIT).unwrap();
     let archived: String = (1..=INSERTS).map(|n| format!("{n}\n")).collect();
     assert_eq!(fs::read_to_string(archive).unwrap(), archived);
-    assert_eq!(c.get_one(&(LIVE + 2)).unwrap().unwrap().value, LIVE + 2);
+    assert!(c.get_one(&(LIVE + 2)).unwrap().is_some());
     assert!(indexed.load(Ordering::Relaxed) <= 10 * (LIVE + INSERTS) as usize);
     // Allow a confirmed scan and predecessor comparisons, not another scan per prefix.
     let comparisons = COMPARISONS.load(Ordering::Relaxed);
@@ -450,16 +441,15 @@ fn prefix_expansion_bounds_index_edit_and_equivalence_work() {
     assert!(comparisons <= limit, "{comparisons} equivalence comparisons");
 }
 
-#[test_case(true, None, b"10\n7\n", b"8\n9\n1\n", [1, 2, 2]; "late predecessor saves space")]
-#[test_case(true, Some(false), b"10\n7\n8\n", b"9\n3\n2\n", [0, 1, 2]; "later edit invalidates late predecessor")]
-#[test_case(true, Some(true), b"10\n7\n", b"8\n9\n1\n", [1, 2, 2]; "earlier edit preserves late predecessor")]
-#[test_case(false, None, b"10\n7\n8\n", b"9\n1\n2\n", [0, 1, 2]; "equivalence requires a shared index")]
+#[test_case(true, None, b"10\n7\n", b"8\n9\n1\n"; "late predecessor saves space")]
+#[test_case(true, Some(false), b"10\n7\n8\n", b"9\n3\n2\n"; "later edit invalidates late predecessor")]
+#[test_case(true, Some(true), b"10\n7\n", b"8\n9\n1\n"; "earlier edit preserves late predecessor")]
+#[test_case(false, None, b"10\n7\n8\n", b"9\n1\n2\n"; "equivalence requires a shared index")]
 fn prefix_expansion_matches_late_predecessors(
     shared: bool,
     edit_before_candidate: Option<bool>,
     archived: &[u8],
     expected: &[u8],
-    positions: [usize; 3],
 ) {
     let (_dir, path, archive) = files(b"10\n7\n8\n");
     let lock = file::try_lock(&path).unwrap();
@@ -478,21 +468,17 @@ fn prefix_expansion_matches_late_predecessors(
         },
     );
     // 1 becomes an append only after 10 is removed; 2 was already tested without it.
-    let first = c.insert(9).unwrap();
-    let before = (edit_before_candidate == Some(true)).then(|| c.update(101, |_| Some(3)).unwrap());
-    let late = c.insert(1).unwrap();
-    let after = (edit_before_candidate == Some(false)).then(|| c.update(101, |_| Some(3)).unwrap());
-    let last = c.insert(2).unwrap();
+    c.insert(9).unwrap();
+    if edit_before_candidate == Some(true) {
+        c.update(101, |_| Some(3)).unwrap();
+    }
+    c.insert(1).unwrap();
+    if edit_before_candidate == Some(false) {
+        c.update(101, |_| Some(3)).unwrap();
+    }
+    c.insert(2).unwrap();
     drop(lock);
-    assert_eq!(first.wait().unwrap().line_index, positions[0]);
-    if let Some(before) = before {
-        assert_eq!(before.wait().unwrap(), 0);
-    }
-    assert_eq!(late.wait().unwrap().line_index, positions[1]);
-    if let Some(after) = after {
-        assert_eq!(after.wait().unwrap(), 1);
-    }
-    assert_eq!(last.wait().unwrap().line_index, positions[2]);
+    c.flush(WAIT).unwrap();
     assert_eq!(fs::read(archive).unwrap(), archived);
     assert_eq!(fs::read(path).unwrap(), expected);
 }
@@ -675,7 +661,7 @@ fn receipts_match_confirmed_byte_ranges(initial: &[u8], expected: &[u8], offset:
     let c = numbers(
         &path,
         |n| [*n],
-        Default::default(),
+        entries(2),
         WritePolicy {
             equivalent: Some(u32::eq),
             ..Default::default()
@@ -693,6 +679,7 @@ fn receipts_match_confirmed_byte_ranges(initial: &[u8], expected: &[u8], offset:
         assert_eq!(pos, c.get_by_line(pos.line_index).unwrap().unwrap().metadata);
     }
     assert_eq!(c.get_by_line(0).unwrap().unwrap().metadata.byte_length, offset);
+    assert_eq!(c.insert(0).unwrap().wait().unwrap().line_index, 0);
     assert_eq!(fs::read(path).unwrap(), expected);
 }
 

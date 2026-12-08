@@ -277,11 +277,10 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         };
         let mut input = BufReader::new(input);
         // Keep archive order (expired, then prefix); partition the source in file order.
-        let unterminated = stamp.needs_separator().then(|| self.last_position()).flatten();
         let mut offset = 0;
-        let mut separator = false;
         for pos in &selected {
-            if separator {
+            // The previous selected row reached EOF without a newline.
+            if offset == source_meta.len() && stamp.needs_separator() {
                 archive.write_all(b"\n")?;
             }
             if offset != pos.byte_offset {
@@ -289,7 +288,6 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
             }
             copy_bytes(&mut input, &mut archive, pos.byte_length)?;
             offset = pos.byte_offset + pos.byte_length;
-            separator = Some(*pos) == unterminated;
         }
         selected.sort_unstable_by_key(|pos| pos.line_index);
         let mut retained = NamedTempFile::new_in(source_parent)?;
