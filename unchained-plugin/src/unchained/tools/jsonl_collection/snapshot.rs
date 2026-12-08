@@ -26,6 +26,7 @@ pub struct JsonlEntry<T> {
 
 /// Read-only view in file order. Observers see only confirmed records.
 pub struct Snapshot<'a, K, I, T> {
+    pub(super) key_of: Option<fn(&T) -> K>,
     pub(super) by_key: &'a HashMap<K, usize>,
     pub(super) confirmed: &'a Rows<I, T>,
     pub(super) pending: Option<&'a Rows<I, T>>,
@@ -34,6 +35,14 @@ impl<K: Eq + Hash, I: Eq + Hash, T> Snapshot<'_, K, I, T> {
     /// First confirmed row with this primary key in the current file.
     pub fn confirmed_by_key(&self, key: &K) -> Option<&JsonlEntry<T>> {
         self.by_key.get(key).map(|&i| &self.confirmed.entries[i])
+    }
+
+    /// First confirmed row for this key, or the earliest queued insert if none is saved.
+    pub fn get_by_key(&self, key: &K) -> Option<&JsonlEntry<T>> {
+        self.confirmed_by_key(key).or_else(|| {
+            let key_of = self.key_of?;
+            self.pending?.entries.iter().find(|entry| key_of(&entry.value) == *key)
+        })
     }
 
     /// Iterate over confirmed records followed by locally queued inserts.

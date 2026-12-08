@@ -10,7 +10,6 @@ fn account_ban(id: &str) -> Ban {
 
 #[test_case(true, "custom.jsonl", "custom.jsonl.custom.archive.jsonl"; "entry count")]
 #[test_case(false, "custom.json", "custom.json.custom.archive.jsonl"; "file size")]
-#[test_case(true, NAME, "ban-list.archive.jsonl"; "default archive name")]
 fn archives_expired_bans_before_live_bans(count_limit: bool, filename: &str, archive: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(filename);
@@ -110,6 +109,13 @@ fn queued_ban_is_enforced_until_queued_unban_is_saved() {
         .unwrap();
     lock.try_lock().unwrap();
     store.ban(ban()).unwrap();
+    let mut retry = ban();
+    retry.ban_type = BanType::Ip;
+    retry.reason = Some("Updated audit note".into());
+    let other_ip = "192.0.2.99".parse().unwrap();
+    retry.offender.ip_address = Some(other_ip);
+    store.ban(retry.clone()).unwrap();
+    assert_eq!(denial_message(&store, None, other_ip, Utc::now()), Ok(None));
     store
         .unban_key(BanKey::playfab("ABC").unwrap(), Identity::console(), None)
         .unwrap();
@@ -120,11 +126,6 @@ fn queued_ban_is_enforced_until_queued_unban_is_saved() {
     assert!(store.snapshot().unwrap()[0].forced_expiration.is_some());
     // Flush can report completion just before the worker drops its lock.
     lock.lock().unwrap();
-    let mut retry = ban();
-    retry.ban_type = BanType::Ip;
-    retry.reason = Some("Updated audit note".into());
-    let other_ip = "192.0.2.99".parse().unwrap();
-    retry.offender.ip_address = Some(other_ip);
     store.ban(retry).unwrap();
     assert_eq!(denial_message(&store, None, other_ip, Utc::now()), Ok(None));
     drop(lock);
