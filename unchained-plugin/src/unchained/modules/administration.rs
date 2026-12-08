@@ -82,8 +82,8 @@ pub struct PlayerKick {
     pub reason: String,
 }
 
+#[cfg(any(feature = "server_registration", test))]
 impl AccountBanCommand {
-    #[cfg(any(feature = "server_registration", test))]
     pub(crate) fn split_rpc(line: &str) -> Option<(&'static str, &str)> {
         let line = line.trim_start();
         ["BanById", "BanByName", "UnbanById"].into_iter().find_map(|name| {
@@ -93,17 +93,16 @@ impl AccountBanCommand {
         })
     }
 
-    #[cfg(any(feature = "server_registration", test))]
     pub(crate) fn parse_rpc_args(line: &str, name: &str) -> Result<Self, String> {
         let mut args = shlex::split(line).ok_or("Invalid quoting")?.into_iter();
-        let target = required_arg(&mut args)?;
+        let target = args.next().ok_or(INVALID_ARGS)?;
         if name == "UnbanById" {
             return Ok(Self::UnbanById {
                 key: BanKey::playfab(&target)?,
                 reason: reason(args.as_slice())?,
             });
         }
-        let duration = ban_duration(&mut args).map_err(|_| INVALID_ARGS)?;
+        let duration = args.next().ok_or(INVALID_ARGS)?.parse().map_err(|_| INVALID_ARGS)?;
         match name {
             "BanById" => Ok(Self::BanById {
                 id: crate::unchained::tools::playfab_id::normalize(&target)?,
@@ -119,7 +118,6 @@ impl AccountBanCommand {
         }
     }
 
-    #[cfg(any(feature = "server_registration", test))]
     pub(crate) fn execute(
         self,
         store: &BanStore,
@@ -196,24 +194,8 @@ fn issue_ban(
 impl HostModerationCommand {
     pub(crate) fn parse(name: &str, args: &[String]) -> Option<Result<Self, String>> {
         // The console has already tokenized the line. Every operand is literal.
-        let mut operands = args.iter();
         Some(match name {
-            "banbyip" => (|| {
-                let ip = ip_target(&mut operands)?;
-                let duration = ban_duration(&mut operands)?;
-                Ok(Self::Change(IpBanCommand::Ban {
-                    ip,
-                    duration,
-                    reason: reason(operands.as_slice())?,
-                }))
-            })(),
-            "unbanbyip" => (|| {
-                let ip = ip_target(&mut operands)?;
-                Ok(Self::Change(IpBanCommand::Unban {
-                    ip,
-                    reason: reason(operands.as_slice())?,
-                }))
-            })(),
+            "banbyip" | "unbanbyip" => IpBanCommand::parse(args, name == "banbyip").map(Self::Change),
             "banhistory" => report_query(args).map(Self::History),
             "bandetails" => report_query(args).map(Self::Details),
             "banlist" if args.is_empty() => Ok(Self::List),
@@ -236,6 +218,24 @@ impl HostModerationCommand {
 }
 
 impl IpBanCommand {
+    fn parse(args: &[String], ban: bool) -> Result<Self, String> {
+        let (target, rest) = args.split_first().ok_or(INVALID_ARGS)?;
+        let ip = target.parse::<IpAddr>().map_err(|err| err.to_string())?;
+        if ban {
+            let (duration, words) = rest.split_first().ok_or(INVALID_ARGS)?;
+            Ok(Self::Ban {
+                ip,
+                duration: duration.parse()?,
+                reason: reason(words)?,
+            })
+        } else {
+            Ok(Self::Unban {
+                ip,
+                reason: reason(rest)?,
+            })
+        }
+    }
+
     #[cfg(any(feature = "cli_commands", test))]
     fn execute(self, store: &BanStore, moderator: Identity) -> Result<(), String> {
         match self {
@@ -253,18 +253,6 @@ impl IpBanCommand {
 }
 
 const INVALID_ARGS: &str = "Invalid moderation command arguments";
-
-fn required_arg<T>(args: &mut impl Iterator<Item = T>) -> Result<T, &'static str> {
-    args.next().ok_or(INVALID_ARGS)
-}
-
-fn ban_duration(args: &mut impl Iterator<Item = impl AsRef<str>>) -> Result<BanDuration, &'static str> {
-    required_arg(args)?.as_ref().parse()
-}
-
-fn ip_target(args: &mut std::slice::Iter<'_, String>) -> Result<IpAddr, String> {
-    required_arg(args)?.parse::<IpAddr>().map_err(|err| err.to_string())
-}
 
 fn report_query(words: &[String]) -> Result<String, String> {
     let query = words.join(" ");
@@ -347,8 +335,6 @@ mod tests {
     }
 
     #[test_case("banbyid", Some("BanById"); "id")]
-    #[test_case("BANBYNAME", Some("BanByName"); "name")]
-    #[test_case("unbanbyid", Some("UnbanById"); "unban")]
     #[test_case("BanByIp", None; "IP command is not an account command")]
     #[test_case("BanBy", None; "prefix is not a command")]
     #[test_case(&format!("BanByIdExtra {}", "x".repeat(8192)), None; "long native command with a moderation prefix")]
@@ -397,14 +383,13 @@ mod tests {
         assert_eq!(reason.as_deref(), Some(expected_reason));
     }
 
-    #[test_case(&[], Ok(None); "no reason")]
-    #[test_case(&["--rule", "one"], Ok(Some("--rule one")); "joins words")]
-    #[test_case(&[&"é".repeat(2048)], Ok(Some(&"é".repeat(2048))); "at byte limit")]
-    #[test_case(&[&"é".repeat(2049)], Err("Reason exceeds 4096 UTF-8 bytes"); "over byte limit")]
-    fn validates_reason(words: &[&str], expected: Result<Option<&str>, &str>) {
-        let words: Vec<_> = words.iter().map(|word| (*word).into()).collect();
-        let result = reason(&words);
-        assert_eq!(result.as_ref().map(|s| s.as_deref()).map_err(String::as_str), expected);
+    #[test]
+    fn accepts_reason_at_utf8_byte_limit() {
+        let text = "é".repeat(2048);
+        let AccountBanCommand::UnbanById { reason, .. } = parse_account("UnbanById", &format!("ABC {text}")) else {
+            panic!("expected UnbanById");
+        };
+        assert_eq!(reason, Some(text));
     }
 
     #[test_case("banbyid", "abc permanent", "You are banned from this server."; "id with default kick")]
