@@ -177,6 +177,7 @@ impl<
         }
         drop(progress);
         Ok(f(&Snapshot {
+            key_of: self.inner.policy.key,
             by_key: &state.by_key,
             confirmed: &state.confirmed,
             pending: Some(&state.pending),
@@ -221,14 +222,7 @@ impl<
     /// Look up the first confirmed row by primary key, then scan queued inserts in FIFO order.
     /// Returns `None` for a missing key or an unkeyed collection.
     pub fn get_by_key(&self, key: &K) -> Result<Option<JsonlEntry<T>>, String> {
-        self.read(|s| {
-            s.confirmed_by_key(key)
-                .or_else(|| {
-                    let key_of = self.inner.policy.key?;
-                    s.pending?.entries.iter().find(|entry| key_of(&entry.value) == *key)
-                })
-                .cloned()
-        })
+        self.read(|s| s.get_by_key(key).cloned())
     }
 
     /// Return an owned entry by zero-based line number, or `None` if out of range.
@@ -399,6 +393,7 @@ impl<K: Eq + Hash, I: Eq + Hash, T: DeserializeOwned> Inner<K, I, T> {
             Ok(Some((change, entries))) => {
                 (self.observe)(
                     &Snapshot {
+                        key_of: self.policy.key,
                         by_key: &state.by_key,
                         confirmed: &state.confirmed,
                         pending: None,

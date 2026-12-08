@@ -103,8 +103,13 @@ pub(super) fn denial_message(
             snapshot
                 .matching(&key)
                 .filter(|e| e.value.ban_type == key.ban_type() && e.value.is_active(now))
-                // A saved event (including an unban) takes precedence over a pending retry.
-                .filter(|e| !e.pending || snapshot.confirmed_by_key(&e.value.record_id()).is_none())
+                // Only the first insert for an event can become a saved ban.
+                .filter(|e| {
+                    !e.pending
+                        || snapshot
+                            .get_by_key(&e.value.record_id())
+                            .is_some_and(|first| std::ptr::eq(first, *e))
+                })
                 .max_by_key(|e| e.value.time_of_ban)
                 .map(|e| render::denial_message(e.value.reason.as_deref()))
         })

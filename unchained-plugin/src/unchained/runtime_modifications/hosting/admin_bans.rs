@@ -11,19 +11,26 @@ use unchained_sdk::Chivalry2::{
 
 #[unchained_macros_core::bind_func_detour(ATBLPlayerController::ServerAdminCmd_Implementation, || cli_args().is_server() && !cli_args().no_validate_players)]
 unsafe fn server_admin_cmd(controller: *mut ATBLPlayerController, command: *const FString) {
-    let line = unsafe { command.as_ref() }.and_then(|text| text.copy_to_string_bounded(8192).ok());
-    let Some(line) = line else {
+    let Some(text) = (unsafe { command.as_ref() }) else {
         return;
     };
-    let mut words = line.trim_start().splitn(2, char::is_whitespace);
-    let Some(name) = words.next().and_then(AccountBanCommand::name) else {
+    // Validate native storage under the SDK limit. The smaller moderation limit
+    // applies only to commands handled here.
+    let Ok(line) = text.copy_to_string() else {
+        return;
+    };
+    let Some((name, args)) = AccountBanCommand::split_rpc(&line) else {
         return unsafe { controller.ServerAdminCmd_Implementation(command) };
     };
     // The reflected RPC already validates; retain the same gate for direct native callers.
     if !unsafe { controller.ServerAdminCmd_Validate(command) } {
         return;
     }
-    match unsafe { execute(&(*controller).base, words.next().unwrap_or_default(), name) } {
+    if text.len() > 8192 {
+        swarn!("{name}: moderation command exceeds 8192 UTF-16 storage units");
+        return;
+    }
+    match unsafe { execute(&(*controller).base, args, name) } {
         Ok(()) => sinfo!("{name}: shared ban-list update queued"),
         Err(error) => swarn!("{name}: {error}"),
     }
@@ -42,13 +49,12 @@ unsafe fn execute(moderator: &APlayerController, line: &str, name: &str) -> Resu
         unsafe { ATBLPlayerState::from_ptr(moderator.base.player_state) }.ok_or("Moderator identity unavailable")?;
     let moderator = unsafe { player_identity(moderator_state, moderator) };
     let kick = bans::with_store(|store| command.execute(store, moderator, players.into_iter().flatten()))?;
-    if let Some((kick, _)) = kick
-        .zip(world)
-        .filter(|(kick, world)| !unsafe { kick_player(world, kick) })
-    {
-        let player_name = kick.player_name.as_deref().unwrap_or("<unknown>");
-        let playfab_id = kick.playfab_id.as_deref().unwrap_or("<unknown>");
-        swarn!("{name}: ban queued, but player {player_name:?} (PlayFab ID: {playfab_id}) could not be kicked");
+    if let (Some(kick), Some(world)) = (kick, world) {
+        if !unsafe { kick_player(world, &kick) } {
+            let player_name = kick.player_name.as_deref().unwrap_or("<unknown>");
+            let playfab_id = kick.playfab_id.as_deref().unwrap_or("<unknown>");
+            swarn!("{name}: ban queued, but player {player_name:?} (PlayFab ID: {playfab_id}) could not be kicked");
+        }
     }
     Ok(())
 }

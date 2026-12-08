@@ -46,6 +46,14 @@ pub enum AccountBanCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostModerationCommand {
+    Change(IpBanCommand),
+    History(String),
+    Details(String),
+    List,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IpBanCommand {
     Ban {
         ip: IpAddr,
         duration: BanDuration,
@@ -55,9 +63,6 @@ pub enum HostModerationCommand {
         ip: IpAddr,
         reason: Option<String>,
     },
-    History(String),
-    Details(String),
-    List,
 }
 
 impl BanDuration {
@@ -78,10 +83,13 @@ pub struct PlayerKick {
 }
 
 impl AccountBanCommand {
-    pub fn name(token: &str) -> Option<&'static str> {
-        ["BanById", "BanByName", "UnbanById"]
-            .into_iter()
-            .find(|name| name.eq_ignore_ascii_case(token))
+    pub(crate) fn split_rpc(line: &str) -> Option<(&'static str, &str)> {
+        let line = line.trim_start();
+        ["BanById", "BanByName", "UnbanById"].into_iter().find_map(|name| {
+            let (token, args) = line.split_at_checked(name.len())?;
+            (token.eq_ignore_ascii_case(name) && (args.is_empty() || args.starts_with(char::is_whitespace)))
+                .then(|| (name, args.trim_start()))
+        })
     }
 
     #[cfg(any(feature = "server_registration", test))]
@@ -159,18 +167,29 @@ impl AccountBanCommand {
                 .clone()
                 .unwrap_or_else(|| "You are banned from this server.".into()),
         });
-        store.ban(Ban {
-            ban_type: BanType::Account,
-            offender,
-            banned_by: moderator,
-            reason,
-            expiration: None,
-            time_of_ban: Utc::now(),
-            ban_duration: duration.stored(),
-            forced_expiration: None,
-        })?;
+        issue_ban(store, BanType::Account, offender, moderator, duration, reason)?;
         Ok(kick)
     }
+}
+
+fn issue_ban(
+    store: &BanStore,
+    ban_type: BanType,
+    offender: Identity,
+    banned_by: Identity,
+    duration: BanDuration,
+    reason: Option<String>,
+) -> Result<(), String> {
+    store.ban(Ban {
+        ban_type,
+        offender,
+        banned_by,
+        reason,
+        expiration: None,
+        time_of_ban: Utc::now(),
+        ban_duration: duration.stored(),
+        forced_expiration: None,
+    })
 }
 
 impl HostModerationCommand {
@@ -181,18 +200,18 @@ impl HostModerationCommand {
             "banbyip" => (|| {
                 let ip = ip_target(&mut operands)?;
                 let duration = ban_duration(&mut operands)?;
-                Ok(Self::Ban {
+                Ok(Self::Change(IpBanCommand::Ban {
                     ip,
                     duration,
                     reason: reason(operands.as_slice())?,
-                })
+                }))
             })(),
             "unbanbyip" => (|| {
                 let ip = ip_target(&mut operands)?;
-                Ok(Self::Unban {
+                Ok(Self::Change(IpBanCommand::Unban {
                     ip,
                     reason: reason(operands.as_slice())?,
-                })
+                }))
             })(),
             "banhistory" => report_query(args).map(Self::History),
             "bandetails" => report_query(args).map(Self::Details),
@@ -209,31 +228,25 @@ impl HostModerationCommand {
             Self::History(query) => return Ok(history(&with_store(|store| store.report(Some(&query)))?)),
             Self::Details(query) => return Ok(details(&with_store(|store| store.report(Some(&query)))?, Utc::now())),
             Self::List => return Ok(summary(&with_store(|store| store.report(None))?, Utc::now())),
-            change @ (Self::Ban { .. } | Self::Unban { .. }) => {
-                with_store(|store| change.apply_change(store, Identity::console()))?
-            }
+            Self::Change(command) => with_store(|store| command.execute(store, Identity::console()))?,
         }
         Ok("Ban-list change queued; check the host log for write errors.".into())
     }
+}
 
+impl IpBanCommand {
     #[cfg(any(feature = "cli_commands", test))]
-    fn apply_change(self, store: &BanStore, moderator: Identity) -> Result<(), String> {
+    fn execute(self, store: &BanStore, moderator: Identity) -> Result<(), String> {
         match self {
-            Self::Ban { ip, duration, reason } => store.ban(Ban {
-                ban_type: BanType::Ip,
-                offender: Identity {
-                    ip_address: Some(ip),
-                    ..Identity::default()
-                },
-                banned_by: moderator,
+            Self::Ban { ip, duration, reason } => issue_ban(
+                store,
+                BanType::Ip,
+                Identity { ip_address: Some(ip), ..Identity::default() },
+                moderator,
+                duration,
                 reason,
-                expiration: None,
-                time_of_ban: Utc::now(),
-                ban_duration: duration.stored(),
-                forced_expiration: None,
-            }),
+            ),
             Self::Unban { ip, reason } => store.unban_key(BanKey::ip(ip), moderator, reason),
-            Self::History(_) | Self::Details(_) | Self::List => unreachable!("report does not change bans"),
         }
     }
 }
@@ -289,16 +302,18 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(3);
 
-    fn parse_host(line: &str) -> HostModerationCommand {
+    fn parse_host(line: &str) -> IpBanCommand {
         use crate::unchained::commands::{route_console_line, ConsoleRoute};
-        let ConsoleRoute::HostModeration(command) = route_console_line(line, true, |_| false) else {
+        let ConsoleRoute::HostModeration(Ok(HostModerationCommand::Change(command))) = route_console_line(line, true, |_| false) else {
             panic!("expected host moderation");
         };
-        command.unwrap()
+        command
     }
 
     fn parse_account(name: &str, line: &str) -> AccountBanCommand {
-        AccountBanCommand::parse_rpc_args(line, AccountBanCommand::name(name).unwrap()).unwrap()
+        let input = format!("{name} {line}");
+        let (name, args) = AccountBanCommand::split_rpc(&input).unwrap();
+        AccountBanCommand::parse_rpc_args(args, name).unwrap()
     }
 
     fn store(dir: &tempfile::TempDir) -> BanStore {
@@ -322,8 +337,10 @@ mod tests {
     #[test_case("unbanbyid", Some("UnbanById"); "unban")]
     #[test_case("BanByIp", None; "IP command is not an account command")]
     #[test_case("BanBy", None; "prefix is not a command")]
+    #[test_case(&format!("BanByIdExtra {}", "x".repeat(8192)), None; "long native command with a moderation prefix")]
+    #[test_case("\tBanByName\u{2003}player", Some("BanByName"); "whitespace delimits the command")]
     fn recognizes_account_command(token: &str, expected: Option<&str>) {
-        assert_eq!(AccountBanCommand::name(token), expected);
+        assert_eq!(AccountBanCommand::split_rpc(token).map(|(name, _)| name), expected);
     }
 
     #[test_case("BanById", "", "Invalid moderation command arguments"; "missing id")]
@@ -433,7 +450,7 @@ mod tests {
         };
         let (kind, offender) = if ip {
             parse_host("banbyip ::ffff:192.0.2.1 12 Rule violation")
-                .apply_change(&store, moderator.clone())
+                .execute(&store, moderator.clone())
                 .unwrap();
             (
                 BanType::Ip,
@@ -474,10 +491,10 @@ mod tests {
         };
         if ip {
             parse_host("banbyip 192.0.2.1 permanent")
-                .apply_change(&store, Identity::console())
+                .execute(&store, Identity::console())
                 .unwrap();
             parse_host("unbanbyip ::ffff:192.0.2.1 Appeal accepted")
-                .apply_change(&store, moderator.clone())
+                .execute(&store, moderator.clone())
                 .unwrap();
         } else {
             parse_account("BanById", "ABC permanent")

@@ -338,22 +338,22 @@ mod tests {
     #[test_case::test_case("2001:db8::1"; "IPv6")]
     #[test_case::test_case("::ffff:192.0.2.1"; "mapped IPv4")]
     fn host_ip_moderation_preserves_literal_reasons(ip: &str) {
-        use crate::unchained::modules::administration::BanDuration;
+        use crate::unchained::modules::administration::{BanDuration, IpBanCommand};
         for (line, expected) in [
             (
                 format!(r#"BaNByIP {ip} PERMANENT "--" "Rule  #3" --help"#),
-                HostModerationCommand::Ban {
+                HostModerationCommand::Change(IpBanCommand::Ban {
                     ip: ip.parse().unwrap(),
                     duration: BanDuration::Permanent,
                     reason: Some("-- Rule  #3 --help".into()),
-                },
+                }),
             ),
             (
                 format!(r#"UnbanByIP {ip} -- "Rule  #3""#),
-                HostModerationCommand::Unban {
+                HostModerationCommand::Change(IpBanCommand::Unban {
                     ip: ip.parse().unwrap(),
                     reason: Some("-- Rule  #3".into()),
-                },
+                }),
             ),
         ] {
             assert_eq!(
