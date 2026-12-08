@@ -11,7 +11,8 @@ use std::{
 };
 use test_case::test_case;
 
-type Numbers = JsonlCollection<u32, u32>;
+type Numbers = JsonlCollection<(), u32, u32>;
+type KeyedNumbers = JsonlCollection<u32, u32, u32>;
 type Gate = (mpsc::Sender<()>, mpsc::Receiver<()>);
 const WAIT: Duration = Duration::from_secs(3);
 
@@ -33,7 +34,7 @@ fn pause(slot: &Mutex<Option<Gate>>) {
 #[test]
 fn undecodable_insert_leaves_files_unchanged() {
     let (_dir, path, archive) = files(b"1.0\n");
-    let c = JsonlCollection::start_with_policy(
+    let c = JsonlCollection::<(), _, _>::start_with_policy(
         &path,
         |_: &f32| [0],
         entries(1),
@@ -46,7 +47,7 @@ fn undecodable_insert_leaves_files_unchanged() {
                 expired: |_| true,
                 minimum_prefix: 1,
             }),
-            equivalent: None,
+            key: None,
         },
     )
     .unwrap();
@@ -244,7 +245,7 @@ fn queued_edit_allows_later_shrink_to_offset_earlier_growth() {
 #[test_case(true; "insert")]
 fn queued_write_validates_the_decoded_value(insert: bool) {
     let (_dir, path, _) = files(b"1.0\n");
-    let c = JsonlCollection::start_with_policy(
+    let c = JsonlCollection::<(), _, _>::start_with_policy(
         &path,
         |_: &Option<f32>| [0],
         Default::default(),
@@ -323,9 +324,7 @@ fn capacity_rechecks_entire_pending_batch(
 
 #[test_case(b"1\n", 2, &[2, 2], None, b"", b"1\n2\n"; "queued duplicates fit")]
 #[test_case(b"1\n", 2, &[2, 2], Some(99), b"", b"1\n2\n"; "unrelated edit preserves equivalence")]
-#[test_case(b"1\n", 2, &[2, 2], Some(2), b"1\n", b"3\n2\n"; "edit can invalidate equivalence")]
 #[test_case(b"1\n2\n3\n", 3, &[4, 2], None, b"1\n", b"2\n3\n4\n"; "retained equivalent reduces prefix")]
-#[test_case(b"1\n2\n3\n", 4, &[4, 2], Some(2), b"1\n2\n", b"3\n4\n2\n"; "edit invalidates a confirmed equivalent")]
 #[test_case(b"1\n2\n3\n4\n", 4, &[5, 6, 2], None, b"1\n2\n3\n", b"4\n5\n6\n2\n"; "removed equivalent expands prefix")]
 #[test_case(b"9\n1\n", 2, &[2, 9], None, b"9\n1\n", b"2\n9\n"; "expired equivalent needs appending")]
 fn equivalence_reduces_append_demand(
@@ -344,7 +343,7 @@ fn equivalence_reduces_append_demand(
         entries(max_entries),
         WritePolicy {
             rotation: Some(rotation(&archive, 1)),
-            equivalent: Some(u32::eq),
+            key: Some(|n| *n),
         },
     );
     let (&first, rest) = queued.split_first().unwrap();
@@ -380,7 +379,7 @@ fn equivalent_insert_is_confirmed_before_rotation() {
         |n| [*n],
         entries(2),
         WritePolicy {
-            equivalent: Some(u32::eq),
+            key: Some(|n| *n),
             rotation: Some(rotation),
         },
     );
@@ -397,90 +396,36 @@ fn equivalent_insert_is_confirmed_before_rotation() {
 }
 
 #[test]
-fn prefix_expansion_bounds_index_edit_and_equivalence_work() {
-    const LIVE: u32 = 2000;
-    const INSERTS: u32 = 128;
-    static COMPARISONS: AtomicUsize = AtomicUsize::new(0);
-    let initial: String = (1..=LIVE).map(|n| format!("{n}\n")).collect();
-    let (_dir, path, archive) = files(&initial);
-    let lock = file::try_lock(&path).unwrap();
-    let indexed = Arc::new(AtomicUsize::new(0));
-    let counter = indexed.clone();
-    let mut rotation = rotation(&archive, 1);
-    rotation.expired = |_| false;
+fn primary_key_is_independent_of_indexes_and_survives_edits_and_rotation() {
+    let (_dir, path, archive) = files(b"10\n11\n");
     let c = numbers(
         &path,
-        move |&n| {
-            counter.fetch_add(1, Ordering::Relaxed);
-            [n, 0]
-        },
-        entries(LIVE as usize),
-        WritePolicy {
-            equivalent: Some(|a, b| {
-                COMPARISONS.fetch_add(1, Ordering::Relaxed);
-                a == b
-            }),
-            rotation: Some(rotation),
-        },
-    );
-    c.insert(LIVE + 1).unwrap();
-    c.update(LIVE + 1, |n| Some(n + 1)).unwrap();
-    for n in 1..INSERTS {
-        c.insert(n).unwrap();
-    }
-    c.update(0, |_| None).unwrap();
-    drop(lock);
-    c.flush(WAIT).unwrap();
-    let archived: String = (1..=INSERTS).map(|n| format!("{n}\n")).collect();
-    assert_eq!(fs::read_to_string(archive).unwrap(), archived);
-    assert!(c.get_one(&(LIVE + 2)).unwrap().is_some());
-    assert!(indexed.load(Ordering::Relaxed) <= 10 * (LIVE + INSERTS) as usize);
-    // Allow a confirmed scan and predecessor comparisons, not another scan per prefix.
-    let comparisons = COMPARISONS.load(Ordering::Relaxed);
-    let limit = (2 * LIVE * INSERTS + 3 * INSERTS * INSERTS) as usize;
-    assert!(comparisons <= limit, "{comparisons} equivalence comparisons");
-}
-
-#[test_case(true, None, b"10\n7\n", b"8\n9\n1\n"; "late predecessor saves space")]
-#[test_case(true, Some(false), b"10\n7\n8\n", b"9\n3\n2\n"; "later edit invalidates late predecessor")]
-#[test_case(true, Some(true), b"10\n7\n", b"8\n9\n1\n"; "earlier edit preserves late predecessor")]
-#[test_case(false, None, b"10\n7\n8\n", b"9\n1\n2\n"; "equivalence requires a shared index")]
-fn prefix_expansion_matches_late_predecessors(
-    shared: bool,
-    edit_before_candidate: Option<bool>,
-    archived: &[u8],
-    expected: &[u8],
-) {
-    let (_dir, path, archive) = files(b"10\n7\n8\n");
-    let lock = file::try_lock(&path).unwrap();
-    let mut rotation = rotation(&archive, 1);
-    rotation.expired = |_| false;
-    let c = numbers(
-        &path,
-        move |&n| {
-            let group = if n == 1 || n == 10 || (shared && n == 2) { 0 } else { n };
-            [group, n + 100]
-        },
+        |n| [*n],
         entries(3),
         WritePolicy {
-            equivalent: Some(|&existing, &queued| existing == queued || matches!((existing, queued), (10, 1) | (1, 2))),
-            rotation: Some(rotation),
+            key: Some(|n| n / 10),
+            rotation: Some(rotation(&archive, 1)),
         },
     );
-    // 1 becomes an append only after 10 is removed; 2 was already tested without it.
-    c.insert(9).unwrap();
-    if edit_before_candidate == Some(true) {
-        c.update(101, |_| Some(3)).unwrap();
-    }
-    c.insert(1).unwrap();
-    if edit_before_candidate == Some(false) {
-        c.update(101, |_| Some(3)).unwrap();
-    }
-    c.insert(2).unwrap();
+    let lock = file::try_lock(&path).unwrap();
+    let [legacy, first, retry] = [19, 20, 29].map(|n| c.insert(n).unwrap());
     drop(lock);
-    c.flush(WAIT).unwrap();
-    assert_eq!(fs::read(archive).unwrap(), archived);
-    assert_eq!(fs::read(path).unwrap(), expected);
+    assert_eq!(legacy.wait().unwrap().line_index, 0);
+    assert_eq!(first.wait().unwrap(), retry.wait().unwrap());
+    assert_eq!(
+        c.update(20, |_| Some(30)).unwrap().wait(),
+        Err("update cannot change the record key".into())
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"10\n11\n20\n");
+    assert_eq!(c.update(20, |_| Some(21)).unwrap().wait(), Ok(1));
+    c.insert(30).unwrap().wait().unwrap();
+    assert_eq!(fs::read(archive).unwrap(), b"10\n");
+    c.read(|snapshot| {
+        assert_eq!(snapshot.confirmed_by_key(&1).unwrap().value, 11);
+        assert_eq!(snapshot.confirmed_by_key(&2).unwrap().value, 21);
+        assert_eq!(snapshot.confirmed_by_key(&3).unwrap().value, 30);
+    })
+    .unwrap();
 }
 
 #[test]
@@ -547,7 +492,7 @@ fn interleaved_writes_keep_remaining_pending_indexes(reject: bool) {
     let options = if reject { entries(1) } else { Default::default() };
     let policy = WritePolicy {
         rotation: reject.then(|| rotation(&archive, 1)),
-        equivalent: None,
+        key: None,
     };
     let c = Numbers::start_with_policy(
         &path,
@@ -663,7 +608,7 @@ fn receipts_match_confirmed_byte_ranges(initial: &[u8], expected: &[u8], offset:
         |n| [*n],
         entries(2),
         WritePolicy {
-            equivalent: Some(u32::eq),
+            key: Some(|n| *n),
             ..Default::default()
         },
     );
@@ -723,19 +668,19 @@ fn numbers<const N: usize>(
     path: &Path,
     indexes: impl Fn(&u32) -> [u32; N] + Send + Sync + 'static,
     options: CollectionOptions,
-    policy: WritePolicy<u32>,
-) -> Numbers {
-    Numbers::start_with_policy(path, indexes, options, |_| Ok(()), |_, _, _, _| {}, true, policy).unwrap()
+    policy: WritePolicy<u32, u32>,
+) -> KeyedNumbers {
+    KeyedNumbers::start_with_policy(path, indexes, options, |_| Ok(()), |_, _, _, _| {}, true, policy).unwrap()
 }
 
-fn with_rotation(path: &Path, archive: &Path, options: CollectionOptions, minimum_prefix: usize) -> Numbers {
+fn with_rotation(path: &Path, archive: &Path, options: CollectionOptions, minimum_prefix: usize) -> KeyedNumbers {
     numbers(
         path,
         |n| [*n],
         options,
         WritePolicy {
             rotation: Some(rotation(archive, minimum_prefix)),
-            equivalent: None,
+            key: None,
         },
     )
 }

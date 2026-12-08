@@ -36,10 +36,10 @@ impl UpdateReceipt {
 
 type Edit<T> = dyn Fn(&T) -> Result<Option<Vec<u8>>, String> + Send + Sync;
 
-pub(super) enum Pending<I, T> {
+pub(super) enum Pending<K, I, T> {
     Insert {
         line: Vec<u8>,
-        decoded: Option<T>,
+        key: Option<K>,
         done: mpsc::Sender<InsertResult>,
     },
     Update {
@@ -54,8 +54,11 @@ pub(super) enum Pass {
     More,
     Busy,
 }
-impl<I: Hash + Eq + Send + Sync + 'static, T: Serialize + DeserializeOwned + Send + Sync + 'static>
-    JsonlCollection<I, T>
+impl<
+        K: Eq + Hash + Send + Sync + 'static,
+        I: Hash + Eq + Send + Sync + 'static,
+        T: Serialize + DeserializeOwned + Send + Sync + 'static,
+    > JsonlCollection<K, I, T>
 {
     /// Publish an insert in memory and enqueue it for the background writer. No file I/O.
     /// Pending entries follow confirmed records; their positions can change on refresh.
@@ -66,8 +69,15 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: Serialize + DeserializeOwned + Sen
         (data.validate)(&mut value).map_err(|e| InsertError::Rejected(e.into()))?;
         let line = data.options.encode(&value)?;
         let decoded = file::decode(&line, data.validate).map_err(InsertError::Rejected)?;
-        // Keep the original queued value for lookups; use decoded values as append candidates.
-        let decoded = data.policy.equivalent.map(|_| decoded);
+        let key = if let Some(key_of) = data.policy.key {
+            let key = key_of(&decoded);
+            if key != key_of(&value) {
+                return Err(InsertError::Rejected("serialization changed the record key".into()));
+            }
+            Some(key)
+        } else {
+            None
+        };
         let mut state = data.state.write();
         let last = state.pending.entries.last().or_else(|| state.confirmed.entries.last());
         let metadata = position(
@@ -84,7 +94,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: Serialize + DeserializeOwned + Sen
             progress.pending.len()
         };
         // An older edit can change bytes and whether earlier inserts fit.
-        if data.policy.equivalent.is_none() {
+        if data.policy.key.is_none() {
             let required = if data.policy.rotation.is_some() || queued != state.pending.entries.len() {
                 position(None, false, line.len() as u64)
             } else {
@@ -104,7 +114,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: Serialize + DeserializeOwned + Sen
         // Do not hold the progress mutex across the caller's indexer.
         data.progress
             .lock()
-            .enqueue(Pending::Insert { line, decoded, done }, &data.wake);
+            .enqueue(Pending::Insert { line, key, done }, &data.wake);
         Ok(InsertReceipt { result })
     }
 
@@ -132,7 +142,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: Serialize + DeserializeOwned + Sen
         Ok(UpdateReceipt { result })
     }
 }
-impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
+impl<K: Eq + Hash, I: Hash + Eq, T: DeserializeOwned> Inner<K, I, T> {
     pub(super) fn sync_pass(&self, file: &mut FileStamp, force: bool) -> Pass {
         let first = self.progress.lock().pending.front().cloned();
         let work = first.map(|op| (op, file::try_lock(&self.path)));
@@ -177,17 +187,17 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
         &self,
         file: &mut FileStamp,
         lock: Result<&File, &io::Error>,
-        records: &'a [Arc<Pending<I, T>>],
+        records: &'a [Arc<Pending<K, I, T>>],
     ) -> Option<Vec<CompletedInsert<'a>>> {
         let mut completed = Vec::with_capacity(records.len());
         let mut last = self.last_position();
         let mut separator = file.needs_separator();
-        let mut appended = Rows::default();
+        let mut appended = HashMap::new();
         // Plan once per run. Definitive rejections don't require reloading the file.
         let mut rotation = self.policy.rotation.as_ref();
         let mut rejected_rotation = None;
-        for (i, record) in records.iter().enumerate() {
-            let Pending::Insert { line, decoded, done } = record.as_ref() else {
+        for record in records {
+            let Pending::Insert { line, key, done } = record.as_ref() else {
                 unreachable!()
             };
             let lock = match lock {
@@ -197,7 +207,14 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
                     continue;
                 }
             };
-            if let Some(pos) = self.confirmed_equivalent(i, &appended) {
+            if let Some(pos) = key.as_ref().and_then(|key| {
+                let state = self.state.read();
+                state
+                    .by_key
+                    .get(key)
+                    .map(|&row| state.confirmed.entries[row].metadata)
+                    .or_else(|| appended.get(key).copied())
+            }) {
                 completed.push((done, Ok(pos)));
                 continue;
             }
@@ -243,15 +260,8 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
             }
             last = Some(pos);
             separator = false;
-            if let Some(value) = decoded {
-                appended.push(
-                    JsonlEntry {
-                        pending: false,
-                        value,
-                        metadata: pos,
-                    },
-                    |v, emit| (self.indexes)(v, emit),
-                );
+            if let Some(key) = key {
+                appended.insert(key, pos);
             }
             completed.push((done, Ok(pos)));
         }
@@ -266,28 +276,9 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
             Pass::More
         }
     }
-
-    fn confirmed_equivalent(&self, pending_index: usize, appended: &Rows<I, &T>) -> Option<RecordPosition> {
-        let equivalent = self.policy.equivalent?;
-        let state = self.state.read();
-        let value = &state.pending.entries[pending_index].value;
-        let mut found = None;
-        (self.indexes)(value, &mut |index| {
-            if found.is_none() {
-                found = state
-                    .confirmed
-                    .matching(&index)
-                    .map(|entry| (&entry.value, entry.metadata))
-                    .chain(appended.matching(&index).map(|entry| (entry.value, entry.metadata)))
-                    .find(|(candidate, _)| equivalent(candidate, value))
-                    .map(|(_, metadata)| metadata);
-            }
-        });
-        found
-    }
 }
 
-impl<I, T> Progress<I, T> {
+impl<K, I, T> Progress<K, I, T> {
     fn check_queue(&self) -> Result<(), String> {
         if self.stopped {
             return Err("JSONL worker stopped".into());
@@ -297,7 +288,7 @@ impl<I, T> Progress<I, T> {
         }
         Ok(())
     }
-    fn enqueue(&mut self, write: Pending<I, T>, wake: &tokio::sync::Notify) {
+    fn enqueue(&mut self, write: Pending<K, I, T>, wake: &tokio::sync::Notify) {
         if !self.stopped {
             if self.pending.is_empty() {
                 self.write_error = None;

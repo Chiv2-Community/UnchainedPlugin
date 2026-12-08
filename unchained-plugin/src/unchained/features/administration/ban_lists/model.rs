@@ -117,8 +117,12 @@ impl Ban {
         }
     }
 
-    pub(super) fn record_id(&self) -> (BanKey<&str>, DateTime<Utc>) {
-        (self.subject(), self.time_of_ban)
+    pub(super) fn record_id(&self) -> super::RecordId {
+        let subject = match self.subject() {
+            BanKey::Playfab(id) => BanKey::Playfab(id.to_owned()),
+            BanKey::Ip(ip) => BanKey::Ip(ip),
+        };
+        (subject, self.time_of_ban)
     }
     pub fn normalize(&mut self) -> Result<(), &'static str> {
         self.offender.normalize()?;

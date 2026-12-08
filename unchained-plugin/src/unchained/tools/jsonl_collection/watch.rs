@@ -27,8 +27,12 @@ impl Drop for WatchTask {
     }
 }
 
-pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static>(
-    shared: Arc<Inner<I, T>>,
+pub(super) fn start<
+    K: Eq + Hash + Send + Sync + 'static,
+    I: Hash + Eq + Send + Sync + 'static,
+    T: DeserializeOwned + Send + Sync + 'static,
+>(
+    shared: Arc<Inner<K, I, T>>,
     wait: bool,
 ) -> Result<WatchTask, String> {
     let (ready, initial) = mpsc::channel();
@@ -88,12 +92,12 @@ pub(super) fn blocking_wait<T>(wait: impl FnOnce() -> T) -> T {
     }
 }
 
-struct WorkerExit<I, T> {
-    shared: Arc<Inner<I, T>>,
+struct WorkerExit<K, I, T> {
+    shared: Arc<Inner<K, I, T>>,
     _done: mpsc::Sender<()>,
 }
 
-impl<I, T> Drop for WorkerExit<I, T> {
+impl<K, I, T> Drop for WorkerExit<K, I, T> {
     fn drop(&mut self) {
         let mut progress = self.shared.progress.lock();
         progress.stopped = true;
