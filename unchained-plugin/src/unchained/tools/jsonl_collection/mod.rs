@@ -218,6 +218,19 @@ impl<
         T: DeserializeOwned + Clone + Send + Sync + 'static,
     > JsonlCollection<K, I, T>
 {
+    /// Look up the first confirmed row by primary key, then scan queued inserts in FIFO order.
+    /// Returns `None` for a missing key or an unkeyed collection.
+    pub fn get_by_key(&self, key: &K) -> Result<Option<JsonlEntry<T>>, String> {
+        self.read(|s| {
+            s.confirmed_by_key(key)
+                .or_else(|| {
+                    let key_of = self.inner.policy.key?;
+                    s.pending?.entries.iter().find(|entry| key_of(&entry.value) == *key)
+                })
+                .cloned()
+        })
+    }
+
     /// Return an owned entry by zero-based line number, or `None` if out of range.
     pub fn get_by_line(&self, n: usize) -> Result<Option<JsonlEntry<T>>, String> {
         self.read(|s| {
