@@ -11,7 +11,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         let mut edits = Vec::new();
         let mut remaining_bytes = self.options.max_file_bytes;
         let mut replaced_bytes = 0;
-        for entry in self.state.read().snapshot.matching_confirmed(index) {
+        for entry in self.state.read().confirmed.matching(index) {
             if let Some(bytes) = edit(&entry.value)? {
                 file::decode(&bytes, self.validate)?;
                 remaining_bytes = remaining_bytes

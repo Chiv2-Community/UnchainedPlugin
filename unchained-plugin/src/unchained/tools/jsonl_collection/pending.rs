@@ -7,10 +7,13 @@ use std::{
 
 const MAX_PENDING: usize = 1024;
 
+type InsertResult = Result<RecordPosition, InsertError>;
+pub(super) type CompletedInsert<'a> = (&'a mpsc::Sender<InsertResult>, InsertResult);
+
 /// Completion of one locally visible insert. Dropping the receipt does not cancel it.
 #[derive(Debug)]
 pub struct InsertReceipt {
-    result: mpsc::Receiver<Result<RecordPosition, InsertError>>,
+    result: mpsc::Receiver<InsertResult>,
 }
 impl InsertReceipt {
     /// Block until this insert is confirmed or fails. A confirmed position is relative to that file version.
@@ -37,7 +40,7 @@ pub(super) enum Pending<I, T> {
     Insert {
         line: Vec<u8>,
         decoded: Option<T>,
-        done: mpsc::Sender<Result<RecordPosition, InsertError>>,
+        done: mpsc::Sender<InsertResult>,
     },
     Update {
         index: I,
@@ -66,7 +69,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: Serialize + DeserializeOwned + Sen
         // Keep the original queued value for lookups; use decoded values as append candidates.
         let decoded = data.policy.equivalent.map(|_| decoded);
         let mut state = data.state.write();
-        let last = state.snapshot.entries().last();
+        let last = state.pending.entries.last().or_else(|| state.confirmed.entries.last());
         let metadata = position(
             last.map(|e| e.metadata),
             state.needs_separator && last.is_some_and(|e| !e.pending),
@@ -82,7 +85,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: Serialize + DeserializeOwned + Sen
         };
         // An older edit can change bytes and whether earlier inserts fit.
         if data.policy.equivalent.is_none() {
-            let required = if data.policy.rotation.is_some() || queued != state.snapshot.pending().len() {
+            let required = if data.policy.rotation.is_some() || queued != state.pending.entries.len() {
                 position(None, false, line.len() as u64)
             } else {
                 metadata
@@ -90,7 +93,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: Serialize + DeserializeOwned + Sen
             check(data.options, required)?;
         }
         let (done, result) = mpsc::channel();
-        state.snapshot.push(
+        state.pending.push(
             JsonlEntry {
                 pending: true,
                 value,
@@ -153,57 +156,53 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
                     .take_while(|op| matches!(op.as_ref(), Pending::Insert { .. }))
                     .cloned()
                     .collect();
-                let completed = match &guard {
-                    Err(e) => (0..run.len())
-                        .map(|_| Err(InsertError::Rejected(e.to_string())))
-                        .collect(),
-                    Ok(lock) => match self.append_run(file, lock, &run) {
-                        Some(completed) => completed,
-                        None => return Pass::Busy,
-                    },
+                let Some(completed) = self.append_run(file, guard.as_ref(), &run) else {
+                    return Pass::Busy;
                 };
                 let _ = self.reconcile(file, false, completed);
             }
-            Pending::Update { index, edit, .. } => {
+            Pending::Update { index, edit, done } => {
                 let result = match &guard {
                     Ok(_) => self.rewrite_matches(file, index, edit),
                     Err(e) => Err(e.to_string()),
                 };
-                self.finish_write(result, |done, result| {
-                    let Pending::Update { done, .. } = done else {
-                        unreachable!()
-                    };
-                    let _ = done.send(result);
-                });
+                self.finish_write(done, result);
                 self.updated.notify_all();
             }
         }
         self.next_pass()
     }
 
-    fn append_run(
+    fn append_run<'a>(
         &self,
         file: &mut FileStamp,
-        lock: &File,
-        records: &[Arc<Pending<I, T>>],
-    ) -> Option<Vec<Result<RecordPosition, InsertError>>> {
+        lock: Result<&File, &io::Error>,
+        records: &'a [Arc<Pending<I, T>>],
+    ) -> Option<Vec<CompletedInsert<'a>>> {
         let mut completed = Vec::with_capacity(records.len());
         let mut last = self.last_position();
         let mut separator = file.needs_separator();
-        let mut appended = Snapshot::default();
+        let mut appended = Rows::default();
         // Plan once per run. Definitive rejections don't require reloading the file.
         let mut rotation = self.policy.rotation.as_ref();
         let mut rejected_rotation = None;
         for (i, record) in records.iter().enumerate() {
-            let Pending::Insert { line, decoded, .. } = record.as_ref() else {
+            let Pending::Insert { line, decoded, done } = record.as_ref() else {
                 unreachable!()
             };
+            let lock = match lock {
+                Ok(lock) => lock,
+                Err(error) => {
+                    completed.push((done, Err(InsertError::Rejected(error.to_string()))));
+                    continue;
+                }
+            };
             if let Some(pos) = self.confirmed_equivalent(i, &appended) {
-                completed.push(Ok(pos));
+                completed.push((done, Ok(pos)));
                 continue;
             }
             if let Err(e) = check(self.options, position(None, false, line.len() as u64)) {
-                completed.push(Err(e));
+                completed.push((done, Err(e)));
                 continue;
             }
             if let Some(policy) = rotation.take() {
@@ -218,7 +217,7 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
                     }
                     Err(e @ RotateError::Rejected(_)) => rejected_rotation = Some(e),
                     Err(e) => {
-                        completed.push(Err(InsertError::Unconfirmed(e.to_string())));
+                        completed.push((done, Err(InsertError::Unconfirmed(e.to_string()))));
                         break;
                     }
                 }
@@ -231,12 +230,12 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
                     Some(rotation) => InsertError::Rejected(rotation.to_string()),
                     None => error,
                 };
-                completed.push(Err(error));
+                completed.push((done, Err(error)));
                 continue;
             }
             if let Err(error) = append(&self.path, separator, line) {
                 let unconfirmed = matches!(error, InsertError::Unconfirmed(_));
-                completed.push(Err(error));
+                completed.push((done, Err(error)));
                 if unconfirmed {
                     break;
                 }
@@ -254,7 +253,7 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
                     |v, emit| (self.indexes)(v, emit),
                 );
             }
-            completed.push(Ok(pos));
+            completed.push((done, Ok(pos)));
         }
         (!completed.is_empty()).then_some(completed)
     }
@@ -268,22 +267,18 @@ impl<I: Hash + Eq, T: DeserializeOwned> Inner<I, T> {
         }
     }
 
-    fn confirmed_equivalent(&self, pending_index: usize, appended: &Snapshot<I, &T>) -> Option<RecordPosition> {
+    fn confirmed_equivalent(&self, pending_index: usize, appended: &Rows<I, &T>) -> Option<RecordPosition> {
         let equivalent = self.policy.equivalent?;
         let state = self.state.read();
-        let value = &state.snapshot.pending()[pending_index].value;
+        let value = &state.pending.entries[pending_index].value;
         let mut found = None;
         (self.indexes)(value, &mut |index| {
             if found.is_none() {
                 found = state
-                    .snapshot
-                    .matching_confirmed(&index)
+                    .confirmed
+                    .matching(&index)
                     .map(|entry| (&entry.value, entry.metadata))
-                    .chain(
-                        appended
-                            .matching_confirmed(&index)
-                            .map(|entry| (entry.value, entry.metadata)),
-                    )
+                    .chain(appended.matching(&index).map(|entry| (entry.value, entry.metadata)))
                     .find(|(candidate, _)| equivalent(candidate, value))
                     .map(|(_, metadata)| metadata);
             }

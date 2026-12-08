@@ -14,7 +14,15 @@ pub(super) fn open(path: PathBuf, interval: Duration) -> Result<BanStore, String
         check_interval: interval,
         ..Default::default()
     };
-    JsonlCollection::start(path, Ban::indexes, options, Ban::normalize, log_ban_changes, false)
+    JsonlCollection::start_with_policy(
+        path,
+        Ban::indexes,
+        options,
+        Ban::normalize,
+        log_ban_changes,
+        false,
+        Default::default(),
+    )
 }
 pub(super) fn denial_message(
     store: &BanStore,
