@@ -1,9 +1,8 @@
-use super::Inner;
+use super::{pending::Pass, Inner};
 use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
 use serde::de::DeserializeOwned;
 use std::{
     fs,
-    future::Future,
     hash::Hash,
     path::Path,
     sync::{
@@ -21,22 +20,6 @@ pub(crate) struct WatchTask {
     task: JoinHandle<()>,
     done: parking_lot::Mutex<mpsc::Receiver<()>>,
 }
-impl WatchTask {
-    pub(crate) fn spawn(work: impl Future<Output = ()> + Send + 'static) -> Self {
-        let (guard, done) = mpsc::channel::<()>();
-        let task = TOKIO_RUNTIME.spawn(async move {
-            let _guard = guard;
-            work.await;
-        });
-        Self {
-            task,
-            done: parking_lot::Mutex::new(done),
-        }
-    }
-    pub(crate) fn stopped(&self) -> bool {
-        self.task.is_finished()
-    }
-}
 impl Drop for WatchTask {
     fn drop(&mut self) {
         self.task.abort();
@@ -44,48 +27,88 @@ impl Drop for WatchTask {
     }
 }
 
-pub(super) fn start<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static>(
-    shared: Arc<Inner<I, T>>,
-    interval: Duration,
+pub(super) fn start<
+    K: Eq + Hash + Send + Sync + 'static,
+    I: Hash + Eq + Send + Sync + 'static,
+    T: DeserializeOwned + Send + Sync + 'static,
+>(
+    shared: Arc<Inner<K, I, T>>,
     wait: bool,
 ) -> Result<WatchTask, String> {
     let (ready, initial) = mpsc::channel();
-    let task = WatchTask::spawn(async move {
-        let wake = shared.wake.clone();
+    let (done, exited) = mpsc::channel();
+    let worker = WorkerExit { shared, _done: done };
+    let task = TOKIO_RUNTIME.spawn(async move {
+        let worker = worker;
+        let shared = &worker.shared;
         let rescan = Arc::new(AtomicBool::new(false));
         let mut watcher = None;
         let mut ready = Some(ready);
         loop {
-            let delay = block_in_place(|| {
+            let pass = block_in_place(|| {
                 let force = rescan.swap(false, Ordering::AcqRel);
                 if force || watcher.is_none() {
-                    watcher = watch_file(&shared.path, wake.clone(), rescan.clone(), None).ok();
+                    watcher = watch_file(&shared.path, shared.wake.clone(), rescan.clone()).ok();
                 }
                 let mut file = shared.file.lock();
-                if shared.sync_pass(&mut file, force) {
-                    Duration::from_millis(100)
-                } else {
-                    interval
-                }
+                shared.sync_pass(&mut file, force)
             });
             if let Some(tx) = ready.take() {
                 let _ = tx.send(());
             }
-            let _ = tokio::time::timeout(delay, wake.notified()).await;
+            let delay = match pass {
+                Pass::More => {
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                Pass::Busy => Duration::from_millis(100),
+                Pass::Idle => shared.options.check_interval,
+            };
+            let _ = tokio::time::timeout(delay, shared.wake.notified()).await;
         }
     });
+    let task = WatchTask {
+        task,
+        done: parking_lot::Mutex::new(exited),
+    };
     if wait {
         wait_for(&initial).map_err(|e| e.to_string())?;
     }
     Ok(task)
 }
 
-pub(crate) fn watch_file(
-    path: &Path,
-    wake: Arc<Notify>,
-    failed: Arc<AtomicBool>,
-    file_event: Option<Arc<AtomicBool>>,
-) -> notify::Result<notify::RecommendedWatcher> {
+pub(super) fn wait_for<T>(receiver: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvError> {
+    blocking_wait(|| receiver.recv())
+}
+
+/// Synchronous callers may themselves be running on a Tokio worker.
+pub(super) fn blocking_wait<T>(wait: impl FnOnce() -> T) -> T {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        block_in_place(wait)
+    } else {
+        wait()
+    }
+}
+
+struct WorkerExit<K, I, T> {
+    shared: Arc<Inner<K, I, T>>,
+    _done: mpsc::Sender<()>,
+}
+
+impl<K, I, T> Drop for WorkerExit<K, I, T> {
+    fn drop(&mut self) {
+        let mut progress = self.shared.progress.lock();
+        progress.stopped = true;
+        let pending = std::mem::take(&mut progress.pending);
+        drop(progress);
+        self.shared.updated.notify_all();
+        drop(pending);
+    }
+}
+
+fn watch_file(path: &Path, wake: Arc<Notify>, failed: Arc<AtomicBool>) -> notify::Result<notify::RecommendedWatcher> {
     use notify::Watcher;
     let parent = path.parent().expect("absolute file path");
     fs::create_dir_all(parent)?;
@@ -99,22 +122,8 @@ pub(crate) fn watch_file(
             }
             _ => failed.store(true, Ordering::Release),
         }
-        if let Some(flag) = &file_event {
-            flag.store(true, Ordering::Release);
-        }
         wake.notify_one();
     })?;
     watcher.watch(parent, notify::RecursiveMode::NonRecursive)?;
     Ok(watcher)
-}
-
-/// Synchronous callers may themselves be running on a Tokio worker.
-pub(super) fn wait_for<T>(receiver: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvError> {
-    if tokio::runtime::Handle::try_current()
-        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
-    {
-        block_in_place(|| receiver.recv())
-    } else {
-        receiver.recv()
-    }
 }

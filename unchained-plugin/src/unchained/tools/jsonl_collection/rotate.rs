@@ -1,15 +1,256 @@
 use super::{
-    file::{ends_with_newline, open_data_file, FileIdentity},
-    JsonlCollection, JsonlEntry,
+    file::{
+        copy_bytes, ends_with_newline, open_append, open_data_file, open_lock, sync_parent, sync_replacement,
+        FileIdentity,
+    },
+    has_lock_suffix, FileStamp, Inner, JsonlCollection, JsonlEntry, RecordPosition,
 };
 use serde::de::DeserializeOwned;
 use std::{
+    collections::HashMap,
     fs::File,
     hash::Hash,
-    io::{self, BufReader, Read, Write},
-    path::Path,
+    io::{self, BufReader, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
+
+/// Capacity recovery for queued inserts. Only confirmed records can be archived.
+pub struct RotationPolicy<T> {
+    /// Destination for both recovery passes.
+    pub archive: std::path::PathBuf,
+    /// Select records to archive first.
+    pub expired: fn(&T) -> bool,
+    /// If the queue still will not fit, archive a prefix of at least this many
+    /// records, or the number of pending inserts that need to append if larger.
+    pub minimum_prefix: usize,
+}
+
+impl<K: Eq + Hash, I: Eq + Hash, T: DeserializeOwned> JsonlCollection<K, I, T> {
+    /// Move matching entries to `destination` in file order and return the number moved.
+    /// `predicate` sees current source positions; for example, `|e| e.metadata.line_index < 1000`.
+    /// Do not call back into the collection from the predicate.
+    ///
+    /// An existing destination must be a regular JSONL file. Its bytes are preserved and
+    /// the moved records are appended, inserting a separating LF if needed. Archive size
+    /// is independent of the source limits. No matches leave both data files unchanged.
+    /// Only confirmed records can be rotated. Wait on insert receipts to include pending records.
+    /// On success, source positions and the index reflect the remaining records.
+    ///
+    /// Uses both sidecar locks; contention returns [`RotateError::Rejected`]. Each file
+    /// is replaced atomically, destination first. An interruption between replacements
+    /// can leave duplicates; reconcile before retrying [`RotateError::Archived`].
+    pub fn rotate(
+        &self,
+        destination: impl AsRef<Path>,
+        mut predicate: impl FnMut(&JsonlEntry<T>) -> bool,
+    ) -> Result<usize, RotateError> {
+        let data = &self.inner;
+        let dest = rotation_destination(&data.path, destination.as_ref())?;
+        let source_lock = super::file::try_lock(&data.path)?;
+        let mut stamp = data.file.lock();
+        data.refresh(&mut stamp, false).map_err(io::Error::other)?;
+        let selected = data
+            .state
+            .read()
+            .confirmed
+            .entries
+            .iter()
+            .filter(|e| predicate(e))
+            .map(|e| e.metadata)
+            .collect();
+        data.rotate_selected(&mut stamp, &source_lock, &dest, selected, false)
+    }
+}
+
+impl<K: Eq + Hash, I: Eq + Hash, T: DeserializeOwned> Inner<K, I, T> {
+    pub(super) fn recover_capacity(
+        &self,
+        stamp: &mut FileStamp,
+        source_lock: &File,
+        policy: &RotationPolicy<T>,
+    ) -> Result<(), RotateError> {
+        let state = self.state.read();
+        let live = state.confirmed.entries.as_slice();
+        let fits = |rows, size, (count, bytes): (usize, u64)| {
+            count <= self.options.max_entries.saturating_sub(rows)
+                && bytes <= self.options.max_file_bytes.saturating_sub(size)
+        };
+        // The projected tail includes all inserts and the separator after an unterminated file.
+        let pending = state.pending.entries.as_slice();
+        let last = pending.last().expect("rotation requires a pending insert").metadata;
+        if super::pending::check(self.options, last).is_ok() {
+            return Ok(());
+        }
+        let live_bytes = pending[0].metadata.byte_offset;
+        let mut demand = (pending.len(), last.byte_offset + last.byte_length - live_bytes);
+        let mut queued = HashMap::new();
+        if let Some(key) = self.policy.key {
+            for row in pending {
+                let bytes = row.metadata.byte_length;
+                if bytes <= self.options.max_file_bytes {
+                    queued.entry(key(&row.value)).or_insert(bytes);
+                }
+            }
+            let missing = queued
+                .iter()
+                .filter(|(id, _)| !state.by_key.contains_key(*id))
+                .fold((0, 0), |(count, bytes), (_, len)| (count + 1, bytes + len));
+            if fits(live.len(), live_bytes, missing) {
+                return Ok(());
+            }
+        }
+        let (expired, retained): (Vec<_>, Vec<_>) = live.iter().partition(|e| (policy.expired)(&e.value));
+        let mut append_if_removed = HashMap::new();
+        if let Some(key) = self.policy.key {
+            // A key becomes an append only when the prefix removes its last surviving copy.
+            for row in retained.iter().rev() {
+                if let Some(bytes) = queued.remove(&key(&row.value)) {
+                    append_if_removed.insert(row.metadata.line_index, bytes);
+                    if queued.is_empty() {
+                        break;
+                    }
+                }
+            }
+            demand = (queued.len(), queued.values().sum());
+        }
+        let mut prefix = 0;
+        let mut bytes = retained.iter().map(|e| e.metadata.byte_length).sum::<u64>();
+        loop {
+            let rest = &retained[prefix..];
+            let separator =
+                stamp.needs_separator() && rest.last().is_some_and(|e| e.metadata.line_index + 1 == live.len());
+            let required = policy.minimum_prefix.max(demand.0).min(retained.len());
+            if fits(rest.len(), bytes + u64::from(separator), demand) && (prefix == 0 || required <= prefix) {
+                break;
+            }
+            if required <= prefix {
+                return Ok(());
+            }
+            for row in &retained[prefix..required] {
+                bytes -= row.metadata.byte_length;
+                if let Some(len) = append_if_removed.get(&row.metadata.line_index) {
+                    demand.0 += 1;
+                    demand.1 += len;
+                }
+            }
+            prefix = required;
+        }
+        let selected = expired
+            .into_iter()
+            .chain(retained.into_iter().take(prefix))
+            .map(|e| e.metadata)
+            .collect::<Vec<_>>();
+        if let Some(error) = &state.rotation_error {
+            return Err(io::Error::other(error.clone()).into());
+        }
+        drop(state);
+        let dest = rotation_destination(&self.path, &policy.archive)?;
+        self.rotate_selected(stamp, source_lock, &dest, selected, true)?;
+        if prefix != 0 {
+            log::warn!(
+                "Archived the first {prefix} unexpired records from {} to make room",
+                self.path.display()
+            );
+        }
+        Ok(())
+    }
+
+    fn rotate_selected(
+        &self,
+        stamp: &mut FileStamp,
+        source_lock: &File,
+        dest: &Path,
+        mut selected: Vec<RecordPosition>,
+        require_append: bool,
+    ) -> Result<usize, RotateError> {
+        let source = &self.path;
+        if selected.is_empty() {
+            return Ok(0);
+        }
+
+        if require_append {
+            // Probe without creating a file. Close the handle before replacing it.
+            drop(open_append(source, false)?);
+        }
+
+        let dest_lock = open_lock(dest)?;
+        if FileIdentity::of(source_lock, &source_lock.metadata()?)?
+            == FileIdentity::of(&dest_lock, &dest_lock.metadata()?)?
+        {
+            return Err(io::Error::other("source and destination use the same sidecar").into());
+        }
+        dest_lock.try_lock().map_err(io::Error::from)?;
+        let source_parent = source.parent().unwrap();
+        let dest_parent = dest.parent().unwrap();
+        let input = File::open(source)?;
+        let source_meta = input.metadata()?;
+        let mut archive = NamedTempFile::new_in(dest_parent)?;
+        let archive_meta = if let Some(mut old) = open_data_file(dest)? {
+            let meta = old.metadata()?;
+            if FileIdentity::of(&input, &source_meta)? == FileIdentity::of(&old, &meta)? {
+                return Err(io::Error::other("source and destination refer to the same file").into());
+            }
+            let end = io::copy(&mut old, &mut archive)?;
+            if !ends_with_newline(&mut old, end)? {
+                archive.write_all(b"\n")?;
+            }
+            Some(meta)
+        } else {
+            None
+        };
+        let mut input = BufReader::new(input);
+        // Keep archive order (expired, then prefix); partition the source in file order.
+        let mut offset = 0;
+        for pos in &selected {
+            // The previous selected row reached EOF without a newline.
+            if offset == source_meta.len() && stamp.needs_separator() {
+                archive.write_all(b"\n")?;
+            }
+            if offset != pos.byte_offset {
+                input.seek(SeekFrom::Start(pos.byte_offset))?;
+            }
+            copy_bytes(&mut input, &mut archive, pos.byte_length)?;
+            offset = pos.byte_offset + pos.byte_length;
+        }
+        selected.sort_unstable_by_key(|pos| pos.line_index);
+        let mut retained = NamedTempFile::new_in(source_parent)?;
+        super::file::copy_with_edits(
+            &mut input,
+            &mut retained,
+            source_meta.len(),
+            selected.iter().map(|&pos| (pos, &[][..])),
+        )?;
+        drop(input);
+        sync_replacement(archive.as_file(), archive_meta.as_ref())?;
+        sync_replacement(retained.as_file(), Some(&source_meta))?;
+        if require_append {
+            // The same mode can grant different access on the replacement inode.
+            drop(open_append(retained.path(), false)?);
+        }
+        archive.persist(dest).map_err(|e| e.error)?;
+        let finish = || -> Result<(), RotateError> {
+            sync_parent(dest_parent).map_err(RotateError::Archived)?;
+            #[cfg(test)]
+            if self
+                .fail_remove_after_archive
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(RotateError::Archived(io::Error::other(
+                    "injected source replacement failure",
+                )));
+            }
+            retained.persist(source).map_err(|e| RotateError::Archived(e.error))?;
+            self.refresh(stamp, true)
+                .map_err(|e| RotateError::Moved(io::Error::other(e)))?;
+            sync_parent(source_parent).map_err(RotateError::Moved)
+        };
+        finish().inspect_err(|error| {
+            self.state.write().rotation_error = Some(format!("automatic rotation disabled: {error}"));
+        })?;
+        Ok(selected.len())
+    }
+}
 
 /// Which files were published before a rotation failed.
 #[derive(Debug)]
@@ -38,83 +279,14 @@ impl From<io::Error> for RotateError {
     }
 }
 
-pub(super) fn rotate<I: Eq + Hash, T: DeserializeOwned>(
-    collection: &JsonlCollection<I, T>,
-    destination: &Path,
-    mut predicate: impl FnMut(&JsonlEntry<T>) -> bool,
-) -> Result<usize, RotateError> {
-    let source = &collection.inner.path;
+fn rotation_destination(source: &Path, destination: &Path) -> io::Result<PathBuf> {
     let dest = std::path::absolute(destination)?;
     for path in [source, &dest] {
-        if path.file_name().is_none() || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lock")) {
-            return Err(io::Error::other("expected a data file, not a directory or sidecar path").into());
+        if path.file_name().is_none_or(has_lock_suffix) {
+            return Err(io::Error::other(
+                "expected a data file, not a directory or sidecar path",
+            ));
         }
     }
-    let _source_lock = super::file::try_lock(source)?;
-    let mut stamp = collection.inner.file.lock();
-    collection.inner.refresh(&mut stamp, false).map_err(io::Error::other)?;
-    let selected: Vec<_> = collection
-        .inner
-        .state
-        .read()
-        .snapshot
-        .entries()
-        .iter()
-        .filter(|e| !e.pending && predicate(e))
-        .map(|e| e.metadata)
-        .collect();
-    if selected.is_empty() {
-        return Ok(0);
-    }
-
-    let _dest_lock = super::file::try_lock(&dest)?;
-    let source_parent = source.parent().unwrap();
-    let dest_parent = dest.parent().unwrap();
-    let input = File::open(source)?;
-    let mut archive = NamedTempFile::new_in(dest_parent)?;
-    if let Some(mut old) = open_data_file(&dest)? {
-        if FileIdentity::of(&input, &input.metadata()?)? == FileIdentity::of(&old, &old.metadata()?)? {
-            return Err(io::Error::other("source and destination refer to the same file").into());
-        }
-        let end = io::copy(&mut old, &mut archive)?;
-        if !ends_with_newline(&mut old, end)? {
-            archive.write_all(b"\n")?;
-        }
-    }
-    let mut input = BufReader::new(input);
-    let mut retained = NamedTempFile::new_in(source_parent)?;
-    let mut offset = 0;
-    for pos in &selected {
-        copy_bytes(&mut input, &mut retained, pos.byte_offset - offset)?;
-        copy_bytes(&mut input, &mut archive, pos.byte_length)?;
-        offset = pos.byte_offset + pos.byte_length;
-    }
-    io::copy(&mut input, &mut retained)?;
-    drop(input);
-    archive.as_file().sync_all()?;
-    retained.as_file().sync_all()?;
-    archive.persist(&dest).map_err(|e| e.error)?;
-    sync_parent(dest_parent).map_err(RotateError::Archived)?;
-    retained.persist(source).map_err(|e| RotateError::Archived(e.error))?;
-    collection
-        .inner
-        .refresh(&mut stamp, true)
-        .map_err(|e| RotateError::Moved(io::Error::other(e)))?;
-    sync_parent(source_parent).map_err(RotateError::Moved)?;
-    Ok(selected.len())
-}
-
-fn copy_bytes(input: &mut impl Read, output: &mut impl Write, len: u64) -> io::Result<()> {
-    if io::copy(&mut input.take(len), output)? != len {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    Ok(())
-}
-
-fn sync_parent(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    File::open(path)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
+    Ok(dest)
 }

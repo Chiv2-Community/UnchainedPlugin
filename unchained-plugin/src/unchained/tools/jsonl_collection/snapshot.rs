@@ -1,6 +1,6 @@
 use itertools::Itertools;
 use std::{
-    collections::{hash_map::Entry, HashMap},
+    collections::{hash_map::Entry, HashMap, VecDeque},
     hash::Hash,
 };
 /// Zero-based coordinates in the current file; length includes any line ending.
@@ -24,40 +24,39 @@ pub struct JsonlEntry<T> {
     pub metadata: RecordPosition,
 }
 
-/// Ordered records with a duplicate-preserving secondary index.
-pub struct Snapshot<I, T> {
-    entries: Vec<JsonlEntry<T>>,
-    by_index: HashMap<I, Vec<usize>>,
+/// Read-only view in file order. Observers see only confirmed records.
+pub struct Snapshot<'a, K, I, T> {
+    pub(super) by_key: &'a HashMap<K, usize>,
+    pub(super) confirmed: &'a Rows<I, T>,
+    pub(super) pending: Option<&'a Rows<I, T>>,
 }
-impl<I, T> Default for Snapshot<I, T> {
-    fn default() -> Self {
-        Self {
-            entries: Vec::new(),
-            by_index: HashMap::new(),
-        }
+impl<K: Eq + Hash, I: Eq + Hash, T> Snapshot<'_, K, I, T> {
+    /// First confirmed row with this primary key in the current file.
+    pub fn confirmed_by_key(&self, key: &K) -> Option<&JsonlEntry<T>> {
+        self.by_key.get(key).map(|&i| &self.confirmed.entries[i])
     }
-}
-impl<I: Eq + Hash, T> Snapshot<I, T> {
-    /// Borrow every entry in file order.
-    pub fn entries(&self) -> &[JsonlEntry<T>] {
-        &self.entries
+
+    /// Iterate over confirmed records followed by locally queued inserts.
+    pub fn entries(&self) -> impl DoubleEndedIterator<Item = &JsonlEntry<T>> {
+        self.confirmed
+            .entries
+            .iter()
+            .chain(self.pending.into_iter().flat_map(|rows| &rows.entries))
     }
     /// Borrow only entries with this index value, in file order.
-    pub fn matching(&self, index: &I) -> impl DoubleEndedIterator<Item = &JsonlEntry<T>> {
-        self.by_index
-            .get(index)
-            .into_iter()
-            .flatten()
-            .map(|&n| &self.entries[n])
+    pub fn matching<'a>(&'a self, index: &I) -> impl DoubleEndedIterator<Item = &'a JsonlEntry<T>> {
+        self.confirmed
+            .matching(index)
+            .chain(self.pending.map(|rows| rows.matching(index)).into_iter().flatten())
     }
     /// Values newly present in a replacement, in incoming order. Identity is
     /// caller-defined; each previous occurrence accounts for one incoming occurrence.
-    pub fn additions<'a, K: Eq + Hash + 'a>(
+    pub fn additions<'a, Id: Eq + Hash + 'a>(
         &'a self,
         incoming: impl Iterator<Item = &'a T> + 'a,
-        identity: impl Fn(&'a T) -> K + 'a,
+        identity: impl Fn(&'a T) -> Id + 'a,
     ) -> impl Iterator<Item = &'a T> + 'a {
-        let mut counts = self.entries.iter().counts_by(|entry| identity(&entry.value));
+        let mut counts = self.entries().counts_by(|entry| identity(&entry.value));
         incoming.filter(move |value| match counts.get_mut(&identity(value)) {
             Some(n) if *n > 0 => {
                 *n -= 1;
@@ -66,33 +65,75 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
             _ => true,
         })
     }
-    pub(super) fn extend(&mut self, entries: Vec<JsonlEntry<T>>, indexes: &super::Indexer<I, T>) {
-        for entry in entries {
-            self.push(entry, indexes);
+}
+
+pub(super) struct Rows<I, T> {
+    pub(super) entries: Vec<JsonlEntry<T>>,
+    by_index: HashMap<I, VecDeque<usize>>,
+    // Stable row numbers avoid reindexing the queue when a prefix completes.
+    base: usize,
+}
+impl<I, T> Default for Rows<I, T> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            by_index: HashMap::new(),
+            base: 0,
         }
     }
-    pub(super) fn push(&mut self, entry: JsonlEntry<T>, indexes: &super::Indexer<I, T>) {
-        let line = self.entries.len();
+}
+impl<I: Eq + Hash, T> Rows<I, T> {
+    pub(super) fn matching(&self, index: &I) -> impl DoubleEndedIterator<Item = &JsonlEntry<T>> {
+        self.by_index
+            .get(index)
+            .into_iter()
+            .flatten()
+            .map(|&n| &self.entries[n - self.base])
+    }
+    pub(super) fn push(&mut self, entry: JsonlEntry<T>, mut indexes: impl FnMut(&T, &mut dyn FnMut(I))) {
+        let line = self.base + self.entries.len();
         indexes(&entry.value, &mut |index| {
             let rows = self.by_index.entry(index).or_default();
-            if rows.last() != Some(&line) {
-                rows.push(line);
+            if rows.back() != Some(&line) {
+                rows.push_back(line);
             }
         });
         self.entries.push(entry);
     }
-    pub(super) fn detach_pending(&mut self, n: usize, indexes: &super::Indexer<I, T>) -> Vec<JsonlEntry<T>> {
-        let tail = self.entries.split_off(self.entries.len() - n);
-        for entry in tail.iter().rev() {
+    pub(super) fn rebase_pending(&mut self, mut last: Option<RecordPosition>, separator: bool) {
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            let pos = super::pending::position(last, i == 0 && separator, entry.metadata.byte_length);
+            // The pending tail is contiguous, so the remaining positions are already right.
+            if pos == entry.metadata {
+                break;
+            }
+            entry.metadata = pos;
+            last = Some(pos);
+        }
+    }
+    pub(super) fn discard_pending(&mut self, count: usize, indexes: &super::Indexer<I, T>) {
+        if count == 0 {
+            return;
+        }
+        if count == self.entries.len() {
+            self.entries.clear();
+            self.by_index.clear();
+            self.base = 0;
+            return;
+        }
+        for (line, entry) in self.entries.drain(..count).enumerate() {
+            let row = line + self.base;
             indexes(&entry.value, &mut |index| {
                 if let Entry::Occupied(mut bucket) = self.by_index.entry(index) {
-                    bucket.get_mut().pop_if(|line| *line == entry.metadata.line_index);
+                    if bucket.get().front() == Some(&row) {
+                        bucket.get_mut().pop_front();
+                    }
                     if bucket.get().is_empty() {
                         bucket.remove();
                     }
                 }
             });
         }
-        tail
+        self.base += count;
     }
 }

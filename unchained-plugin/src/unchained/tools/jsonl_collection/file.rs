@@ -1,5 +1,5 @@
 //! Incremental reads and sidecar-locked appends.
-use super::{CollectionOptions, InsertError, JsonlEntry, RecordPosition};
+use super::{CollectionOptions, InsertError, JsonlEntry, LoadChange, RecordPosition, Validator};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_jsonlines::BufReadExt;
 use std::{
@@ -70,17 +70,9 @@ pub(super) enum FileStamp {
         terminated: bool,
     },
 }
-pub(super) enum Update<T> {
-    Unchanged,
-    Append(Vec<JsonlEntry<T>>),
-    Replace(Vec<JsonlEntry<T>>),
-}
+type Update<T> = Option<(LoadChange, Vec<JsonlEntry<T>>)>;
 
 impl FileStamp {
-    pub(super) fn initial_load(&self) -> bool {
-        matches!(self, Self::Unloaded | Self::Rejected { initial_load: true, .. })
-    }
-
     pub(super) fn read_changes<T: DeserializeOwned>(
         &mut self,
         path: &Path,
@@ -89,6 +81,12 @@ impl FileStamp {
         full: bool,
         validate: fn(&mut T) -> Result<(), &'static str>,
     ) -> Result<Update<T>, String> {
+        let initial_load = matches!(self, Self::Unloaded | Self::Rejected { initial_load: true, .. });
+        let reload = if initial_load {
+            LoadChange::Initial
+        } else {
+            LoadChange::Replace
+        };
         let end = last.map_or(0, |p| p.byte_offset + p.byte_length);
         let count = last.map_or(0, |p| p.line_index + 1);
         let Some(mut file) = open_data_file(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))? else {
@@ -97,18 +95,13 @@ impl FileStamp {
                 return Err(format!("JSONL file {} disappeared; restore the file", path.display()));
             }
             *self = Self::Missing;
-            return Ok(if full {
-                Update::Replace(Vec::new())
-            } else {
-                Update::Unchanged
-            });
+            return Ok(full.then(|| (reload, Vec::new())));
         };
         let meta = file.metadata().map_err(|e| e.to_string())?;
         // Identity, size, timestamp and bytes must describe the same open file across rename-over.
         let id = FileIdentity::of(&file, &meta).map_err(|e| e.to_string())?;
         // Remember the observed identity even if decoding fails. A subsequent
         // replacement can reuse the identity of the last *valid* snapshot.
-        let initial_load = self.initial_load();
         let previous = std::mem::replace(self, Self::Rejected { id, initial_load });
         let modified_time = meta.modified().map_err(|e| e.to_string())?;
         let len = meta.len();
@@ -122,7 +115,7 @@ impl FileStamp {
             && matches!(previous, Self::Present { modified, .. } if modified == modified_time)
         {
             *self = previous;
-            return Ok(Update::Unchanged);
+            return Ok(None);
         }
         if same && len == 0 && (count != 0 || matches!(previous, Self::Rejected { .. })) {
             return Err("JSONL file cleared in place; restore or atomically replace it".into());
@@ -147,15 +140,18 @@ impl FileStamp {
         };
         // A bad tail may indicate an edited prefix. Retry from zero on the same handle.
         let update = match append.then(|| read(end, count)) {
-            Some(Ok(entries)) => Update::Append(entries),
-            _ => Update::Replace(read(0, 0).map_err(|e| format!("JSONL file {}: {e}", path.display()))?),
+            Some(Ok(entries)) => (LoadChange::Append, entries),
+            _ => (
+                reload,
+                read(0, 0).map_err(|e| format!("JSONL file {}: {e}", path.display()))?,
+            ),
         };
         *self = Self::Present {
             id,
             modified: modified_time,
             terminated,
         };
-        Ok(update)
+        Ok(Some(update))
     }
     pub(super) fn needs_separator(&self) -> bool {
         matches!(self, Self::Present { terminated: false, .. })
@@ -163,15 +159,43 @@ impl FileStamp {
 }
 
 pub(super) fn try_lock(path: &Path) -> io::Result<File> {
+    let lock = open_lock(path)?;
+    lock.try_lock()?;
+    Ok(lock)
+}
+
+pub(super) fn open_lock(path: &Path) -> io::Result<File> {
     // Atomic replacement changes the data file's identity. Keep its lock at a stable path.
-    let lock = OpenOptions::new()
+    OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path.with_added_extension("lock"))?;
-    lock.try_lock()?;
-    Ok(lock)
+        .open(path.with_added_extension("lock"))
+}
+
+pub(super) fn open_append(path: &Path, create: bool) -> io::Result<File> {
+    OpenOptions::new().append(true).create(create).open(path)
+}
+
+pub(super) fn sync_replacement(output: &File, original: Option<&fs::Metadata>) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(original) = original {
+        output.set_permissions(original.permissions())?;
+    }
+    // Windows Permissions only exposes read-only, which tempfile's persist
+    // clears with SetFileAttributesW. Keep the existing replacement behavior.
+    #[cfg(not(unix))]
+    let _ = original;
+    output.sync_all()
+}
+
+pub(super) fn sync_parent(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 /// Missing data is distinct from an invalid path or an unavailable parent directory.
 pub(super) fn open_data_file(path: &Path) -> io::Result<Option<File>> {
@@ -190,7 +214,46 @@ pub(super) fn ends_with_newline(file: &mut File, end: u64) -> io::Result<bool> {
     file.seek(SeekFrom::Start(end - 1))?;
     let mut byte = [0];
     file.read_exact(&mut byte)?;
-    Ok(byte == [b'\n'])
+    Ok(byte[0] == b'\n')
+}
+
+pub(super) fn copy_bytes(input: &mut impl Read, output: &mut impl io::Write, len: u64) -> io::Result<()> {
+    if io::copy(&mut input.take(len), output)? != len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
+/// Apply ordered replacements, copying the gaps verbatim. Empty replacements remove rows.
+/// Delay seeking over replaced bytes until a gap so adjacent changes cost one seek.
+pub(super) fn copy_with_edits<'a>(
+    input: &mut (impl Read + Seek),
+    output: &mut impl io::Write,
+    len: u64,
+    edits: impl IntoIterator<Item = (RecordPosition, &'a [u8])>,
+) -> io::Result<()> {
+    let mut from = 0;
+    // An empty edit at EOF copies the final untouched range through the same path.
+    for (start, len, bytes) in edits
+        .into_iter()
+        .map(|(pos, bytes)| (pos.byte_offset, pos.byte_length, bytes))
+        .chain(std::iter::once((len, 0, &[][..])))
+    {
+        let gap = start.checked_sub(from).ok_or(io::ErrorKind::InvalidData)?;
+        if gap != 0 {
+            input.seek(SeekFrom::Start(from))?;
+            copy_bytes(input, output, gap)?;
+        }
+        output.write_all(bytes)?;
+        from = start + len;
+    }
+    Ok(())
+}
+
+pub(super) fn decode<T: DeserializeOwned>(line: &[u8], validate: Validator<T>) -> Result<T, String> {
+    let mut value = serde_json::from_slice(line).map_err(|e| format!("invalid JSONL record: {e}"))?;
+    validate(&mut value)?;
+    Ok(value)
 }
 
 fn read_records<T: DeserializeOwned>(

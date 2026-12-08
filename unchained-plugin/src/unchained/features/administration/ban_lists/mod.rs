@@ -1,20 +1,34 @@
 //! Shared host-local account and IP bans. Admission performs no filesystem I/O.
 mod model;
 mod render;
-use crate::unchained::tools::jsonl_collection::{CollectionOptions, JsonlCollection, JsonlEntry, Snapshot};
+use crate::unchained::tools::jsonl_collection::{
+    CollectionOptions, JsonlCollection, JsonlEntry, LoadChange, Snapshot, WritePolicy,
+};
 use chrono::{DateTime, Utc};
 use model::{Ban, BanKey};
 use std::{collections::HashSet, net::IpAddr, path::PathBuf, time::Duration};
 
 pub const NAME: &str = "ban-list.jsonl";
-pub(super) type BanStore = JsonlCollection<BanKey, Ban>;
+pub(super) type BanStore = JsonlCollection<RecordId, BanKey, Ban>;
+type RecordId = (BanKey, DateTime<Utc>);
 
 pub(super) fn open(path: PathBuf, interval: Duration) -> Result<BanStore, String> {
     let options = CollectionOptions {
         check_interval: interval,
         ..Default::default()
     };
-    JsonlCollection::start(path, Ban::indexes, options, Ban::normalize, log_ban_changes, false)
+    JsonlCollection::start_with_policy(
+        path,
+        Ban::indexes,
+        options,
+        Ban::normalize,
+        log_ban_changes,
+        false,
+        WritePolicy {
+            key: Some(Ban::record_id),
+            rotation: None,
+        },
+    )
 }
 pub(super) fn denial_message(
     store: &BanStore,
@@ -41,15 +55,15 @@ pub(super) fn denial_message(
 #[cfg(test)]
 mod tests;
 
-fn log_ban_changes(old: &Snapshot<BanKey, Ban>, incoming: &[JsonlEntry<Ban>], replace: bool, startup: bool) {
+fn log_ban_changes(old: &Snapshot<RecordId, BanKey, Ban>, incoming: &[JsonlEntry<Ban>], change: LoadChange) {
     let bans = incoming.iter().map(|entry| &entry.value);
-    if startup {
-        let players = unique_player_count(bans);
-        sinfo!("Loaded {} ban records for {players} unique players", incoming.len());
-    } else if replace {
-        old.additions(bans, Ban::record_id).for_each(log_added);
-    } else {
-        bans.for_each(log_added);
+    match change {
+        LoadChange::Initial => {
+            let players = unique_player_count(bans);
+            sinfo!("Loaded {} ban records for {players} unique players", incoming.len());
+        }
+        LoadChange::Replace => old.additions(bans, Ban::record_id).for_each(log_added),
+        LoadChange::Append => bans.for_each(log_added),
     }
 }
 
