@@ -197,34 +197,26 @@ fn state_with(bans: impl IntoIterator<Item = Ban>) -> (tempfile::TempDir, BanSto
     (dir, store)
 }
 
-#[test_case(BanType::Account, "DEF", "192.0.2.1", false; "audit IP is not enforced")]
-#[test_case(BanType::Ip, "DEF", "::ffff:192.0.2.1", true; "mapped IP match")]
-#[test_case(BanType::Ip, "ABC", "192.0.2.9", false; "IP ban ignores account")]
-fn enforces_only_the_ban_target(kind: BanType, account: &str, ip: &str, expected: bool) {
-    let mut record = ban();
-    record.ban_type = kind;
-    record.reason = None;
-    let now = record.time_of_ban + TimeDelta::hours(1);
-    let (_dir, state) = state_with([record]);
-    assert_eq!(
-        denial_message(&state, Some(account), ip.parse().unwrap(), now).map(|ban| ban.is_some()),
-        Ok(expected)
-    );
-}
-
-#[test_case(Some("abc"), Some("You are banned from this server. Reason: Account ban"); "account takes precedence")]
-#[test_case(Some("DEF"), Some("You are banned from this server. Reason: IP ban"); "IP fallback")]
-#[test_case(None, Some("You are banned from this server. Reason: IP ban"); "no verified account")]
-fn returns_the_enforced_ban_reason(account: Option<&str>, expected: Option<&str>) {
+#[test_case(Some("abc"), "192.0.2.1", Some("Account ban"); "account takes precedence")]
+#[test_case(Some("DEF"), "192.0.2.1", Some("IP ban"); "IP fallback")]
+#[test_case(None, "::ffff:192.0.2.1", Some("IP ban"); "mapped peer IP without account")]
+#[test_case(None, "192.0.2.9", None; "account ban does not enforce audit IP")]
+#[test_case(Some("DEF"), "192.0.2.8", None; "IP ban does not enforce audit account")]
+fn returns_only_the_enforced_ban_reason(account: Option<&str>, ip: &str, expected: Option<&str>) {
     let mut account_ban = ban();
+    account_ban.offender.ip_address = Some("192.0.2.9".parse().unwrap());
     account_ban.reason = Some("Account ban".into());
     let mut ip_ban = ban();
+    ip_ban.offender.playfab_id = Some("DEF".into());
     ip_ban.ban_type = BanType::Ip;
     ip_ban.reason = Some("IP ban".into());
     let (_dir, state) = state_with([account_ban, ip_ban]);
 
-    let matched = denial_message(&state, account, "192.0.2.1".parse().unwrap(), Utc::now()).unwrap();
-    assert_eq!(matched.as_deref(), expected);
+    let matched = denial_message(&state, account, ip.parse().unwrap(), Utc::now()).unwrap();
+    assert_eq!(
+        matched,
+        expected.map(|reason| format!("You are banned from this server. Reason: {reason}"))
+    );
 }
 
 #[test]

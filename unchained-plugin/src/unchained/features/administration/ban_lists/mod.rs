@@ -32,14 +32,22 @@ impl BanStore {
     }
 
     pub fn unban_key(&self, key: BanKey, expired_by: Identity, reason: Option<String>) -> Result<(), String> {
-        self.unban(
-            key,
-            ForcedExpiration {
-                expired_by,
-                date: Utc::now(),
-                reason,
-            },
-        )
+        let mut expiration = ForcedExpiration {
+            expired_by,
+            date: Utc::now(),
+            reason,
+        };
+        expiration.normalize()?;
+        let ban_type = key.ban_type();
+        self.0
+            .update(key, move |ban| {
+                // Audit identities are indexed too; only unban the enforcement target.
+                (ban.ban_type == ban_type && ban.is_active(expiration.date)).then(|| Ban {
+                    forced_expiration: Some(expiration.clone()),
+                    ..ban.clone()
+                })
+            })
+            .map(drop)
     }
 
     #[cfg(feature = "cli_commands")]
@@ -64,22 +72,6 @@ impl BanStore {
 
     pub fn flush(&self, timeout: Duration) -> Result<(), String> {
         self.0.flush(timeout)
-    }
-
-    fn unban(&self, key: BanKey, mut expiration: ForcedExpiration) -> Result<(), String> {
-        expiration.normalize()?;
-        let ban_type = key.ban_type();
-        self.0
-            .update(key, move |ban| {
-                // The collection already matched the exact key, including audit identities.
-                if ban.ban_type != ban_type || !ban.is_active(expiration.date) {
-                    return None;
-                }
-                let mut ban = ban.clone();
-                ban.forced_expiration = Some(expiration.clone());
-                Some(ban)
-            })
-            .map(drop)
     }
 }
 
@@ -124,13 +116,15 @@ pub(super) fn denial_message(
                     // A retry can match a saved event under a different enforcement address.
                     let (subject, time) = e.value.record_id();
                     let saved = confirmed.entry(subject).or_insert_with_key(|subject| {
+                        let key = match subject {
+                            BanKey::Playfab(id) => BanKey::Playfab((*id).to_owned()),
+                            BanKey::Ip(ip) => BanKey::Ip(*ip),
+                        };
                         snapshot
-                            .matching(subject)
-                            .filter(|row| !row.pending)
-                            .filter_map(|row| {
-                                let (id, time) = row.value.record_id();
-                                (id == *subject).then_some(time)
-                            })
+                            .matching(&key)
+                            .take_while(|row| !row.pending)
+                            .filter(|row| row.value.subject() == *subject)
+                            .map(|row| row.value.time_of_ban)
                             .collect::<HashSet<_>>()
                     });
                     !saved.contains(&time)
@@ -194,16 +188,7 @@ fn log_ban_changes(old: &Snapshot<BanKey, Ban>, incoming: &[JsonlEntry<Ban>], re
 }
 
 fn unique_player_count<'a>(bans: impl Iterator<Item = &'a Ban>) -> usize {
-    let mut accounts = HashSet::new();
-    let mut addresses = HashSet::new();
-    for ban in bans {
-        if let Some(id) = ban.offender.playfab_id.as_deref() {
-            accounts.insert(id);
-        } else if let Some(ip) = ban.offender.ip_address {
-            addresses.insert(ip.to_canonical());
-        }
-    }
-    accounts.len() + addresses.len()
+    bans.map(Ban::subject).collect::<HashSet<_>>().len()
 }
 
 #[cfg(test)]

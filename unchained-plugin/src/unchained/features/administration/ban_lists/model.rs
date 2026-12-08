@@ -13,8 +13,8 @@ pub enum BanType {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum BanKey {
-    Playfab(String),
+pub enum BanKey<S = String> {
+    Playfab(S),
     Ip(IpAddr),
 }
 
@@ -105,12 +105,20 @@ impl Identity {
 }
 
 impl Ban {
-    /// Normalized bans have at least one index, with PlayFab first when present.
-    pub(super) fn record_id(&self) -> (BanKey, DateTime<Utc>) {
-        (
-            self.indexes().next().expect("validated ban has an offender"),
-            self.time_of_ban,
-        )
+    pub(super) fn subject(&self) -> BanKey<&str> {
+        match self.offender.playfab_id.as_deref() {
+            Some(id) => BanKey::Playfab(id),
+            None => BanKey::Ip(
+                self.offender
+                    .ip_address
+                    .expect("validated IP-only offender")
+                    .to_canonical(),
+            ),
+        }
+    }
+
+    pub(super) fn record_id(&self) -> (BanKey<&str>, DateTime<Utc>) {
+        (self.subject(), self.time_of_ban)
     }
     pub fn normalize(&mut self) -> Result<(), &'static str> {
         self.offender.normalize()?;
