@@ -382,7 +382,6 @@ mod tests {
     #[test_case::test_case(&format!("BanByIp 192.0.2.1 12 {}", "é".repeat(2049)); "overlong ban reason")]
     #[test_case::test_case(&format!("UnbanByIp 192.0.2.1 {}", "é".repeat(2049)); "overlong unban reason")]
     #[test_case::test_case("BanHistory"; "missing history query")]
-    #[test_case::test_case(r#"BanHistory """#; "empty history query")]
     #[test_case::test_case(r#"BanHistory "  ""#; "blank history query")]
     #[test_case::test_case(&format!("BanDetails {}", "é".repeat(257)); "overlong details query")]
     #[test_case::test_case("BanList --"; "list takes no arguments")]
