@@ -60,28 +60,10 @@ impl BanManager {
     }
 
     fn open_with_options(path: PathBuf, options: jsonl::CollectionOptions) -> Result<Self, String> {
-        const ARCHIVE_SUFFIX: &[u8] = b".archive.jsonl";
         let path = std::path::absolute(path).map_err(|error| error.to_string())?;
-        let filename = path.file_name().ok_or("Expected a ban-list filename")?;
-        if jsonl::has_lock_suffix(filename) {
-            return Err("Active ban-list filenames must not end in .lock".into());
-        }
-        let filename = filename.as_encoded_bytes();
-        if filename
-            .last_chunk::<{ ARCHIVE_SUFFIX.len() }>()
-            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(ARCHIVE_SUFFIX))
-        {
-            return Err("Active ban-list filenames must not end in .archive.jsonl".into());
-        }
-        let default_name =
-            filename == NAME.as_bytes() || (cfg!(windows) && filename.eq_ignore_ascii_case(NAME.as_bytes()));
         let policy = jsonl::WritePolicy {
             rotation: Some(jsonl::RotationPolicy {
-                archive: if default_name {
-                    path.with_file_name("ban-list.archive.jsonl")
-                } else {
-                    path.with_added_extension("custom.archive.jsonl")
-                },
+                archive: archive_path(&path)?,
                 expired: |ban: &Ban| ban.effective_expiration().is_some_and(|end| end <= Utc::now()),
                 minimum_prefix: MINIMUM_ARCHIVE_PREFIX,
             }),
@@ -154,6 +136,27 @@ impl Drop for BanManager {
             }
         }
     }
+}
+
+fn archive_path(path: &std::path::Path) -> Result<PathBuf, String> {
+    const ARCHIVE_SUFFIX: &[u8] = b".archive.jsonl";
+    let filename = path.file_name().ok_or("Expected a ban-list filename")?;
+    if jsonl::has_lock_suffix(filename) {
+        return Err("Active ban-list filenames must not end in .lock".into());
+    }
+    let filename = filename.as_encoded_bytes();
+    if filename
+        .last_chunk::<{ ARCHIVE_SUFFIX.len() }>()
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(ARCHIVE_SUFFIX))
+    {
+        return Err("Active ban-list filenames must not end in .archive.jsonl".into());
+    }
+    let default_name = filename == NAME.as_bytes() || (cfg!(windows) && filename.eq_ignore_ascii_case(NAME.as_bytes()));
+    Ok(if default_name {
+        path.with_file_name("ban-list.archive.jsonl")
+    } else {
+        path.with_added_extension("custom.archive.jsonl")
+    })
 }
 
 fn log_ban_changes(old: &Snapshot<RecordId, BanKey, Ban>, incoming: &[JsonlEntry<Ban>], change: LoadChange) {

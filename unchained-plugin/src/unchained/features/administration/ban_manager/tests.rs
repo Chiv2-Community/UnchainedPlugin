@@ -87,6 +87,18 @@ fn startup_counts_distinct_accounts_then_ip_only_offenders() {
     );
 }
 
+#[test]
+fn ip_only_event_key_uses_canonical_address_and_creation_time() {
+    let mut record = ban();
+    record.ban_type = BanType::Ip;
+    record.offender.playfab_id = None;
+    record.offender.ip_address = Some("::ffff:192.0.2.1".parse().unwrap());
+    assert_eq!(
+        record.record_id(),
+        (super::BanKey::Ip("192.0.2.1".parse().unwrap()), record.time_of_ban)
+    );
+}
+
 fn is_banned(manager: &BanManager, id: &str, now: DateTime<Utc>) -> Result<bool, String> {
     manager
         .denial_message(Some(id), std::net::Ipv4Addr::LOCALHOST.into(), now)
