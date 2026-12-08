@@ -41,19 +41,18 @@ unsafe fn server_admin_cmd(controller: *mut ATBLPlayerController, command: *cons
     }
 }
 
-unsafe fn execute(moderator: &APlayerController, command: AccountBanCommand, name: &str) -> Result<(), String> {
-    let (world, players) = if matches!(command, AccountBanCommand::UnbanById { .. }) {
-        (None, None)
-    } else {
-        // Like ListPlayers, use the invoking controller's world.
-        let world = unsafe { UWorld::from_ptr(moderator.base.GetWorld()) }.ok_or("Active world unavailable")?;
-        (Some(world), Some(unsafe { connected_players(world) }?))
-    };
+unsafe fn execute(controller: &APlayerController, command: AccountBanCommand, name: &str) -> Result<(), String> {
     let moderator_state =
-        unsafe { ATBLPlayerState::from_ptr(moderator.base.player_state) }.ok_or("Moderator identity unavailable")?;
-    let moderator = unsafe { player_identity(moderator_state, moderator) };
-    let kick = bans::with_manager(|manager| command.execute(manager, moderator, players.into_iter().flatten()))?;
-    if let (Some(kick), Some(world)) = (kick, world) {
+        unsafe { ATBLPlayerState::from_ptr(controller.base.player_state) }.ok_or("Moderator identity unavailable")?;
+    let moderator = unsafe { player_identity(moderator_state, controller) };
+    if matches!(command, AccountBanCommand::UnbanById { .. }) {
+        return bans::with_manager(|manager| command.execute(manager, moderator, []).map(drop));
+    }
+
+    let world = unsafe { UWorld::from_ptr(controller.base.GetWorld()) }.ok_or("Active world unavailable")?;
+    let players = unsafe { connected_players(world) }?;
+    let kick = bans::with_manager(|manager| command.execute(manager, moderator, players))?;
+    if let Some(kick) = kick {
         if !unsafe { kick_player(world, &kick) } {
             let player_name = kick.player_name.as_deref().unwrap_or("<unknown>");
             let playfab_id = kick.playfab_id.as_deref().unwrap_or("<unknown>");

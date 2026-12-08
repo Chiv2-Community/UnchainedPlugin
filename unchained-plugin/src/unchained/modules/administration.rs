@@ -487,13 +487,14 @@ mod tests {
             parse_account("BanById", "ABC permanent")
                 .execute(&manager, Identity::console(), [])
                 .unwrap();
-            parse_account("unbanbyid", "abc Appeal accepted")
+            let kick = parse_account("unbanbyid", "abc Appeal accepted")
                 .execute(
                     &manager,
                     moderator.clone(),
                     std::iter::from_fn(|| panic!("unban does not inspect connected players")),
                 )
                 .unwrap();
+            assert!(kick.is_none());
         }
         manager.flush(WAIT).unwrap();
         let ban = manager.get_latest_ban(&key).unwrap().unwrap();
