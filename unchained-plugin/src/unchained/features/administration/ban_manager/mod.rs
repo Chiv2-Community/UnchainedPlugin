@@ -33,10 +33,26 @@ impl BanManager {
         )
     }
 
+    /// Bans targeting this account or IP, regardless of expiration. Saved rows are
+    /// in file order, followed by queued bans in insertion order. Retries are omitted.
+    #[cfg_attr(not(test), allow(dead_code, reason = "Keyed ban history API"))]
+    pub fn get_bans(&self, key: &BanKey) -> Result<Vec<Ban>, String> {
+        self.0.read(|snapshot| bans_for_key(snapshot, key).cloned().collect())
+    }
+
+    /// Most recently created ban from the same rows as `get_bans`, active or not.
+    /// The later row wins ties. Returns `None` when the key has no bans.
+    #[cfg_attr(not(test), allow(dead_code, reason = "Keyed ban history API"))]
+    pub fn get_latest_ban(&self, key: &BanKey) -> Result<Option<Ban>, String> {
+        self.0
+            .read(|snapshot| bans_for_key(snapshot, key).max_by_key(|ban| ban.time_of_ban).cloned())
+    }
+
     /// Whether an active ban enforces this account or IP key at `now`.
     #[cfg_attr(not(test), allow(dead_code, reason = "Admission requests the denial reason instead"))]
     pub fn is_banned(&self, key: &BanKey, now: DateTime<Utc>) -> Result<bool, String> {
-        self.0.read(|snapshot| active_bans(snapshot, key, now).next().is_some())
+        self.0
+            .read(|snapshot| bans_for_key(snapshot, key).any(|ban| ban.is_active(now)))
     }
 
     /// `ip` must be the server-observed peer address, not a travel option.
@@ -49,7 +65,8 @@ impl BanManager {
         let account = playfab_id.map(BanKey::playfab).transpose()?;
         self.0.read(|snapshot| {
             account.into_iter().chain([BanKey::ip(ip)]).find_map(|key| {
-                active_bans(snapshot, &key, now)
+                bans_for_key(snapshot, &key)
+                    .filter(|ban| ban.is_active(now))
                     .max_by_key(|ban| ban.time_of_ban)
                     .map(|ban| render::denial_message(ban.reason.as_deref()))
             })
@@ -135,15 +152,11 @@ impl Drop for BanManager {
     }
 }
 
-fn active_bans<'a>(
-    snapshot: &'a Snapshot<RecordId, BanKey, Ban>,
-    key: &BanKey,
-    now: DateTime<Utc>,
-) -> impl Iterator<Item = &'a Ban> {
+fn bans_for_key<'a>(snapshot: &'a Snapshot<RecordId, BanKey, Ban>, key: &BanKey) -> impl Iterator<Item = &'a Ban> {
     let target = key.ban_type();
     snapshot
         .matching(key)
-        .filter(move |e| e.value.ban_type == target && e.value.is_active(now))
+        .filter(move |e| e.value.ban_type == target)
         // Only the first insert for an event can become a saved ban.
         .filter(|e| {
             !e.pending
