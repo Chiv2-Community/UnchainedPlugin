@@ -1,6 +1,6 @@
 use clap::{CommandFactory, Parser};
 use std::any::TypeId;
-use unchained_macros_core_impl::{chat_command, console_command};
+use unchained_macros_core_impl::game_command;
 
 mod unchained {
     pub mod commands {
@@ -8,25 +8,28 @@ mod unchained {
             pub args: fn() -> std::any::TypeId,
             pub console: bool,
             pub chat: bool,
-            pub rpc: bool,
-            pub role: Option<&'static str>,
+            pub rpc: Option<RpcRole>,
+        }
+        #[derive(Debug, PartialEq, Eq)]
+        pub enum RpcRole {
+            Inherit,
+            Required(&'static str),
         }
         inventory::collect!(CommandDeclaration);
     }
 }
 
-#[chat_command(role = "moderator")]
-#[console_command(name = "lookup", about = "Look up a player")]
+#[game_command(input = [chat, console], role = "moderator", name = "lookup", about = "Look up a player")]
 #[derive(Parser)]
 struct Lookup {
     player: String,
 }
 
-#[console_command(name = "local", rpc = false)]
+#[game_command(input = [console], name = "local", rpc = false)]
 #[derive(Parser)]
 struct Local {}
 
-#[chat_command(name = "message", rpc = true)]
+#[game_command(input = [chat], name = "message", rpc = true)]
 #[derive(Parser)]
 struct Message {}
 
@@ -41,12 +44,14 @@ fn declarations_preserve_clap_and_register_each_args_type_once() {
         declaration
     }
     let lookup = declaration::<Lookup>();
-    assert!(lookup.console && lookup.chat && lookup.rpc);
-    assert_eq!(lookup.role, Some("moderator"));
+    use unchained::commands::RpcRole;
+    assert!(lookup.console && lookup.chat);
+    assert_eq!(lookup.rpc, Some(RpcRole::Required("moderator")));
     assert_eq!(Lookup::command().get_name(), "lookup");
     assert_eq!(Lookup::parse_from(["lookup", "Ada"]).player, "Ada");
     let local = declaration::<Local>();
-    assert!(local.console && !local.chat && !local.rpc);
+    assert!(local.console && !local.chat && local.rpc.is_none());
     let message = declaration::<Message>();
-    assert!(!message.console && message.chat && message.rpc);
+    assert!(!message.console && message.chat);
+    assert_eq!(message.rpc, Some(RpcRole::Inherit));
 }
