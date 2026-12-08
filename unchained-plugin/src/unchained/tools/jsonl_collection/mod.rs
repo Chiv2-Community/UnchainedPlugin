@@ -371,7 +371,9 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
                     if replaced {
                         *snapshot = Snapshot::default();
                     }
-                    snapshot.extend(entries, &*self.indexes);
+                    for entry in entries {
+                        snapshot.push(entry, &*self.indexes);
+                    }
                 });
                 Ok(())
             }
