@@ -1,13 +1,16 @@
 //! Shared host-local account and IP bans. Admission performs no filesystem I/O.
 mod model;
 mod render;
-use crate::unchained::tools::jsonl_collection::{CollectionOptions, JsonlCollection, JsonlEntry, Snapshot};
+use crate::unchained::tools::jsonl_collection::{
+    CollectionOptions, JsonlCollection, JsonlEntry, Snapshot, WritePolicy,
+};
 use chrono::{DateTime, Utc};
 use model::{Ban, BanKey};
 use std::{collections::HashSet, net::IpAddr, path::PathBuf, time::Duration};
 
 pub const NAME: &str = "ban-list.jsonl";
-pub(super) type BanStore = JsonlCollection<BanKey, Ban>;
+pub(super) type BanStore = JsonlCollection<RecordId, BanKey, Ban>;
+type RecordId = (BanKey, DateTime<Utc>);
 
 pub(super) fn open(path: PathBuf, interval: Duration) -> Result<BanStore, String> {
     let options = CollectionOptions {
@@ -21,7 +24,10 @@ pub(super) fn open(path: PathBuf, interval: Duration) -> Result<BanStore, String
         Ban::normalize,
         log_ban_changes,
         false,
-        Default::default(),
+        WritePolicy {
+            key: Some(Ban::record_id),
+            rotation: None,
+        },
     )
 }
 pub(super) fn denial_message(
@@ -49,7 +55,7 @@ pub(super) fn denial_message(
 #[cfg(test)]
 mod tests;
 
-fn log_ban_changes(old: &Snapshot<BanKey, Ban>, incoming: &[JsonlEntry<Ban>], replace: bool, startup: bool) {
+fn log_ban_changes(old: &Snapshot<RecordId, BanKey, Ban>, incoming: &[JsonlEntry<Ban>], replace: bool, startup: bool) {
     let bans = incoming.iter().map(|entry| &entry.value);
     if startup {
         let players = unique_player_count(bans);

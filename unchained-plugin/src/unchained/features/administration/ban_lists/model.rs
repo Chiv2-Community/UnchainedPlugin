@@ -98,15 +98,10 @@ impl Identity {
 
 impl Ban {
     /// An unban changes forced_expiration, not the identity of the original record.
-    pub(super) fn record_id(&self) -> impl Eq + std::hash::Hash + '_ {
+    pub(super) fn record_id(&self) -> (BanKey, DateTime<Utc>) {
         (
-            self.ban_type,
+            self.indexes().next().expect("validated ban has an offender"),
             self.time_of_ban,
-            &self.offender,
-            &self.banned_by,
-            self.reason.as_deref(),
-            self.ban_duration.as_deref(),
-            self.expiration,
         )
     }
     pub fn normalize(&mut self) -> Result<(), &'static str> {

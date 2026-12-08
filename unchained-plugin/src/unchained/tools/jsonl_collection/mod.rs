@@ -42,7 +42,7 @@ use parking_lot::{Condvar, Mutex, RwLock};
 use serde::{de::DeserializeOwned, Serialize};
 pub use snapshot::{JsonlEntry, RecordPosition, Snapshot};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     ffi::OsStr,
     hash::Hash,
     path::{Path, PathBuf},
@@ -101,33 +101,36 @@ impl std::fmt::Display for InsertError {
 }
 impl std::error::Error for InsertError {}
 
-/// A live, indexed view of a JSONL file. Queries read memory; dropping it stops the watcher.
-pub struct JsonlCollection<I, T> {
-    inner: Arc<Inner<I, T>>,
+/// A live JSONL collection with a primary key `K`, secondary indexes `I`, and record value `V`.
+/// Unkeyed collections use `()` and keep duplicate inserts. Queries read memory.
+pub struct JsonlCollection<K, I, V> {
+    inner: Arc<Inner<K, I, V>>,
     _watch: watch::WatchTask,
 }
 
 /// Optional write policies for a watched collection.
-pub struct WritePolicy<T> {
+pub struct WritePolicy<K, T> {
     /// Archive policy for inserts that exceed the file's count or byte limit.
     /// If archive publication is unconfirmed, reconcile both files before reopening
     /// the collection to reenable automatic rotation.
     pub rotation: Option<RotationPolicy<T>>,
-    /// Treat an equivalent confirmed record as a successful insert. Equivalent
-    /// records must share at least one index. Only confirmed records can satisfy a receipt.
-    pub equivalent: Option<fn(&T, &T) -> bool>,
+    /// Stable primary key of a validated record. Inserts reuse the first confirmed row
+    /// with this key, independently of secondary indexes. Existing duplicate rows remain
+    /// readable. The key must survive serialization, and edits cannot change it.
+    /// `None` keeps plain append semantics.
+    pub key: Option<fn(&T) -> K>,
 }
 
-impl<T> Default for WritePolicy<T> {
+impl<K, T> Default for WritePolicy<K, T> {
     fn default() -> Self {
         Self {
             rotation: None,
-            equivalent: None,
+            key: None,
         }
     }
 }
 
-impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static> JsonlCollection<I, T> {
+impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static> JsonlCollection<(), I, T> {
     /// Open with default options and wait for the initial load attempt.
     pub fn open<V: IntoIterator<Item = I>>(
         path: impl AsRef<Path>,
@@ -154,9 +157,16 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             WritePolicy::default(),
         )
     }
+}
+impl<
+        K: Eq + Hash + Send + Sync + 'static,
+        I: Hash + Eq + Send + Sync + 'static,
+        T: DeserializeOwned + Send + Sync + 'static,
+    > JsonlCollection<K, I, T>
+{
     /// Run related lookups against the same validated snapshot without filesystem I/O.
     /// The callback holds a read lock; do not call back into this collection.
-    pub fn read<R>(&self, f: impl FnOnce(&Snapshot<I, T>) -> R) -> Result<R, String> {
+    pub fn read<R>(&self, f: impl FnOnce(&Snapshot<K, I, T>) -> R) -> Result<R, String> {
         let state = self.inner.state.read();
         let progress = self.inner.progress.lock();
         if progress.stopped {
@@ -167,6 +177,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         }
         drop(progress);
         Ok(f(&Snapshot {
+            by_key: &state.by_key,
             confirmed: &state.confirmed,
             pending: Some(&state.pending),
         }))
@@ -201,7 +212,12 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         })
     }
 }
-impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Clone + Send + Sync + 'static> JsonlCollection<I, T> {
+impl<
+        K: Eq + Hash + Send + Sync + 'static,
+        I: Hash + Eq + Send + Sync + 'static,
+        T: DeserializeOwned + Clone + Send + Sync + 'static,
+    > JsonlCollection<K, I, T>
+{
     /// Return an owned entry by zero-based line number, or `None` if out of range.
     pub fn get_by_line(&self, n: usize) -> Result<Option<JsonlEntry<T>>, String> {
         self.read(|s| {
@@ -246,7 +262,12 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Clone + Send + 
     }
 }
 
-impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + 'static> JsonlCollection<I, T> {
+impl<
+        K: Eq + Hash + Send + Sync + 'static,
+        I: Hash + Eq + Send + Sync + 'static,
+        T: DeserializeOwned + Send + Sync + 'static,
+    > JsonlCollection<K, I, T>
+{
     /// Start a watched collection with record validation, a load observer, and write policies.
     /// If `wait` is true, wait for the first load attempt, even if the file cannot be read.
     /// Callbacks must not call back into this collection.
@@ -255,9 +276,9 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
         indexes: impl Fn(&T) -> V + Send + Sync + 'static,
         options: CollectionOptions,
         validate: Validator<T>,
-        observe: Observer<I, T>,
+        observe: Observer<K, I, T>,
         wait: bool,
-        policy: WritePolicy<T>,
+        policy: WritePolicy<K, T>,
     ) -> Result<Self, String> {
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
         if path.file_name().is_none() || options.check_interval.is_zero() {
@@ -284,6 +305,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             state: RwLock::new(CollectionState {
                 rotation_error: None,
                 needs_separator: false,
+                by_key: HashMap::new(),
                 confirmed: Rows::default(),
                 pending: Rows::default(),
             }),
@@ -296,9 +318,10 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
 type Indexer<I, T> = dyn Fn(&T, &mut dyn FnMut(I)) + Send + Sync;
 type Validator<T> = fn(&mut T) -> Result<(), &'static str>;
 // Previous snapshot, incoming records, replacement (rather than append), initial load.
-type Observer<I, T> = fn(&Snapshot<I, T>, &[JsonlEntry<T>], bool, bool);
+type Observer<K, I, T> = fn(&Snapshot<K, I, T>, &[JsonlEntry<T>], bool, bool);
 /// Retain the last published snapshot for reconciliation while a load error blocks reads.
-struct CollectionState<I, T> {
+struct CollectionState<K, I, T> {
+    by_key: HashMap<K, usize>,
     confirmed: Rows<I, T>,
     pending: Rows<I, T>,
     rotation_error: Option<String>,
@@ -307,29 +330,29 @@ struct CollectionState<I, T> {
 
 // Lock after state when both are needed. Never held across callbacks or I/O.
 // Each operation owns its receipt. Stopping the worker disconnects them all.
-struct Progress<I, T> {
+struct Progress<K, I, T> {
     load_error: Option<String>,
     write_error: Option<String>,
-    pending: VecDeque<Arc<Pending<I, T>>>,
+    pending: VecDeque<Arc<Pending<K, I, T>>>,
     stopped: bool,
 }
 
-struct Inner<I, T> {
+struct Inner<K, I, T> {
     path: PathBuf,
     indexes: Box<Indexer<I, T>>,
     validate: Validator<T>,
-    observe: Observer<I, T>,
+    observe: Observer<K, I, T>,
     wake: Arc<tokio::sync::Notify>,
     file: Mutex<FileStamp>,
     options: CollectionOptions,
-    policy: WritePolicy<T>,
-    progress: Mutex<Progress<I, T>>,
+    policy: WritePolicy<K, T>,
+    progress: Mutex<Progress<K, I, T>>,
     updated: Condvar,
-    state: RwLock<CollectionState<I, T>>,
+    state: RwLock<CollectionState<K, I, T>>,
     #[cfg(test)]
     fail_remove_after_archive: std::sync::atomic::AtomicBool,
 }
-impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
+impl<K: Eq + Hash, I: Eq + Hash, T: DeserializeOwned> Inner<K, I, T> {
     fn last_position(&self) -> Option<RecordPosition> {
         self.state.read().confirmed.entries.last().map(|e| e.metadata)
     }
@@ -356,6 +379,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
             Ok(file::Update::Replace(entries) | file::Update::Append(entries)) => {
                 (self.observe)(
                     &Snapshot {
+                        by_key: &state.by_key,
                         confirmed: &state.confirmed,
                         pending: None,
                     },
@@ -365,8 +389,15 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
                 );
                 if replaced {
                     state.confirmed = Rows::default();
+                    state.by_key.clear();
                 }
                 for entry in entries {
+                    if let Some(key) = self.policy.key {
+                        state
+                            .by_key
+                            .entry(key(&entry.value))
+                            .or_insert(entry.metadata.line_index);
+                    }
                     state.confirmed.push(entry, &*self.indexes);
                 }
                 Ok(())

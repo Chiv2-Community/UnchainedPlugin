@@ -3,9 +3,7 @@ use super::{
         copy_bytes, ends_with_newline, open_append, open_data_file, open_lock, sync_parent, sync_replacement,
         FileIdentity,
     },
-    has_lock_suffix,
-    pending::Pending,
-    CollectionState, FileStamp, Inner, JsonlCollection, JsonlEntry, RecordPosition,
+    has_lock_suffix, FileStamp, Inner, JsonlCollection, JsonlEntry, RecordPosition,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -28,7 +26,7 @@ pub struct RotationPolicy<T> {
     pub minimum_prefix: usize,
 }
 
-impl<I: Eq + Hash, T: DeserializeOwned> JsonlCollection<I, T> {
+impl<K: Eq + Hash, I: Eq + Hash, T: DeserializeOwned> JsonlCollection<K, I, T> {
     /// Move matching entries to `destination` in file order and return the number moved.
     /// `predicate` sees current source positions; for example, `|e| e.metadata.line_index < 1000`.
     /// Do not call back into the collection from the predicate.
@@ -65,105 +63,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> JsonlCollection<I, T> {
     }
 }
 
-// Precompute which records can satisfy each queued insert. Prefix trials then replay
-// only the FIFO append decisions, without calling the indexer or equivalence predicate.
-#[derive(Default)]
-struct PlannedInsert {
-    bytes: u64,
-    has_live_match: bool,
-    last_unexpired: Option<usize>,
-    predecessors: Vec<usize>,
-}
-
-fn append_demand(plan: &[PlannedInsert], first_retained: Option<usize>) -> (usize, u64) {
-    let mut appended = Vec::with_capacity(plan.len());
-    let (mut count, mut bytes) = (0, 0);
-    for insert in plan {
-        let live_match = match first_retained {
-            None => insert.has_live_match,
-            Some(first) => insert.last_unexpired.is_some_and(|last| last >= first),
-        };
-        let append = !live_match && !insert.predecessors.iter().any(|&i| appended[i]);
-        appended.push(append);
-        if append {
-            count += 1;
-            bytes += insert.bytes;
-        }
-    }
-    (count, bytes)
-}
-
-impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
-    fn plan_inserts(
-        &self,
-        state: &CollectionState<I, T>,
-        expired: &[bool],
-        eq: fn(&T, &T) -> bool,
-    ) -> Vec<PlannedInsert> {
-        let mut plan = Vec::new();
-        let mut pending = state.pending.entries.iter();
-        let mut candidates: HashMap<I, Vec<(usize, &T)>> = HashMap::new();
-        let mut edited_keys = HashSet::new();
-        let mut edited_live = HashSet::new();
-        let mut edited_candidates = HashSet::new();
-        let writes = self.progress.lock().pending.clone();
-        for op in writes.iter().map(AsRef::as_ref) {
-            // Trailing edits cannot affect append demand.
-            if pending.as_slice().is_empty() {
-                break;
-            }
-            let (line, decoded) = match op {
-                Pending::Insert { line, decoded, .. } => (line, decoded),
-                Pending::Update { index, .. } => {
-                    // Only earlier candidates can be affected; don't run the edit twice.
-                    if edited_keys.insert(index) {
-                        edited_live.extend(state.confirmed.matching(index).map(|e| e.metadata.line_index));
-                    }
-                    if let Some(bucket) = candidates.remove(index) {
-                        edited_candidates.extend(bucket.into_iter().map(|(n, _)| n));
-                    }
-                    continue;
-                }
-            };
-            let value = &pending.next().unwrap().value;
-            let bytes = line.len() as u64;
-            if bytes > self.options.max_file_bytes {
-                continue;
-            }
-            let mut insert = PlannedInsert {
-                bytes,
-                ..Default::default()
-            };
-            (self.indexes)(value, &mut |key| {
-                for entry in state.confirmed.matching(&key).rev() {
-                    let row = entry.metadata.line_index;
-                    if edited_live.contains(&row) || !eq(&entry.value, value) {
-                        continue;
-                    }
-                    insert.has_live_match = true;
-                    if !expired[row] {
-                        insert.last_unexpired = insert.last_unexpired.max(Some(row));
-                        break;
-                    }
-                }
-                if let Some(bucket) = candidates.get(&key) {
-                    insert.predecessors.extend(bucket.iter().filter_map(|&(n, previous)| {
-                        (!edited_candidates.contains(&n) && eq(previous, value)).then_some(n)
-                    }));
-                }
-            });
-            insert.predecessors.sort_unstable();
-            insert.predecessors.dedup();
-            // Queries use the enqueued value; a prior append matches by its decoded value.
-            let decoded = decoded.as_ref().expect("equivalence requires a decoded candidate");
-            (self.indexes)(decoded, &mut |key| {
-                candidates.entry(key).or_default().push((plan.len(), decoded))
-            });
-            plan.push(insert);
-        }
-        plan
-    }
-
+impl<K: Eq + Hash, I: Eq + Hash, T: DeserializeOwned> Inner<K, I, T> {
     pub(super) fn recover_capacity(
         &self,
         stamp: &mut FileStamp,
@@ -185,8 +85,37 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         let live_bytes = pending[0].metadata.byte_offset;
         let demand = (pending.len(), last.byte_offset + last.byte_length - live_bytes);
         let expires: Vec<_> = live.iter().map(|e| (policy.expired)(&e.value)).collect();
-        let plan = self.policy.equivalent.map(|eq| self.plan_inserts(&state, &expires, eq));
-        let demand_for = |first| plan.as_deref().map_or(demand, |plan| append_demand(plan, first));
+        // Only the first fitting insert for each key can append. Edits preserve keys.
+        // For duplicate rows in older files, any surviving copy satisfies that key.
+        let plan = self.policy.key.map(|key| {
+            let last_retained: HashMap<_, _> = live
+                .iter()
+                .zip(&expires)
+                .filter(|(_, expired)| !**expired)
+                .map(|(row, _)| (key(&row.value), row.metadata.line_index))
+                .collect();
+            let mut seen = HashSet::new();
+            pending
+                .iter()
+                .filter_map(|row| {
+                    let bytes = row.metadata.byte_length;
+                    let id = key(&row.value);
+                    let present = state.by_key.contains_key(&id);
+                    let last = last_retained.get(&id).copied();
+                    (bytes <= self.options.max_file_bytes && seen.insert(id)).then_some((bytes, present, last))
+                })
+                .collect::<Vec<_>>()
+        });
+        let demand_for = |first: Option<usize>| {
+            plan.as_ref().map_or(demand, |plan| {
+                plan.iter()
+                    .filter(|(_, present, last)| !match first {
+                        None => *present,
+                        Some(first) => last.is_some_and(|line| line >= first),
+                    })
+                    .fold((0, 0), |(count, bytes), (len, _, _)| (count + 1, bytes + len))
+            })
+        };
         if fits(live.len(), live_bytes, demand_for(None)) {
             return Ok(());
         }
