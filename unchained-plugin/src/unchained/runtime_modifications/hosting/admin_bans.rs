@@ -9,35 +9,39 @@ use unchained_sdk::Chivalry2::{
     TBL::{ATBLGameState, ATBLPlayerController, ATBLPlayerState},
 };
 
+const MAX_MODERATION_COMMAND_UNITS: usize = 8192;
+
 #[unchained_macros_core::bind_func_detour(ATBLPlayerController::ServerAdminCmd_Implementation, || cli_args().is_server() && !cli_args().no_validate_players)]
 unsafe fn server_admin_cmd(controller: *mut ATBLPlayerController, command: *const FString) {
     let Some(text) = (unsafe { command.as_ref() }) else {
         return;
     };
-    // Validate native storage under the SDK limit. The smaller moderation limit
-    // applies only to commands handled here.
     let Ok(line) = text.copy_to_string() else {
         return;
     };
     let Some((name, args)) = AccountBanCommand::split_rpc(&line) else {
-        return unsafe { controller.ServerAdminCmd_Implementation(command) };
+        unsafe { controller.ServerAdminCmd_Implementation(command) };
+        return;
     };
     // The reflected RPC already validates; retain the same gate for direct native callers.
     if !unsafe { controller.ServerAdminCmd_Validate(command) } {
         return;
     }
-    if text.len() > 8192 {
-        swarn!("{name}: moderation command exceeds 8192 UTF-16 storage units");
-        return;
-    }
-    match unsafe { execute(&(*controller).base, args, name) } {
+    let result = if text.len() > MAX_MODERATION_COMMAND_UNITS {
+        Err(format!(
+            "moderation command exceeds {MAX_MODERATION_COMMAND_UNITS} UTF-16 storage units"
+        ))
+    } else {
+        AccountBanCommand::parse_rpc_args(args, name)
+            .and_then(|command| unsafe { execute(&(*controller).base, command, name) })
+    };
+    match result {
         Ok(()) => sinfo!("{name}: shared ban-list update queued"),
         Err(error) => swarn!("{name}: {error}"),
     }
 }
 
-unsafe fn execute(moderator: &APlayerController, line: &str, name: &str) -> Result<(), String> {
-    let command = AccountBanCommand::parse_rpc_args(line, name)?;
+unsafe fn execute(moderator: &APlayerController, command: AccountBanCommand, name: &str) -> Result<(), String> {
     let (world, players) = if matches!(command, AccountBanCommand::UnbanById { .. }) {
         (None, None)
     } else {
