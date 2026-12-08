@@ -26,6 +26,13 @@ define_pattern_resolver!(
     ["48 8B C4 48 89 58 10 48 89 68 18 48 89 70 20 57 48 83 EC 40 48 8B EA 4C 8D 40 08 33 F6 48 8D 50 E8"]
 );
 
+// First direct call in ServerAdminCmd_Validate on the Steam and EGS shipping builds.
+#[cfg(feature = "server_registration")]
+define_pattern_resolver!(
+    ATBLPlayerController__LookupAdminCommandRole,
+    ["48 8B C4 55 48 8D 68 A1 48 81 EC 00 01 00 00 83 79 08 00 4C 89 60 E0 4C 8B E2"]
+);
+
 // The client RPC wrapper dispatches through the controller's ProcessEvent
 // override; intercepting UObject::ProcessEvent is too late to prevent sending.
 // Resolve its FName cache from the registered name, then the wrapper reference.
@@ -126,6 +133,12 @@ impl ATBLPlayerController {
     #[cfg(feature = "server_registration")]
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerAdminCmd_Validate)]
     pub unsafe fn ServerAdminCmd_Validate(self: *mut Self, command: *const FString) -> bool {}
+
+    /// Native lookup helper used by ServerAdminCmd_Validate; descriptive name (not reflected).
+    /// Receives the full command, an initialized output FString and a separate native policy flag.
+    #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__LookupAdminCommandRole)]
+    pub unsafe fn LookupAdminCommandRole(command: *const FString, role: *mut FString, special: *mut bool) -> bool {}
 
     #[cfg(feature = "server_registration")]
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSetPlatformOSSUniqueId_Implementation)]

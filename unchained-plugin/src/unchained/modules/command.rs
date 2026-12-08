@@ -214,12 +214,12 @@ impl CommandSubscriber {
             });
         }
 
-        if !req
-            .actor
-            .permissions
-            .flags
-            .contains(command.required_permissions())
-        {
+        let required = match req.actor.identity {
+            // authorized_dispatch verified the native role verdict for this exact handler.
+            crate::unchained::events::models::ActorIdentity::AuthorizedRpcPlayer { .. } => command.handler_permissions(),
+            _ => command.required_permissions(),
+        };
+        if !req.actor.permissions.flags.contains(required) {
             let rejection_reason = format!(
                 "User '{}' is missing required permissions to execute '{}'",
                 req.actor.display_name, req.name
@@ -449,6 +449,7 @@ mod tests {
         assert!(matches!(subscriber.handle_command(&handler, &req).await, CommandOutcome::Rejected(_)));
         assert!(!executed.load(Ordering::SeqCst));
         req.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id: 10, command_type: TypeId::of::<RpcArgs>() };
+        req.actor.permissions.flags = PermissionFlags::USER;
         assert!(matches!(subscriber.handle_command(&handler, &req).await, CommandOutcome::Executed));
         assert!(executed.load(Ordering::SeqCst));
     }

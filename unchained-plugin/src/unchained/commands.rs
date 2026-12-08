@@ -287,6 +287,7 @@ pub trait ErasedCommand: Send + Sync {
     fn group(&self) -> String;
     fn sources(&self) -> CommandSources;
     fn declaration(&self) -> Option<&'static CommandDeclaration>;
+    fn handler_permissions(&self) -> PermissionFlags;
     fn required_permissions(&self) -> PermissionFlags;
     fn help(&self, show_emojis: bool, show_key: bool) -> String;
     async fn execute(&self, command: &CommandRequest);
@@ -345,8 +346,12 @@ where
         self.declaration.map_or_else(|| CommandSources::from_required(self.command.required_source()), |d| d.sources)
     }
 
+    fn handler_permissions(&self) -> PermissionFlags {
+        self.command.required_permissions()
+    }
+
     fn required_permissions(&self) -> PermissionFlags {
-        let mut permissions = self.command.required_permissions();
+        let mut permissions = self.handler_permissions();
         if let Some(RpcRole::Required(role)) = self.declaration.and_then(|d| d.rpc.as_ref()) {
             match *role {
                 "admin" => permissions.insert(PermissionFlags::ADMIN),

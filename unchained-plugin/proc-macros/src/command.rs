@@ -73,6 +73,9 @@ pub(crate) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenS
                 let Lit::Str(name) = lit else {
                     return Err(Error::new_spanned(lit, "role must be a string"));
                 };
+                if name.value().contains('\0') {
+                    return Err(Error::new_spanned(name, "role cannot contain a NUL character"));
+                }
                 if name.value().trim().is_empty() || role.replace(name.clone()).is_some() {
                     return Err(Error::new_spanned(name, "expected one nonempty role"));
                 }

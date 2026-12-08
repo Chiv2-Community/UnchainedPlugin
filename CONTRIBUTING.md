@@ -373,8 +373,8 @@ Implement `Command<Args>` and register it with the command subscriber.
   `console` accepts client and host consoles; `server_console` accepts only the host console.
 - Set `role = "admin"` to require admin access. A role implies RPC; a trusted host console can execute directly.
 - For client console commands, `rpc = true` sends the original line through `ServerAdminCmd`.
-  Without an explicit role, the server calls the game's validator for that command. With a role,
-  it checks the invoking player's server-side access groups. RPC transport requires `server_registration`.
+  The game’s validator checks the invoking player. A declared role supplies the required access group
+  to its command lookup; omitting the role keeps the built-in mapping. RPC transport requires `server_registration`.
 - Chat commands already arrive through the game's chat RPC. The host checks the sender before
   dispatching; clients receiving a chat message do not forward it. Discord uses its configured
   role mapping and cannot inherit a native player's authorization.
