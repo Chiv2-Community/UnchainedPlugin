@@ -38,6 +38,19 @@ unsafe fn dispatch(controller: *mut ATBLPlayerController, command: *const FStrin
         unsafe { publish(controller, command, &line, d, CommandSource::ClientConsole) };
         return;
     }
+    if !cli_args().no_validate_players {
+        if let Some((name, args)) = crate::unchained::modules::administration::AccountBanCommand::split_rpc(&line) {
+            if unsafe { controller.ServerAdminCmd_Validate(command) } {
+                let result = crate::unchained::modules::administration::AccountBanCommand::parse_rpc_args(args, name)
+                    .and_then(|ban| unsafe { ban.execute(&(*controller).base, name) });
+                match result {
+                    Ok(()) => sinfo!("{name}: shared ban-list update queued"),
+                    Err(error) => swarn!("{name}: {error}"),
+                }
+            }
+            return;
+        }
+    }
     unsafe { controller.ServerAdminCmd_Implementation(command) };
 }
 
