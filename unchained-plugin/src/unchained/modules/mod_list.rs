@@ -1,13 +1,13 @@
 ﻿
 use crate::unchained::commands::Command;
-use crate::unchained::events::models::{CommandRequest, CommandSource, PermissionFlags};
+use crate::unchained::events::models::{CommandRequest, PermissionFlags};
 use crate::unchained::tools::hook_globals::globals;
 use async_trait::async_trait;
 use clap::Parser;
 use std::sync::mpsc;
 
+#[unchained_macros_core::game_command(input = [console], name = "mod-list", about = "Lists all available and active mods")]
 #[derive(Parser, Clone)]
-#[command(name = "mod-list", about = "Lists all available and active mods")]
 pub struct ListModsArgs {}
 
 pub struct ListModsCommand;
@@ -16,7 +16,6 @@ pub struct ListModsCommand;
 impl Command<ListModsArgs> for ListModsCommand {
     fn group(&self) -> String { "Mod Management".into() }
     fn required_permissions(&self) -> PermissionFlags { PermissionFlags::ADMIN }
-    fn required_source(&self) -> Option<CommandSource> { Some(CommandSource::ServerConsole) }
     async fn execute(&self, _args: ListModsArgs, _command: &CommandRequest) {
         let mm_lock = || globals().mod_manager.lock().unwrap();
 
