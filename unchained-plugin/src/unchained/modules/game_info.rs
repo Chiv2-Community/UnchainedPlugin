@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use clap::Parser;
 use itertools::Itertools;
 
-#[unchained_macros_core::console_command(name = "game-info", about = "show game info")]
+#[unchained_macros_core::game_command(input = [console], name = "game-info", about = "show game info")]
 #[derive(Parser, Clone)]
 pub struct GameInfoArgs {}
 

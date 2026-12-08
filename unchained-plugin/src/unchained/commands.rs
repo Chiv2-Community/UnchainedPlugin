@@ -34,14 +34,21 @@ pub type CommandResult = anyhow::Result<()>;
 
 pub static NATIVE_COMMAND_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Routing metadata emitted by the console and chat command attributes.
+/// Routing metadata emitted by `#[game_command]`.
 #[derive(Debug)]
 pub struct CommandDeclaration {
     pub args: fn() -> std::any::TypeId,
     pub console: bool,
     pub chat: bool,
-    pub rpc: bool,
-    pub role: Option<&'static str>,
+    /// `None` is local execution. Every RPC has a server-side role policy.
+    pub rpc: Option<RpcRole>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RpcRole {
+    /// Use the native validator's requirement for the original command.
+    Inherit,
+    Required(&'static str),
 }
 
 inventory::collect!(CommandDeclaration);

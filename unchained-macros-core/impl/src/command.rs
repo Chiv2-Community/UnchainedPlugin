@@ -2,36 +2,42 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{parse::Parser, punctuated::Punctuated, Error, Expr, ExprLit, ItemStruct, Lit, Meta, Token};
 
-pub(crate) fn expand(surface: &str, args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
+pub(crate) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     let mut item: ItemStruct = syn::parse2(item)?;
     let parse_args = Punctuated::<Meta, Token![,]>::parse_terminated;
-    let mut options = parse_args.parse2(args)?;
-    let mut console = surface == "console_command";
-    let mut chat = !console;
-    let mut retained = Vec::new();
-    for attr in item.attrs {
-        let other = attr.path().segments.last().map(|segment| &segment.ident);
-        let enabled = match other {
-            Some(name) if name == "console_command" => &mut console,
-            Some(name) if name == "chat_command" => &mut chat,
-            _ => {
-                retained.push(attr);
-                continue;
-            }
-        };
-        if *enabled {
-            return Err(Error::new_spanned(attr, "duplicate command surface"));
-        }
-        *enabled = true;
-        if !matches!(attr.meta, Meta::Path(_)) {
-            options.extend(attr.parse_args_with(parse_args)?);
-        }
-    }
-    item.attrs = retained;
+    let options = parse_args.parse2(args)?;
+    let mut console = false;
+    let mut chat = false;
     let mut clap = Vec::new();
     let mut rpc = None;
     let mut role = None;
     for option in options {
+        if option.path().is_ident("input") {
+            if chat || console {
+                return Err(Error::new_spanned(option, "duplicate input setting"));
+            }
+            let Expr::Array(inputs) = &option.require_name_value()?.value else {
+                return Err(Error::new_spanned(
+                    option,
+                    "expected input = [chat, console] or a single-entry list",
+                ));
+            };
+            if inputs.elems.is_empty() {
+                return Err(Error::new_spanned(inputs, "input must include chat or console"));
+            }
+            for input in &inputs.elems {
+                let enabled = match input {
+                    Expr::Path(p) if p.path.is_ident("chat") => &mut chat,
+                    Expr::Path(p) if p.path.is_ident("console") => &mut console,
+                    _ => return Err(Error::new_spanned(input, "expected chat or console")),
+                };
+                if *enabled {
+                    return Err(Error::new_spanned(input, "duplicate command input"));
+                }
+                *enabled = true;
+            }
+            continue;
+        }
         if option.path().is_ident("rpc") || option.path().is_ident("role") {
             let Meta::NameValue(value) = &option else {
                 return Err(Error::new_spanned(option, "expected a literal value"));
@@ -58,11 +64,17 @@ pub(crate) fn expand(surface: &str, args: TokenStream, item: TokenStream) -> syn
             clap.push(option);
         }
     }
+    if !chat && !console {
+        return Err(Error::new_spanned(&item.ident, "missing input list"));
+    }
     if rpc == Some(false) && role.is_some() {
         return Err(Error::new_spanned(&item.ident, "a role requires server RPC execution"));
     }
-    let rpc = rpc.unwrap_or(role.is_some());
-    let role = role.map_or(quote!(None), |name| quote!(Some(#name)));
+    let rpc = match role {
+        Some(name) => quote!(Some(crate::unchained::commands::RpcRole::Required(#name))),
+        None if rpc == Some(true) => quote!(Some(crate::unchained::commands::RpcRole::Inherit)),
+        None => quote!(None),
+    };
     if !clap.is_empty() {
         item.attrs.push(syn::parse_quote!(#[command(#(#clap),*)]));
     }
@@ -75,7 +87,6 @@ pub(crate) fn expand(surface: &str, args: TokenStream, item: TokenStream) -> syn
                 console: #console,
                 chat: #chat,
                 rpc: #rpc,
-                role: #role,
             }
         }
     })
