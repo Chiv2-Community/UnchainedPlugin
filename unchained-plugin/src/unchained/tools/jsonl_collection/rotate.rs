@@ -55,8 +55,8 @@ impl<I: Eq + Hash, T: DeserializeOwned> JsonlCollection<I, T> {
         let selected = data
             .state
             .read()
-            .snapshot
-            .confirmed()
+            .confirmed
+            .entries
             .iter()
             .filter(|e| predicate(e))
             .map(|e| e.metadata)
@@ -101,7 +101,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         eq: fn(&T, &T) -> bool,
     ) -> Vec<PlannedInsert> {
         let mut plan = Vec::new();
-        let mut pending = state.snapshot.pending().iter();
+        let mut pending = state.pending.entries.iter();
         let mut candidates: HashMap<I, Vec<(usize, &T)>> = HashMap::new();
         let mut edited_keys = HashSet::new();
         let mut edited_live = HashSet::new();
@@ -117,7 +117,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
                 Pending::Update { index, .. } => {
                     // Only earlier candidates can be affected; don't run the edit twice.
                     if edited_keys.insert(index) {
-                        edited_live.extend(state.snapshot.matching_confirmed(index).map(|e| e.metadata.line_index));
+                        edited_live.extend(state.confirmed.matching(index).map(|e| e.metadata.line_index));
                     }
                     if let Some(bucket) = candidates.remove(index) {
                         edited_candidates.extend(bucket.into_iter().map(|(n, _)| n));
@@ -135,7 +135,7 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
                 ..Default::default()
             };
             (self.indexes)(value, &mut |key| {
-                for entry in state.snapshot.matching_confirmed(&key).rev() {
+                for entry in state.confirmed.matching(&key).rev() {
                     let row = entry.metadata.line_index;
                     if edited_live.contains(&row) || !eq(&entry.value, value) {
                         continue;
@@ -171,13 +171,13 @@ impl<I: Eq + Hash, T: DeserializeOwned> Inner<I, T> {
         policy: &RotationPolicy<T>,
     ) -> Result<(), RotateError> {
         let state = self.state.read();
-        let live = state.snapshot.confirmed();
+        let live = state.confirmed.entries.as_slice();
         let fits = |rows, size, (count, bytes): (usize, u64)| {
             count <= self.options.max_entries.saturating_sub(rows)
                 && bytes <= self.options.max_file_bytes.saturating_sub(size)
         };
         // The projected tail includes all inserts and the separator after an unterminated file.
-        let pending = state.snapshot.pending();
+        let pending = state.pending.entries.as_slice();
         let last = pending.last().expect("rotation requires a pending insert").metadata;
         if super::pending::check(self.options, last).is_ok() {
             return Ok(());

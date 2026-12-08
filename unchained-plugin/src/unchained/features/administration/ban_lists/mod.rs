@@ -53,7 +53,7 @@ impl BanStore {
     #[cfg(feature = "cli_commands")]
     pub(crate) fn report(&self, query: Option<&str>) -> Result<render::BanReport, String> {
         self.0.read(|snapshot| {
-            let saved = snapshot.entries().iter().filter(|e| !e.pending).map(|e| &e.value);
+            let saved = snapshot.entries().filter(|e| !e.pending).map(|e| &e.value);
             render::select(saved, query)
         })
     }
@@ -63,7 +63,6 @@ impl BanStore {
         self.0.read(|snapshot| {
             snapshot
                 .entries()
-                .iter()
                 .filter(|e| !e.pending)
                 .map(|e| e.value.clone())
                 .collect()
