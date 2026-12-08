@@ -88,11 +88,6 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
     pub(super) fn pending(&self) -> &[JsonlEntry<T>] {
         &self.entries[self.confirmed().len()..]
     }
-    pub(super) fn extend(&mut self, entries: Vec<JsonlEntry<T>>, indexes: &super::Indexer<I, T>) {
-        for entry in entries {
-            self.push(entry, indexes);
-        }
-    }
     pub(super) fn push(&mut self, entry: JsonlEntry<T>, mut indexes: impl FnMut(&T, &mut dyn FnMut(I))) {
         let (line, by_index) = if entry.pending {
             (self.pending_base + self.pending_len, &mut self.pending_by_index)
@@ -116,7 +111,7 @@ impl<I: Eq + Hash, T> Snapshot<I, T> {
         // Keep the observer's snapshot confirmed-only without rebuilding the pending index.
         let mut tail = self.entries.split_off(self.confirmed().len());
         let by_index = std::mem::take(&mut self.pending_by_index);
-        let base = std::mem::take(&mut self.pending_base);
+        let base = self.pending_base;
         self.pending_len = 0;
         update(self);
         self.pending_by_index = by_index;
