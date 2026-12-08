@@ -1,6 +1,6 @@
 //! Administration command entrypoints.
 //! Dispatch must authorize the moderator before executing a ban command.
-use crate::unchained::features::administration::{Ban, BanKey, BanStore, BanType, Identity};
+use crate::unchained::features::administration::{Ban, BanKey, BanManager, BanType, Identity};
 use chrono::Utc;
 use std::{net::IpAddr, num::NonZeroU32};
 use unchained_sdk::Chivalry2::Engine::APlayerController;
@@ -120,7 +120,7 @@ impl AccountBanCommand {
 
     pub(crate) fn execute(
         self,
-        store: &BanStore,
+        manager: &BanManager,
         moderator: Identity,
         connected_players: impl IntoIterator<Item = (Identity, *mut APlayerController)>,
     ) -> Result<Option<PlayerKick>, String> {
@@ -154,7 +154,7 @@ impl AccountBanCommand {
                 (offender, Some(player), duration, reason)
             }
             Self::UnbanById { key, reason } => {
-                store.unban_key(key, moderator, reason)?;
+                manager.unban_key(key, moderator, reason)?;
                 return Ok(None);
             }
         };
@@ -166,20 +166,20 @@ impl AccountBanCommand {
                 .clone()
                 .unwrap_or_else(|| "You are banned from this server.".into()),
         });
-        issue_ban(store, BanType::Account, offender, moderator, duration, reason)?;
+        issue_ban(manager, BanType::Account, offender, moderator, duration, reason)?;
         Ok(kick)
     }
 }
 
 fn issue_ban(
-    store: &BanStore,
+    manager: &BanManager,
     ban_type: BanType,
     offender: Identity,
     banned_by: Identity,
     duration: BanDuration,
     reason: Option<String>,
 ) -> Result<(), String> {
-    store.ban(Ban {
+    manager.ban(Ban {
         ban_type,
         offender,
         banned_by,
@@ -206,12 +206,12 @@ impl HostModerationCommand {
 
     #[cfg(feature = "cli_commands")]
     pub(crate) fn run(self) -> Result<String, String> {
-        use crate::unchained::features::administration::{bans::with_store, details, history, summary};
+        use crate::unchained::features::administration::{bans::with_manager, details, history, summary};
         match self {
-            Self::History(query) => return Ok(history(&with_store(|store| store.report(Some(&query)))?)),
-            Self::Details(query) => return Ok(details(&with_store(|store| store.report(Some(&query)))?, Utc::now())),
-            Self::List => return Ok(summary(&with_store(|store| store.report(None))?, Utc::now())),
-            Self::Change(command) => with_store(|store| command.execute(store, Identity::console()))?,
+            Self::History(query) => return Ok(history(&with_manager(|manager| manager.report(Some(&query)))?)),
+            Self::Details(query) => return Ok(details(&with_manager(|manager| manager.report(Some(&query)))?, Utc::now())),
+            Self::List => return Ok(summary(&with_manager(|manager| manager.report(None))?, Utc::now())),
+            Self::Change(command) => with_manager(|manager| command.execute(manager, Identity::console()))?,
         }
         Ok("Ban-list change queued; check the host log for write errors.".into())
     }
@@ -237,17 +237,17 @@ impl IpBanCommand {
     }
 
     #[cfg(any(feature = "cli_commands", test))]
-    fn execute(self, store: &BanStore, moderator: Identity) -> Result<(), String> {
+    fn execute(self, manager: &BanManager, moderator: Identity) -> Result<(), String> {
         match self {
             Self::Ban { ip, duration, reason } => issue_ban(
-                store,
+                manager,
                 BanType::Ip,
                 Identity { ip_address: Some(ip), ..Identity::default() },
                 moderator,
                 duration,
                 reason,
             ),
-            Self::Unban { ip, reason } => store.unban_key(BanKey::ip(ip), moderator, reason),
+            Self::Unban { ip, reason } => manager.unban_key(BanKey::ip(ip), moderator, reason),
         }
     }
 }
@@ -305,8 +305,8 @@ mod tests {
         AccountBanCommand::parse_rpc_args(args, name).unwrap()
     }
 
-    fn store(dir: &tempfile::TempDir) -> BanStore {
-        crate::unchained::features::administration::open_test_store(dir.path().join("bans.json"), Duration::from_secs(300)).unwrap()
+    fn manager(dir: &tempfile::TempDir) -> BanManager {
+        BanManager::open(dir.path().join("bans.json"), Duration::from_secs(300)).unwrap()
     }
 
     #[test_case("PERMANENT", Ok(None); "permanent is case insensitive")]
@@ -383,7 +383,7 @@ mod tests {
     #[test_case("BANBYNAME", r#""player one" 12 --rule one"#, "--rule one"; "name with explicit kick reason")]
     fn kicks_matching_player(name: &str, line: &str, message: &str) {
         let dir = tempfile::tempdir().unwrap();
-        let store = store(&dir);
+        let manager = manager(&dir);
         let player = Identity {
             playfab_id: Some("ABC".into()),
             name: Some("Player One".into()),
@@ -391,7 +391,7 @@ mod tests {
         };
         let controller = std::ptr::dangling_mut::<APlayerController>();
         let result = parse_account(name, line)
-            .execute(&store, Identity::console(), [(player, controller)])
+            .execute(&manager, Identity::console(), [(player, controller)])
             .unwrap();
         assert_eq!(
             result,
@@ -408,7 +408,7 @@ mod tests {
     #[test_case("Shared permanent", "Multiple players matched; use a unique PlayFab ID"; "ambiguous name")]
     fn rejects_nonunique_name(line: &str, error: &str) {
         let dir = tempfile::tempdir().unwrap();
-        let store = store(&dir);
+        let manager = manager(&dir);
         let players = ["ABC", "DEF"].map(|id| {
             (
                 Identity {
@@ -419,24 +419,24 @@ mod tests {
                 std::ptr::dangling_mut::<APlayerController>(),
             )
         });
-        let result = parse_account("BanByName", line).execute(&store, Identity::console(), players);
+        let result = parse_account("BanByName", line).execute(&manager, Identity::console(), players);
         assert_eq!(result, Err(error.into()));
-        store.flush(WAIT).unwrap();
-        assert!(store.snapshot().unwrap().is_empty());
+        manager.flush(WAIT).unwrap();
+        assert!(manager.snapshot().unwrap().is_empty());
     }
 
     #[test_case(false; "account")]
     #[test_case(true; "IP")]
     fn ban_records_moderator_and_target(ip: bool) {
         let dir = tempfile::tempdir().unwrap();
-        let store = store(&dir);
+        let manager = manager(&dir);
         let moderator = Identity {
             playfab_id: Some("DEF".into()),
             ..Identity::default()
         };
         let (kind, offender) = if ip {
             parse_host("banbyip ::ffff:192.0.2.1 12 Rule violation")
-                .execute(&store, moderator.clone())
+                .execute(&manager, moderator.clone())
                 .unwrap();
             (
                 BanType::Ip,
@@ -451,13 +451,13 @@ mod tests {
                 ..Identity::default()
             };
             let kick = parse_account("BanById", "abc 12 Rule violation")
-                .execute(&store, moderator.clone(), [])
+                .execute(&manager, moderator.clone(), [])
                 .unwrap();
             assert_eq!(kick, None);
             (BanType::Account, offender)
         };
-        store.flush(WAIT).unwrap();
-        let snapshot = store.snapshot().unwrap();
+        manager.flush(WAIT).unwrap();
+        let snapshot = manager.snapshot().unwrap();
         let ban = &snapshot[0];
         assert_eq!(ban.ban_type, kind);
         assert_eq!(ban.banned_by, moderator);
@@ -470,32 +470,32 @@ mod tests {
     #[test_case(true; "IP")]
     fn unban_records_moderator_and_reason(ip: bool) {
         let dir = tempfile::tempdir().unwrap();
-        let store = store(&dir);
+        let manager = manager(&dir);
         let moderator = Identity {
             playfab_id: Some("DEF".into()),
             ..Identity::default()
         };
         if ip {
             parse_host("banbyip 192.0.2.1 permanent")
-                .execute(&store, Identity::console())
+                .execute(&manager, Identity::console())
                 .unwrap();
             parse_host("unbanbyip ::ffff:192.0.2.1 Appeal accepted")
-                .execute(&store, moderator.clone())
+                .execute(&manager, moderator.clone())
                 .unwrap();
         } else {
             parse_account("BanById", "ABC permanent")
-                .execute(&store, Identity::console(), [])
+                .execute(&manager, Identity::console(), [])
                 .unwrap();
             parse_account("unbanbyid", "abc Appeal accepted")
                 .execute(
-                    &store,
+                    &manager,
                     moderator.clone(),
                     std::iter::from_fn(|| panic!("unban does not inspect connected players")),
                 )
                 .unwrap();
         }
-        store.flush(WAIT).unwrap();
-        let snapshot = store.snapshot().unwrap();
+        manager.flush(WAIT).unwrap();
+        let snapshot = manager.snapshot().unwrap();
         let unban = snapshot[0].forced_expiration.as_ref().unwrap();
         assert_eq!(unban.expired_by, moderator);
         assert_eq!(unban.reason.as_deref(), Some("Appeal accepted"));
