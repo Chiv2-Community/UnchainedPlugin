@@ -83,6 +83,7 @@ pub struct PlayerKick {
 }
 
 impl AccountBanCommand {
+    #[cfg(any(feature = "server_registration", test))]
     pub(crate) fn split_rpc(line: &str) -> Option<(&'static str, &str)> {
         let line = line.trim_start();
         ["BanById", "BanByName", "UnbanById"].into_iter().find_map(|name| {
