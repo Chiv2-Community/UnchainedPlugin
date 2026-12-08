@@ -418,6 +418,41 @@ mod tests {
         assert!(!handler.sources().accepts(&CommandSource::Discord));
     }
 
+    #[tokio::test]
+    async fn remote_console_executes_only_the_server_authorized_handler() {
+        use crate::unchained::events::models::ActorIdentity;
+        use std::{any::TypeId, sync::atomic::{AtomicBool, Ordering}};
+
+        #[unchained_plugin_proc_macros::game_command(input = [console], role = "admin", name = "rpc-test")]
+        #[derive(Parser)]
+        struct RpcArgs {
+            message: String,
+        }
+        struct RpcTest(Arc<AtomicBool>);
+        #[async_trait]
+        impl Command<RpcArgs> for RpcTest {
+            async fn execute(&self, args: RpcArgs, _: &CommandRequest) {
+                assert_eq!(args.message, "two words");
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let executed = Arc::new(AtomicBool::new(false));
+        let handler = CommandHandler::new(RpcTest(executed.clone()));
+        let (broadcaster, _) = mock_broadcaster();
+        let (publisher, _) = mock_game_event_publisher();
+        let subscriber = CommandSubscriber::new(broadcaster, publisher);
+        let mut req = mock_command_request(mock_actor("Player"), "rpc-test", vec!["two words".into()]);
+        req.source = CommandSource::ClientConsole;
+        assert!(matches!(subscriber.handle_command(&handler, &req).await, CommandOutcome::Rejected(_)));
+        req.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id: 10, command_type: TypeId::of::<TestArgs>() };
+        assert!(matches!(subscriber.handle_command(&handler, &req).await, CommandOutcome::Rejected(_)));
+        assert!(!executed.load(Ordering::SeqCst));
+        req.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id: 10, command_type: TypeId::of::<RpcArgs>() };
+        assert!(matches!(subscriber.handle_command(&handler, &req).await, CommandOutcome::Executed));
+        assert!(executed.load(Ordering::SeqCst));
+    }
+
     #[test]
     fn both_inputs_expose_one_handler_to_console_and_chat() {
         let handler = CommandHandler::new(SetBoolCommand { executed: Arc::default() });

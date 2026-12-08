@@ -372,6 +372,12 @@ Implement `Command<Args>` and register it with the command subscriber.
 - Declare inputs on the argument struct: `input = [chat, discord]`, for example, or `input = any`.
   `console` accepts client and host consoles; `server_console` accepts only the host console.
 - Set `role = "admin"` to require admin access. A role implies RPC; a trusted host console can execute directly.
+- For client console commands, `rpc = true` sends the original line through `ServerAdminCmd`.
+  Without an explicit role, the server calls the game's validator for that command. With a role,
+  it checks the invoking player's server-side access groups. RPC transport requires `server_registration`.
+- Chat commands already arrive through the game's chat RPC. The host checks the sender before
+  dispatching; clients receiving a chat message do not forward it. Discord uses its configured
+  role mapping and cannot inherit a native player's authorization.
 - Register server commands in `unchained-plugin/src/unchained/features/events.rs::initialize_subscribers`.
 - Add client-safe commands separately in `initialize_client_commands`.
 - Register Discord-dependent commands during Discord initialization in

@@ -20,22 +20,24 @@ const MAX_UNITS: usize = 8192;
 
 #[unchained_macros_core::bind_func_detour(ATBLPlayerController::ServerAdminCmd_Validate, || cli_args().is_server())]
 unsafe fn validate(controller: *mut ATBLPlayerController, command: *const FString) -> bool {
-    let Some(line) = (unsafe { command.as_ref() }).and_then(|s| s.copy_to_string_bounded(MAX_UNITS).ok()) else {
+    let Some(line) = (unsafe { command.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
         return false;
     };
     match declaration(&line) {
-        Some(d) => unsafe { authorize(controller, command, d, &CommandSource::ClientConsole) },
+        Some(d) => valid_line(&line) && unsafe { authorize(controller, command, d, &CommandSource::ClientConsole) },
         None => unsafe { controller.ServerAdminCmd_Validate(command) },
     }
 }
 
 #[unchained_macros_core::bind_func_detour(ATBLPlayerController::ServerAdminCmd_Implementation, || cli_args().is_server())]
 unsafe fn dispatch(controller: *mut ATBLPlayerController, command: *const FString) {
-    let Some(line) = (unsafe { command.as_ref() }).and_then(|s| s.copy_to_string_bounded(MAX_UNITS).ok()) else {
+    let Some(line) = (unsafe { command.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
         return;
     };
     if let Some(d) = declaration(&line) {
-        unsafe { publish(controller, command, &line, d, CommandSource::ClientConsole) };
+        if valid_line(&line) {
+            unsafe { publish(controller, command, &line, d, CommandSource::ClientConsole) };
+        }
         return;
     }
     unsafe { controller.ServerAdminCmd_Implementation(command) };
@@ -43,7 +45,7 @@ unsafe fn dispatch(controller: *mut ATBLPlayerController, command: *const FStrin
 
 pub(crate) fn try_forward_console(line: &str) -> bool {
     let Some(d) = declaration(line) else { return false };
-    if !d.sources.console || line.contains(['\0', '\r', '\n']) || line.encode_utf16().count() >= MAX_UNITS {
+    if !d.sources.console || !valid_line(line) {
         swarn!("Command cannot be sent from the client console");
         return true;
     }
@@ -60,7 +62,7 @@ pub(crate) fn try_forward_console(line: &str) -> bool {
 /// authoritative copy may dispatch it; recipients must never forward other players' messages.
 pub(crate) fn handle_chat(player: &ATBLPlayerState, line: &str, authority: bool) -> bool {
     let Some(d) = declaration(line) else { return false };
-    if authority && cli_args().is_server() && line.encode_utf16().count() < MAX_UNITS && !line.contains('\0') {
+    if authority && cli_args().is_server() && valid_line(line) {
         let controller = player.base.base.base.owner.cast::<ATBLPlayerController>();
         if unsafe { player_state(controller) }.is_some_and(|state| std::ptr::eq(state, player)) {
             let command = FString::from(line);
@@ -72,6 +74,10 @@ pub(crate) fn handle_chat(player: &ATBLPlayerState, line: &str, authority: bool)
 
 fn declaration(line: &str) -> Option<&'static CommandDeclaration> {
     line.split_whitespace().next().and_then(rpc_declaration)
+}
+
+fn valid_line(line: &str) -> bool {
+    !line.contains(['\0', '\r', '\n']) && line.encode_utf16().count() < MAX_UNITS
 }
 
 unsafe fn send(line: &str) -> Result<(), &'static str> {
