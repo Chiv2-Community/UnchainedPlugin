@@ -18,6 +18,27 @@ use unchained_sdk::Chivalry2::{
 
 const MAX_UNITS: usize = 8192;
 
+thread_local! {
+    // Only extend the lookup for the exact command being validated on this thread.
+    static REQUIRED_ROLE: std::cell::Cell<Option<(*const FString, &'static str)>> = const { std::cell::Cell::new(None) };
+}
+
+#[unchained_macros_core::bind_func_detour(ATBLPlayerController::LookupAdminCommandRole, || cli_args().is_server())]
+unsafe fn lookup_role(command: *const FString, role: *mut FString, special: *mut bool) -> bool {
+    if let Some((expected, required)) = REQUIRED_ROLE.get() {
+        if command == expected {
+            let (Some(role), Some(special)) = (unsafe { role.as_mut() }, unsafe { special.as_mut() }) else {
+                return false;
+            };
+            *role = FString::from(required);
+            *special = false; // Native result for an ordinary required access group.
+            REQUIRED_ROLE.set(None);
+            return true;
+        }
+    }
+    unsafe { ATBLPlayerController::LookupAdminCommandRole(command, role, special) }
+}
+
 #[unchained_macros_core::bind_func_detour(ATBLPlayerController::ServerAdminCmd_Validate, || cli_args().is_server())]
 unsafe fn validate(controller: *mut ATBLPlayerController, command: *const FString) -> bool {
     let Some(line) = (unsafe { command.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
@@ -112,22 +133,29 @@ unsafe fn authorize(
     d: &CommandDeclaration,
     source: &CommandSource,
 ) -> bool {
-    if cli_args().no_validate_players || !d.sources.accepts(source) {
+    if cli_args().no_validate_players || !d.sources.accepts(source) || unsafe { player_state(controller) }.is_none() {
         return false;
     }
-    let Some(player) = (unsafe { player_state(controller) }) else {
-        return false;
-    };
+    let validate = || unsafe { controller.ServerAdminCmd_Validate(command) };
     match d.rpc.as_ref() {
-        Some(RpcRole::Inherit) => unsafe { controller.ServerAdminCmd_Validate(command) },
-        Some(RpcRole::Required(role)) => player
-            .online_account
-            .access_groups
-            .as_slice()
-            .iter()
-            .any(|group| group.copy_to_string().is_ok_and(|g| g.eq_ignore_ascii_case(role))),
+        Some(RpcRole::Inherit) => validate(),
+        Some(RpcRole::Required(role)) => validate_with_role(command, role, validate),
         None => false,
     }
+}
+
+fn validate_with_role(command: *const FString, role: &'static str, validate: impl FnOnce() -> bool) -> bool {
+    struct Restore(Option<(*const FString, &'static str)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REQUIRED_ROLE.set(self.0);
+        }
+    }
+    let _restore = Restore(REQUIRED_ROLE.replace(Some((command, role))));
+    let allowed = validate();
+    // If the lookup wasn't reached or its detour wasn't installed, the game did
+    // not evaluate the declared role. Never accept that verdict for an override.
+    REQUIRED_ROLE.get().is_none() && allowed
 }
 
 unsafe fn publish(
@@ -177,4 +205,25 @@ unsafe fn publish(
                 display_name,
             },
         }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_role_requires_a_lookup_and_the_native_validators_approval() {
+        let line = FString::default();
+        assert!(!validate_with_role(&line, "moderator", || true));
+        for verdict in [false, true] {
+            assert_eq!(
+                validate_with_role(&line, "moderator", || {
+                    assert_eq!(REQUIRED_ROLE.take(), Some((&raw const line, "moderator")));
+                    verdict
+                }),
+                verdict
+            );
+            assert!(REQUIRED_ROLE.get().is_none());
+        }
+    }
 }
