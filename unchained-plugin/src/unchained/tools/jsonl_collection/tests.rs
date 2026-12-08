@@ -62,13 +62,14 @@ fn undecodable_insert_leaves_files_unchanged(rotate: bool) {
 fn flush_times_out_during_observer_callback() {
     static OBSERVER: Mutex<Option<Gate>> = Mutex::new(None);
     let (_dir, path, _) = files(b"1\n");
-    let c = Numbers::start(
+    let c = Numbers::start_with_policy(
         &path,
         |n| [*n],
         Default::default(),
         |_| Ok(()),
         |_, _, _, _| pause(&OBSERVER),
         true,
+        Default::default(),
     )
     .unwrap();
     let (resume, observing) = arm(&OBSERVER);
@@ -116,7 +117,7 @@ fn worker_panic_disconnects_receipts_while_enqueue_holds_snapshot() {
     let lock = file::try_lock(&path).unwrap();
     let index_gate = Mutex::new(None);
     let (finish_index, index_entered) = arm(&index_gate);
-    let c = Numbers::start(
+    let c = Numbers::start_with_policy(
         &path,
         move |&n| {
             if n == 3 {
@@ -134,6 +135,7 @@ fn worker_panic_disconnects_receipts_while_enqueue_holds_snapshot() {
         },
         |_, _, _, _| {},
         true,
+        Default::default(),
     )
     .unwrap();
     let update = c.update(1, |_| Some(2)).unwrap();
@@ -243,13 +245,14 @@ fn queued_edit_allows_later_shrink_to_offset_earlier_growth() {
 #[test_case(true; "insert")]
 fn queued_write_validates_the_decoded_value(insert: bool) {
     let (_dir, path, _) = files(b"1.0\n");
-    let c = JsonlCollection::start(
+    let c = JsonlCollection::start_with_policy(
         &path,
         |_: &Option<f32>| [0],
         Default::default(),
         |value| value.is_some().then_some(()).ok_or("missing value"),
         |_, _, _, _| {},
         true,
+        Default::default(),
     )
     .unwrap();
     if insert {
@@ -571,7 +574,7 @@ fn interleaved_writes_keep_remaining_pending_indexes(reject: bool) {
         |previous, incoming, replaced, startup| {
             if !startup && !replaced {
                 for entry in incoming {
-                    assert_eq!(previous.entries().len(), entry.metadata.line_index);
+                    assert_eq!(previous.entries().count(), entry.metadata.line_index);
                     assert!(previous.matching(&entry.value).next().is_none());
                     if entry.metadata.line_index > 0 {
                         assert_eq!(previous.matching(&0).next_back().unwrap().value, entry.value - 1);
@@ -1085,10 +1088,7 @@ fn edited_prefix_reloads_from_zero(initial: &[u8]) {
     let options = entries(2);
     with_records(initial, options, |c, path| {
         fs::write(path, b"123\n4\n").unwrap();
-        eventually(|| {
-            c.read(|s| s.entries().iter().map(|e| e.value).eq([123, 4]))
-                .unwrap_or(false)
-        });
+        eventually(|| c.read(|s| s.entries().map(|e| e.value).eq([123, 4])).unwrap_or(false));
     });
 }
 
