@@ -173,6 +173,8 @@ impl CommandActor {
 
 #[derive(Debug, Clone, Display)]
 pub enum ActorIdentity {
+    /// Constructed after the server validates a player for this exact command declaration.
+    AuthorizedRpcPlayer { player_id: u64, command_type: std::any::TypeId },
     ClientConsole,
     ServerConsole,
     GamePlayer {

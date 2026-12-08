@@ -190,18 +190,14 @@ impl CommandSubscriber {
         req: &CommandRequest,
     ) -> CommandOutcome {
         let executed_from_console = matches!(req.source, CommandSource::ServerConsole | CommandSource::ClientConsole);
-        let host_console = req.source == CommandSource::ServerConsole
-            && matches!(req.actor.identity, crate::unchained::events::models::ActorIdentity::ServerConsole)
-            && req.actor.permissions.flags.is_all();
-
-        if !host_console && command.declaration().is_some_and(|declaration| declaration.rpc.is_some()) {
+        if !authorized_dispatch(command.declaration(), req) {
             return CommandOutcome::Rejected(CommandRejected {
                 name: req.name.clone(),
                 args: req.args.clone(),
                 raw_args: req.raw_args.clone(),
                 actor: req.actor.clone(),
                 source: req.source.clone(),
-                rejection_reason: "Command requires server RPC dispatch".to_owned(),
+                rejection_reason: "Command requires server authorization".to_owned(),
             });
         }
 
@@ -336,6 +332,24 @@ impl Subscriber<GameEvent> for CommandSubscriber {
     }
 }
 
+fn authorized_dispatch(declaration: Option<&crate::unchained::commands::CommandDeclaration>, req: &CommandRequest) -> bool {
+    use crate::unchained::{commands::RpcRole, events::models::ActorIdentity};
+    let rpc = declaration.filter(|d| d.rpc.is_some());
+    if let ActorIdentity::AuthorizedRpcPlayer { command_type, .. } = &req.actor.identity {
+        return rpc.is_some_and(|d| (d.args)() == *command_type);
+    }
+    let Some(d) = rpc else { return true };
+    match (&req.source, &req.actor.identity) {
+        (CommandSource::ServerConsole, ActorIdentity::ServerConsole) => req.actor.permissions.flags.is_all(),
+        // Discord supplies its own authenticated actor. Only roles mapped by the
+        // Discord integration can be checked without a native player controller.
+        (CommandSource::Discord, ActorIdentity::DiscordUser { .. }) => {
+            matches!(d.rpc, Some(RpcRole::Required("admin" | "moderator")))
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,7 +387,7 @@ mod tests {
         handler.execute(&req).await;
     }
 
-    #[unchained_macros_core::game_command(input = [chat, console], name = "setbool", about = "sets a bool when executed")]
+    #[unchained_plugin_proc_macros::game_command(input = [chat, console], name = "setbool", about = "sets a bool when executed")]
     #[derive(Parser, Debug)]
     struct SetBoolArgs {}
 

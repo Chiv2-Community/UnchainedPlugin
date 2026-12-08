@@ -101,6 +101,7 @@ pub(crate) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenS
         #item
         ::inventory::submit! {
             crate::unchained::commands::CommandDeclaration {
+                name: || <#args as ::clap::CommandFactory>::command().get_name().to_owned(),
                 args: ::std::any::TypeId::of::<#args>,
                 sources: crate::unchained::commands::CommandSources {
                     console: #console,

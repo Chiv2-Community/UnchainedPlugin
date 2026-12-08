@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use clap::Parser;
 use itertools::Itertools;
 
-#[unchained_macros_core::game_command(input = [server_console], role = "admin", name = "game-info", about = "show game info")]
+#[unchained_plugin_proc_macros::game_command(input = [server_console], role = "admin", name = "game-info", about = "show game info")]
 #[derive(Parser, Clone)]
 pub struct GameInfoArgs {}
 

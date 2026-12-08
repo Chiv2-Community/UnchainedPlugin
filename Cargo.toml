@@ -4,7 +4,7 @@ default-members = ["unchained-plugin"]
 members = [
     "xtask",
     "build/plan",
-    "unchained-plugin",
+    "unchained-plugin", "unchained-plugin/proc-macros",
     "unchained-sdk",
     "unchained-log4rs",
     "unchained-macros-core", "unchained-macros-core/impl",
