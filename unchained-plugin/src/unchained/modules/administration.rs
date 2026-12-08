@@ -3,7 +3,11 @@
 use crate::unchained::features::administration::{Ban, BanKey, BanManager, BanType, Identity};
 use chrono::Utc;
 use std::{net::IpAddr, num::NonZeroU32};
+#[cfg(any(feature = "server_registration", test))]
 use unchained_sdk::Chivalry2::Engine::APlayerController;
+
+#[cfg(feature = "server_registration")]
+mod native;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BanDuration {
@@ -74,12 +78,13 @@ impl BanDuration {
     }
 }
 
+#[cfg(any(feature = "server_registration", test))]
 #[derive(Debug, PartialEq, Eq)]
-pub struct PlayerKick {
-    pub controller: *mut APlayerController,
-    pub player_name: Option<String>,
-    pub playfab_id: Option<String>,
-    pub reason: String,
+struct PlayerKick {
+    controller: *mut APlayerController,
+    player_name: Option<String>,
+    playfab_id: Option<String>,
+    reason: String,
 }
 
 #[cfg(any(feature = "server_registration", test))]
@@ -118,7 +123,7 @@ impl AccountBanCommand {
         }
     }
 
-    pub(crate) fn execute(
+    fn queue_change(
         self,
         manager: &BanManager,
         moderator: Identity,
@@ -404,7 +409,7 @@ mod tests {
         };
         let controller = std::ptr::dangling_mut::<APlayerController>();
         let result = parse_account(name, line)
-            .execute(&manager, Identity::console(), [(player, controller)])
+            .queue_change(&manager, Identity::console(), [(player, controller)])
             .unwrap();
         assert_eq!(
             result,
@@ -434,7 +439,7 @@ mod tests {
                 std::ptr::dangling_mut::<APlayerController>(),
             )
         });
-        let result = parse_account("BanByName", line).execute(&manager, Identity::console(), players);
+        let result = parse_account("BanByName", line).queue_change(&manager, Identity::console(), players);
         assert_eq!(result, Err(error.into()));
         manager.flush(WAIT).unwrap();
         assert!(std::fs::read(path).unwrap().is_empty());
@@ -466,7 +471,7 @@ mod tests {
                 ..Identity::default()
             };
             let kick = parse_account("BanById", "abc 12 Rule violation")
-                .execute(&manager, moderator.clone(), [])
+                .queue_change(&manager, moderator.clone(), [])
                 .unwrap();
             assert_eq!(kick, None);
             (BanType::Account, offender)
@@ -498,10 +503,10 @@ mod tests {
                 .unwrap();
         } else {
             parse_account("BanById", "ABC permanent")
-                .execute(&manager, Identity::console(), [])
+                .queue_change(&manager, Identity::console(), [])
                 .unwrap();
             let kick = parse_account("unbanbyid", "abc Appeal accepted")
-                .execute(
+                .queue_change(
                     &manager,
                     moderator.clone(),
                     std::iter::from_fn(|| panic!("unban does not inspect connected players")),
