@@ -421,7 +421,9 @@ mod tests {
     #[test_case("Shared permanent", "Multiple players matched; use a unique PlayFab ID"; "ambiguous name")]
     fn rejects_nonunique_name(line: &str, error: &str) {
         let dir = tempfile::tempdir().unwrap();
-        let manager = manager(&dir);
+        let path = dir.path().join("bans.json");
+        std::fs::write(&path, []).unwrap();
+        let manager = BanManager::open(path.clone(), Duration::from_secs(300)).unwrap();
         let players = ["ABC", "DEF"].map(|id| {
             (
                 Identity {
@@ -435,19 +437,19 @@ mod tests {
         let result = parse_account("BanByName", line).execute(&manager, Identity::console(), players);
         assert_eq!(result, Err(error.into()));
         manager.flush(WAIT).unwrap();
-        assert!(manager.snapshot().unwrap().is_empty());
+        assert!(std::fs::read(path).unwrap().is_empty());
     }
 
-    #[test_case(false; "account")]
-    #[test_case(true; "IP")]
-    fn ban_records_moderator_and_target(ip: bool) {
+    #[test_case(BanKey::playfab("abc").unwrap(); "account")]
+    #[test_case(BanKey::ip("192.0.2.1".parse().unwrap()); "IP")]
+    fn ban_records_moderator_and_target(key: BanKey) {
         let dir = tempfile::tempdir().unwrap();
         let manager = manager(&dir);
         let moderator = Identity {
             playfab_id: Some("DEF".into()),
             ..Identity::default()
         };
-        let (kind, offender) = if ip {
+        let (kind, offender) = if matches!(key, BanKey::Ip(_)) {
             parse_host("banbyip ::ffff:192.0.2.1 12 Rule violation")
                 .execute(&manager, moderator.clone())
                 .unwrap();
@@ -470,8 +472,7 @@ mod tests {
             (BanType::Account, offender)
         };
         manager.flush(WAIT).unwrap();
-        let snapshot = manager.snapshot().unwrap();
-        let ban = &snapshot[0];
+        let ban = manager.get_latest_ban(&key).unwrap().unwrap();
         assert_eq!(ban.ban_type, kind);
         assert_eq!(ban.banned_by, moderator);
         assert_eq!(ban.offender, offender);
@@ -479,16 +480,16 @@ mod tests {
         assert_eq!(ban.ban_duration.as_deref(), Some("12 hours"));
     }
 
-    #[test_case(false; "account")]
-    #[test_case(true; "IP")]
-    fn unban_records_moderator_and_reason(ip: bool) {
+    #[test_case(BanKey::playfab("abc").unwrap(); "account")]
+    #[test_case(BanKey::ip("192.0.2.1".parse().unwrap()); "IP")]
+    fn unban_records_moderator_and_reason(key: BanKey) {
         let dir = tempfile::tempdir().unwrap();
         let manager = manager(&dir);
         let moderator = Identity {
             playfab_id: Some("DEF".into()),
             ..Identity::default()
         };
-        if ip {
+        if matches!(key, BanKey::Ip(_)) {
             parse_host("banbyip 192.0.2.1 permanent")
                 .execute(&manager, Identity::console())
                 .unwrap();
@@ -508,8 +509,8 @@ mod tests {
                 .unwrap();
         }
         manager.flush(WAIT).unwrap();
-        let snapshot = manager.snapshot().unwrap();
-        let unban = snapshot[0].forced_expiration.as_ref().unwrap();
+        let ban = manager.get_latest_ban(&key).unwrap().unwrap();
+        let unban = ban.forced_expiration.unwrap();
         assert_eq!(unban.expired_by, moderator);
         assert_eq!(unban.reason.as_deref(), Some("Appeal accepted"));
     }
