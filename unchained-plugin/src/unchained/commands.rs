@@ -30,9 +30,6 @@ use crate::unchained::events::models::{ActorIdentity, ActorPermissions, CommandA
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::modules::administration::HostModerationCommand;
 
-#[cfg(feature = "server_registration")]
-pub(crate) mod rpc;
-
 pub type CommandResult = anyhow::Result<()>;
 
 pub static NATIVE_COMMAND_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -57,7 +54,7 @@ pub enum RpcRole {
 inventory::collect!(CommandDeclaration);
 
 /// Read-only on the game thread; do not lock the asynchronous command subscriber here.
-fn rpc_declaration(name: &str) -> Option<&'static CommandDeclaration> {
+pub(crate) fn rpc_declaration(name: &str) -> Option<&'static CommandDeclaration> {
     static COMMANDS: std::sync::LazyLock<std::collections::HashMap<String, &'static CommandDeclaration>> =
         std::sync::LazyLock::new(|| inventory::iter::<CommandDeclaration>.into_iter()
             .filter(|d| d.rpc.is_some()).map(|d| ((d.name)().to_ascii_lowercase(), d)).collect());
@@ -204,7 +201,7 @@ pub fn spawn_cli_handler() {
             let line = buffer.trim();
             if !is_server {
                 #[cfg(feature = "server_registration")]
-                let handled = rpc::try_forward_console(line);
+                let handled = crate::unchained::runtime_modifications::commands::rpc::try_forward_console(line);
                 #[cfg(not(feature = "server_registration"))]
                 let handled = line.split_whitespace().next().and_then(rpc_declaration).is_some();
                 if handled {

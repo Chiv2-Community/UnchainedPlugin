@@ -127,7 +127,7 @@ pub(crate) fn capture_chat(player: &ATBLPlayerState, message: *const FString, ch
     let command = player_command_event(&sender, &message, chat_type);
     #[cfg(feature = "server_registration")]
     let command = command.filter(|_| {
-        !crate::unchained::commands::rpc::handle_chat(player, message.strip_prefix('!').unwrap_or(&message), has_authority())
+        !crate::unchained::runtime_modifications::commands::rpc::handle_chat(player, message.strip_prefix('!').unwrap_or(&message), has_authority())
     });
     EVENT_SYSTEM
         .game_event_publisher
