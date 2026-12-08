@@ -20,9 +20,85 @@ const MINIMUM_ARCHIVE_PREFIX: usize = 1000;
 type RecordId = (BanKey, DateTime<Utc>);
 type Records = JsonlCollection<RecordId, BanKey, Ban>;
 
-pub struct BanStore(Records);
+pub struct BanManager(Records);
 
-impl BanStore {
+impl BanManager {
+    pub(crate) fn open(path: PathBuf, check_interval: Duration) -> Result<Self, String> {
+        Self::open_with_options(
+            path,
+            jsonl::CollectionOptions {
+                check_interval,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// `ip` must be the server-observed peer address, not a travel option.
+    pub(super) fn denial_message(
+        &self,
+        playfab_id: Option<&str>,
+        ip: IpAddr,
+        now: DateTime<Utc>,
+    ) -> Result<Option<String>, String> {
+        let account = playfab_id.map(BanKey::playfab).transpose()?;
+        self.0.read(|snapshot| {
+            account.into_iter().chain([BanKey::ip(ip)]).find_map(|key| {
+                snapshot
+                    .matching(&key)
+                    .filter(|e| e.value.ban_type == key.ban_type() && e.value.is_active(now))
+                    // Only the first insert for an event can become a saved ban.
+                    .filter(|e| {
+                        !e.pending
+                            || snapshot
+                                .get_by_key(&e.value.record_id())
+                                .is_some_and(|first| std::ptr::eq(first, *e))
+                    })
+                    .max_by_key(|e| e.value.time_of_ban)
+                    .map(|e| render::denial_message(e.value.reason.as_deref()))
+            })
+        })
+    }
+
+    fn open_with_options(path: PathBuf, options: jsonl::CollectionOptions) -> Result<Self, String> {
+        const ARCHIVE_SUFFIX: &[u8] = b".archive.jsonl";
+        let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+        let filename = path.file_name().ok_or("Expected a ban-list filename")?;
+        if jsonl::has_lock_suffix(filename) {
+            return Err("Active ban-list filenames must not end in .lock".into());
+        }
+        let filename = filename.as_encoded_bytes();
+        if filename
+            .last_chunk::<{ ARCHIVE_SUFFIX.len() }>()
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(ARCHIVE_SUFFIX))
+        {
+            return Err("Active ban-list filenames must not end in .archive.jsonl".into());
+        }
+        let default_name =
+            filename == NAME.as_bytes() || (cfg!(windows) && filename.eq_ignore_ascii_case(NAME.as_bytes()));
+        let policy = jsonl::WritePolicy {
+            rotation: Some(jsonl::RotationPolicy {
+                archive: if default_name {
+                    path.with_file_name("ban-list.archive.jsonl")
+                } else {
+                    path.with_added_extension("custom.archive.jsonl")
+                },
+                expired: |ban: &Ban| ban.effective_expiration().is_some_and(|end| end <= Utc::now()),
+                minimum_prefix: MINIMUM_ARCHIVE_PREFIX,
+            }),
+            key: Some(Ban::record_id),
+        };
+        Records::start_with_policy(
+            path,
+            Ban::indexes,
+            options,
+            Ban::normalize,
+            log_ban_changes,
+            false,
+            policy,
+        )
+        .map(Self)
+    }
+
     pub fn ban(&self, ban: Ban) -> Result<(), String> {
         self.0.insert(ban).map(drop).map_err(|error| error.to_string())
     }
@@ -70,7 +146,7 @@ impl BanStore {
     }
 }
 
-impl Drop for BanStore {
+impl Drop for BanManager {
     fn drop(&mut self) {
         if self.0.has_pending_writes() {
             if let Err(error) = self.flush(Duration::from_secs(3)) {
@@ -78,81 +154,6 @@ impl Drop for BanStore {
             }
         }
     }
-}
-
-pub(crate) fn open(path: PathBuf, check_interval: Duration) -> Result<BanStore, String> {
-    open_with_options(
-        path,
-        jsonl::CollectionOptions {
-            check_interval,
-            ..Default::default()
-        },
-    )
-}
-
-/// `ip` must be the server-observed peer address, not a travel option.
-pub(super) fn denial_message(
-    store: &BanStore,
-    playfab_id: Option<&str>,
-    ip: IpAddr,
-    now: DateTime<Utc>,
-) -> Result<Option<String>, String> {
-    let account = playfab_id.map(BanKey::playfab).transpose()?;
-    store.0.read(|snapshot| {
-        account.into_iter().chain([BanKey::ip(ip)]).find_map(|key| {
-            snapshot
-                .matching(&key)
-                .filter(|e| e.value.ban_type == key.ban_type() && e.value.is_active(now))
-                // Only the first insert for an event can become a saved ban.
-                .filter(|e| {
-                    !e.pending
-                        || snapshot
-                            .get_by_key(&e.value.record_id())
-                            .is_some_and(|first| std::ptr::eq(first, *e))
-                })
-                .max_by_key(|e| e.value.time_of_ban)
-                .map(|e| render::denial_message(e.value.reason.as_deref()))
-        })
-    })
-}
-
-fn open_with_options(path: PathBuf, options: jsonl::CollectionOptions) -> Result<BanStore, String> {
-    const ARCHIVE_SUFFIX: &[u8] = b".archive.jsonl";
-    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
-    let filename = path.file_name().ok_or("Expected a ban-list filename")?;
-    if jsonl::has_lock_suffix(filename) {
-        return Err("Active ban-list filenames must not end in .lock".into());
-    }
-    let filename = filename.as_encoded_bytes();
-    if filename
-        .last_chunk::<{ ARCHIVE_SUFFIX.len() }>()
-        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(ARCHIVE_SUFFIX))
-    {
-        return Err("Active ban-list filenames must not end in .archive.jsonl".into());
-    }
-    let default_name = filename == NAME.as_bytes() || (cfg!(windows) && filename.eq_ignore_ascii_case(NAME.as_bytes()));
-    let policy = jsonl::WritePolicy {
-        rotation: Some(jsonl::RotationPolicy {
-            archive: if default_name {
-                path.with_file_name("ban-list.archive.jsonl")
-            } else {
-                path.with_added_extension("custom.archive.jsonl")
-            },
-            expired: |ban: &Ban| ban.effective_expiration().is_some_and(|end| end <= Utc::now()),
-            minimum_prefix: MINIMUM_ARCHIVE_PREFIX,
-        }),
-        key: Some(Ban::record_id),
-    };
-    Records::start_with_policy(
-        path,
-        Ban::indexes,
-        options,
-        Ban::normalize,
-        log_ban_changes,
-        false,
-        policy,
-    )
-    .map(BanStore)
 }
 
 fn log_ban_changes(old: &Snapshot<RecordId, BanKey, Ban>, incoming: &[JsonlEntry<Ban>], change: LoadChange) {

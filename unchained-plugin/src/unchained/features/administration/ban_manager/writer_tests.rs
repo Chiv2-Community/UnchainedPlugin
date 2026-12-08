@@ -1,4 +1,4 @@
-use super::super::{jsonl::CollectionOptions, model::BanKey, open_with_options};
+use super::super::{jsonl::CollectionOptions, model::BanKey};
 use super::*;
 use test_case::test_case;
 
@@ -35,15 +35,15 @@ fn archives_expired_bans_before_live_bans(count_limit: bool, filename: &str, arc
             ..Default::default()
         }
     };
-    let store = open_with_options(path.clone(), options).unwrap();
-    store.ban(account_ban("003")).unwrap();
-    store.flush(WAIT).unwrap();
+    let manager = BanManager::open_with_options(path.clone(), options).unwrap();
+    manager.ban(account_ban("003")).unwrap();
+    manager.flush(WAIT).unwrap();
     let archived: Vec<Ban> = serde_jsonlines::json_lines(dir.path().join(archive))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(archived, [expired, forced]);
-    assert_eq!(store.snapshot().unwrap(), [ban(), future, account_ban("003")]);
+    assert_eq!(manager.snapshot().unwrap(), [ban(), future, account_ban("003")]);
 }
 
 #[test]
@@ -62,12 +62,12 @@ fn default_and_extensionless_custom_lists_archive_separately() {
             max_entries: 1,
             ..Default::default()
         };
-        (open_with_options(path, options).unwrap(), archive, expired)
+        (BanManager::open_with_options(path, options).unwrap(), archive, expired)
     });
 
-    for (store, _, _) in &lists {
-        store.ban(ban()).unwrap();
-        store.flush(WAIT).unwrap();
+    for (manager, _, _) in &lists {
+        manager.ban(ban()).unwrap();
+        manager.flush(WAIT).unwrap();
     }
     for (_, archive, expired) in lists {
         let archived: Vec<Ban> = serde_jsonlines::json_lines(dir.path().join(archive))
@@ -87,7 +87,9 @@ fn default_and_extensionless_custom_lists_archive_separately() {
 fn rejects_reserved_filename_as_active_list(filename: &str, reserved_suffix: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(filename);
-    let error = open(path, Duration::from_secs(300)).err().expect("reserved filename");
+    let error = BanManager::open(path, Duration::from_secs(300))
+        .err()
+        .expect("reserved filename");
     assert_eq!(
         error,
         format!("Active ban-list filenames must not end in {reserved_suffix}")
@@ -98,8 +100,8 @@ fn rejects_reserved_filename_as_active_list(filename: &str, reserved_suffix: &st
 fn queued_ban_is_enforced_until_queued_unban_is_saved() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(NAME);
-    let store = open(path.clone(), Duration::from_secs(300)).unwrap();
-    store.flush(WAIT).unwrap();
+    let manager = BanManager::open(path.clone(), Duration::from_secs(300)).unwrap();
+    manager.flush(WAIT).unwrap();
     let lock = fs::File::options()
         .create(true)
         .truncate(false)
@@ -108,30 +110,30 @@ fn queued_ban_is_enforced_until_queued_unban_is_saved() {
         .open(path.with_added_extension("lock"))
         .unwrap();
     lock.try_lock().unwrap();
-    store.ban(ban()).unwrap();
+    manager.ban(ban()).unwrap();
     let mut retry = ban();
     retry.ban_type = BanType::Ip;
     retry.reason = Some("Updated audit note".into());
     let other_ip = "192.0.2.99".parse().unwrap();
     retry.offender.ip_address = Some(other_ip);
-    store.ban(retry.clone()).unwrap();
-    assert_eq!(denial_message(&store, None, other_ip, Utc::now()), Ok(None));
-    store
+    manager.ban(retry.clone()).unwrap();
+    assert_eq!(manager.denial_message(None, other_ip, Utc::now()), Ok(None));
+    manager
         .unban_key(BanKey::playfab("ABC").unwrap(), Identity::console(), None)
         .unwrap();
-    assert_eq!(is_banned(&store, "ABC", Utc::now()), Ok(true));
+    assert_eq!(is_banned(&manager, "ABC", Utc::now()), Ok(true));
     lock.unlock().unwrap();
-    store.flush(WAIT).unwrap();
-    assert_eq!(is_banned(&store, "ABC", Utc::now()), Ok(false));
-    assert!(store.snapshot().unwrap()[0].forced_expiration.is_some());
+    manager.flush(WAIT).unwrap();
+    assert_eq!(is_banned(&manager, "ABC", Utc::now()), Ok(false));
+    assert!(manager.snapshot().unwrap()[0].forced_expiration.is_some());
     // Flush can report completion just before the worker drops its lock.
     lock.lock().unwrap();
-    store.ban(retry).unwrap();
-    assert_eq!(denial_message(&store, None, other_ip, Utc::now()), Ok(None));
+    manager.ban(retry).unwrap();
+    assert_eq!(manager.denial_message(None, other_ip, Utc::now()), Ok(None));
     drop(lock);
-    store.flush(WAIT).unwrap();
-    assert_eq!(is_banned(&store, "ABC", Utc::now()), Ok(false));
-    assert_eq!(store.snapshot().unwrap().len(), 1);
+    manager.flush(WAIT).unwrap();
+    assert_eq!(is_banned(&manager, "ABC", Utc::now()), Ok(false));
+    assert_eq!(manager.snapshot().unwrap().len(), 1);
 }
 
 #[test]
@@ -139,19 +141,19 @@ fn ip_only_event_uses_canonical_ip_and_ban_time() {
     let mut original = ban();
     original.ban_type = BanType::Ip;
     original.offender.playfab_id = None;
-    let (_dir, store) = state_with([original.clone()]);
+    let (_dir, manager) = state_with([original.clone()]);
     let mut retry = original.clone();
     retry.offender.ip_address = Some("::ffff:192.0.2.1".parse().unwrap());
     retry.banned_by = Identity::console();
-    store.ban(retry).unwrap();
+    manager.ban(retry).unwrap();
     let mut later = original.clone();
     later.time_of_ban += TimeDelta::seconds(1);
-    store.ban(later.clone()).unwrap();
+    manager.ban(later.clone()).unwrap();
     let mut different_ip = original.clone();
     different_ip.offender.ip_address = Some("192.0.2.2".parse().unwrap());
-    store.ban(different_ip.clone()).unwrap();
-    store.flush(WAIT).unwrap();
-    assert_eq!(store.snapshot().unwrap(), [original, later, different_ip]);
+    manager.ban(different_ip.clone()).unwrap();
+    manager.flush(WAIT).unwrap();
+    assert_eq!(manager.snapshot().unwrap(), [original, later, different_ip]);
 }
 
 #[test_case(BanType::Account, BanType::Ip; "PlayFab audit identity is not unbanned")]
@@ -167,12 +169,12 @@ fn unban_only_changes_active_bans_for_the_enforcement_target(target: BanType, au
         BanType::Account => BanKey::playfab("abc").unwrap(),
         BanType::Ip => BanKey::ip("::ffff:192.0.2.1".parse().unwrap()),
     };
-    let (_dir, store) = state_with([matching, audit_match.clone(), future.clone()]);
+    let (_dir, manager) = state_with([matching, audit_match.clone(), future.clone()]);
 
-    store.unban_key(key, Identity::console(), None).unwrap();
-    store.flush(WAIT).unwrap();
+    manager.unban_key(key, Identity::console(), None).unwrap();
+    manager.flush(WAIT).unwrap();
 
-    let saved = store.snapshot().unwrap();
+    let saved = manager.snapshot().unwrap();
     assert!(saved[0].forced_expiration.is_some());
     assert_eq!(saved[1..], [audit_match, future]);
 }
@@ -181,9 +183,9 @@ fn unban_only_changes_active_bans_for_the_enforcement_target(target: BanType, au
 fn shutdown_persists_a_queued_ban() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(NAME);
-    let store = open(path.clone(), Duration::from_secs(300)).unwrap();
-    store.ban(ban()).unwrap();
-    drop(store);
+    let manager = BanManager::open(path.clone(), Duration::from_secs(300)).unwrap();
+    manager.ban(ban()).unwrap();
+    drop(manager);
     let saved: Vec<Ban> = serde_jsonlines::json_lines(path)
         .unwrap()
         .collect::<Result<_, _>>()

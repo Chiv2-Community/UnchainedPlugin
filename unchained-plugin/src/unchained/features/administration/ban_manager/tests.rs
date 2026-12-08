@@ -1,7 +1,6 @@
 use super::{
-    denial_message,
     model::{Ban, BanType, ForcedExpiration, Identity},
-    open, render, BanStore, NAME,
+    render, BanManager, NAME,
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_jsonlines::{append_json_lines, write_json_lines};
@@ -63,13 +62,13 @@ fn appended_ban_is_enforced_alongside_existing_bans() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(NAME);
     write_json_lines(&path, [ban()]).unwrap();
-    let store = open(path.clone(), Duration::from_secs(300)).unwrap();
-    eventually(|| is_banned(&store, "ABC", Utc::now()) == Ok(true));
+    let manager = BanManager::open(path.clone(), Duration::from_secs(300)).unwrap();
+    eventually(|| is_banned(&manager, "ABC", Utc::now()) == Ok(true));
     let mut next = ban();
     next.offender.playfab_id = Some("DEF".into());
     append_json_lines(&path, [&next]).unwrap();
-    eventually(|| is_banned(&store, "DEF", Utc::now()) == Ok(true));
-    assert_eq!(is_banned(&store, "ABC", Utc::now()), Ok(true));
+    eventually(|| is_banned(&manager, "DEF", Utc::now()) == Ok(true));
+    assert_eq!(is_banned(&manager, "ABC", Utc::now()), Ok(true));
 }
 
 #[test]
@@ -88,8 +87,10 @@ fn startup_counts_distinct_accounts_then_ip_only_offenders() {
     );
 }
 
-fn is_banned(store: &BanStore, id: &str, now: DateTime<Utc>) -> Result<bool, String> {
-    denial_message(store, Some(id), std::net::Ipv4Addr::LOCALHOST.into(), now).map(|r| r.is_some())
+fn is_banned(manager: &BanManager, id: &str, now: DateTime<Utc>) -> Result<bool, String> {
+    manager
+        .denial_message(Some(id), std::net::Ipv4Addr::LOCALHOST.into(), now)
+        .map(|r| r.is_some())
 }
 
 fn eventually(mut predicate: impl FnMut() -> bool) {
@@ -170,8 +171,8 @@ fn bad_record_blocks_admission_until_repaired() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(NAME);
     write_json_lines(&path, [ban()]).unwrap();
-    let store = open(path.clone(), Duration::from_secs(300)).unwrap();
-    eventually(|| is_banned(&store, "ABC", Utc::now()) == Ok(true));
+    let manager = BanManager::open(path.clone(), Duration::from_secs(300)).unwrap();
+    eventually(|| is_banned(&manager, "ABC", Utc::now()) == Ok(true));
     // A valid first record must not make a partially malformed snapshot usable.
     let bad = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
     fs::write(
@@ -180,21 +181,21 @@ fn bad_record_blocks_admission_until_repaired() {
     )
     .unwrap();
     bad.persist(&path).unwrap();
-    eventually(|| is_banned(&store, "DEF", Utc::now()).is_err_and(|e| e.contains("line 2")));
+    eventually(|| is_banned(&manager, "DEF", Utc::now()).is_err_and(|e| e.contains("line 2")));
     let repaired = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
     write_json_lines(repaired.path(), [ban()]).unwrap();
     repaired.persist(path).unwrap();
-    eventually(|| is_banned(&store, "DEF", Utc::now()) == Ok(false));
-    assert_eq!(is_banned(&store, "ABC", Utc::now()), Ok(true));
+    eventually(|| is_banned(&manager, "DEF", Utc::now()) == Ok(false));
+    assert_eq!(is_banned(&manager, "ABC", Utc::now()), Ok(true));
 }
 
-fn state_with(bans: impl IntoIterator<Item = Ban>) -> (tempfile::TempDir, BanStore) {
+fn state_with(bans: impl IntoIterator<Item = Ban>) -> (tempfile::TempDir, BanManager) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(NAME);
     write_json_lines(&path, bans).unwrap();
-    let store = open(path, Duration::from_secs(300)).unwrap();
-    eventually(|| is_banned(&store, "ABC", Utc::now()).is_ok());
-    (dir, store)
+    let manager = BanManager::open(path, Duration::from_secs(300)).unwrap();
+    eventually(|| is_banned(&manager, "ABC", Utc::now()).is_ok());
+    (dir, manager)
 }
 
 #[test_case(Some("abc"), "192.0.2.1", Some("Account ban"); "account takes precedence")]
@@ -212,7 +213,7 @@ fn returns_only_the_enforced_ban_reason(account: Option<&str>, ip: &str, expecte
     ip_ban.reason = Some("IP ban".into());
     let (_dir, state) = state_with([account_ban, ip_ban]);
 
-    let matched = denial_message(&state, account, ip.parse().unwrap(), Utc::now()).unwrap();
+    let matched = state.denial_message(account, ip.parse().unwrap(), Utc::now()).unwrap();
     assert_eq!(
         matched,
         expected.map(|reason| format!("You are banned from this server. Reason: {reason}"))
@@ -230,7 +231,8 @@ fn newest_active_ban_wins_even_if_an_older_record_comes_last() {
     inactive.reason = Some("Future reason".into());
     let (_dir, state) = state_with([newest, inactive, ban()]);
     assert_eq!(
-        denial_message(&state, Some("ABC"), "192.0.2.1".parse().unwrap(), now)
+        state
+            .denial_message(Some("ABC"), "192.0.2.1".parse().unwrap(), now)
             .unwrap()
             .as_deref(),
         Some("You are banned from this server. Reason: Newer reason")
@@ -296,9 +298,9 @@ fn history_reports_truncation(count: usize, truncated: bool) {
 fn reports_show_future_bans_as_scheduled() {
     let record = ban();
     let now = record.time_of_ban - TimeDelta::seconds(1);
-    let (_dir, store) = state_with([record]);
-    assert!(render::summary(&store.report(None).unwrap(), now).contains("Scheduled"));
-    assert!(render::details(&store.report(Some("ABC")).unwrap(), now).contains("Scheduled"));
+    let (_dir, manager) = state_with([record]);
+    assert!(render::summary(&manager.report(None).unwrap(), now).contains("Scheduled"));
+    assert!(render::details(&manager.report(Some("ABC")).unwrap(), now).contains("Scheduled"));
 }
 
 #[path = "writer_tests.rs"]

@@ -52,7 +52,7 @@ unsafe fn execute(moderator: &APlayerController, command: AccountBanCommand, nam
     let moderator_state =
         unsafe { ATBLPlayerState::from_ptr(moderator.base.player_state) }.ok_or("Moderator identity unavailable")?;
     let moderator = unsafe { player_identity(moderator_state, moderator) };
-    let kick = bans::with_store(|store| command.execute(store, moderator, players.into_iter().flatten()))?;
+    let kick = bans::with_manager(|manager| command.execute(manager, moderator, players.into_iter().flatten()))?;
     if let (Some(kick), Some(world)) = (kick, world) {
         if !unsafe { kick_player(world, &kick) } {
             let player_name = kick.player_name.as_deref().unwrap_or("<unknown>");
