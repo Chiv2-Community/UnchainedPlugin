@@ -33,6 +33,35 @@ pub type CommandResult = anyhow::Result<()>;
 
 pub static NATIVE_COMMAND_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Routing metadata emitted by the console and chat command attributes.
+#[derive(Debug)]
+pub struct CommandDeclaration {
+    pub args: fn() -> std::any::TypeId,
+    pub console: bool,
+    pub chat: bool,
+    pub rpc: bool,
+    pub role: Option<&'static str>,
+}
+
+inventory::collect!(CommandDeclaration);
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum CommandSources {
+    All,
+    Only(CommandSource),
+    ConsoleAndChat,
+}
+
+impl CommandSources {
+    pub fn accepts(&self, source: &CommandSource) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(allowed) => allowed == source,
+            Self::ConsoleAndChat => matches!(source, CommandSource::ServerConsole | CommandSource::GameChat),
+        }
+    }
+}
+
 /// Where one console (stdin) line goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsoleRoute {
@@ -96,9 +125,7 @@ pub fn spawn_cli_handler() {
                     .iter()
                     .any(|registered_command|
                         registered_command.name().to_lowercase() == name
-                            && (registered_command.required_source() == Some(CommandSource::ServerConsole)
-                                || registered_command.required_source() == None
-                            )
+                            && registered_command.sources().accepts(&CommandSource::ServerConsole)
                     )
             };
 
@@ -163,7 +190,8 @@ pub trait ErasedCommand: Send + Sync {
     fn description(&self) -> String;
     fn usage(&self) -> String;
     fn group(&self) -> String;
-    fn required_source(&self) -> Option<CommandSource>;
+    fn sources(&self) -> CommandSources;
+    fn declaration(&self) -> Option<&'static CommandDeclaration>;
     fn required_permissions(&self) -> PermissionFlags;
     fn help(&self, show_emojis: bool, show_key: bool) -> String;
     async fn execute(&self, command: &CommandRequest);
@@ -173,17 +201,20 @@ pub trait ErasedCommand: Send + Sync {
 
 pub struct CommandHandler<T, Args> {
     command: T,
+    declaration: Option<&'static CommandDeclaration>,
     _phantom: PhantomData<Args>,
 }
 
 impl<T, Args> CommandHandler<T, Args>
 where
     T: Command<Args>,
-    Args: Parser + Send + Sync,
+    Args: Parser + Send + Sync + 'static,
 {
     pub fn new(command: T) -> Self {
         Self {
             command,
+            declaration: inventory::iter::<CommandDeclaration>.into_iter()
+                .find(|d| (d.args)() == std::any::TypeId::of::<Args>()),
             _phantom: PhantomData,
         }
     }
@@ -211,8 +242,17 @@ where
         self.command.group()
     }
 
-    fn required_source(&self) -> Option<CommandSource> {
-        self.command.required_source()
+    fn declaration(&self) -> Option<&'static CommandDeclaration> {
+        self.declaration
+    }
+
+    fn sources(&self) -> CommandSources {
+        match self.declaration {
+            Some(d) if d.console && d.chat => CommandSources::ConsoleAndChat,
+            Some(d) if d.console => CommandSources::Only(CommandSource::ServerConsole),
+            Some(_) => CommandSources::Only(CommandSource::GameChat),
+            None => self.command.required_source().map_or(CommandSources::All, CommandSources::Only),
+        }
     }
 
     fn required_permissions(&self) -> PermissionFlags {
@@ -225,18 +265,20 @@ where
         let source_tag =
             if show_key {
                 if show_emojis {
-                    match self.required_source() {
-                        Some(CommandSource::GameChat) => "🎮",
-                        Some(CommandSource::Discord) => "💬",
-                        Some(CommandSource::ServerConsole) => "🖳",
-                        None => "🌐",
+                    match self.sources() {
+                        CommandSources::Only(CommandSource::GameChat) => "🎮",
+                        CommandSources::Only(CommandSource::Discord) => "💬",
+                        CommandSources::Only(CommandSource::ServerConsole) => "🖳",
+                        CommandSources::All => "🌐",
+                        CommandSources::ConsoleAndChat => "🖳🎮",
                     }
                 } else {
-                    match self.required_source() {
-                        Some(CommandSource::GameChat) => "[Game]",
-                        Some(CommandSource::Discord) => "[Discord]",
-                        Some(CommandSource::ServerConsole) => "[Console]",
-                        None => "[Global]",
+                    match self.sources() {
+                        CommandSources::Only(CommandSource::GameChat) => "[Game]",
+                        CommandSources::Only(CommandSource::Discord) => "[Discord]",
+                        CommandSources::Only(CommandSource::ServerConsole) => "[Console]",
+                        CommandSources::All => "[Global]",
+                        CommandSources::ConsoleAndChat => "[Console+Game]",
                     }
                 }
             } else {

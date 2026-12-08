@@ -1,6 +1,6 @@
 
 use crate::unchained::commands::Command;
-use crate::unchained::events::models::{CommandRequest, CommandSource, PermissionFlags};
+use crate::unchained::events::models::{CommandRequest, PermissionFlags};
 use unchained_sdk::Chivalry2::TBL::ATBLGameMode;
 use unchained_sdk::Chivalry2::Engine::PlayerFlags;
 use unchained_sdk::Chivalry2::TBL::UTBLSystemLibrary;
@@ -9,8 +9,8 @@ use async_trait::async_trait;
 use clap::Parser;
 use itertools::Itertools;
 
+#[unchained_macros_core::console_command(name = "game-info", about = "show game info")]
 #[derive(Parser, Clone)]
-#[command(name = "game-info", about = "show game info")]
 pub struct GameInfoArgs {}
 
 pub struct GameInfoCommand;
@@ -18,7 +18,6 @@ pub struct GameInfoCommand;
 #[async_trait]
 impl Command<GameInfoArgs> for GameInfoCommand {
     fn required_permissions(&self) -> PermissionFlags { PermissionFlags::ADMIN }
-    fn required_source(&self) -> Option<CommandSource> { Some(CommandSource::ServerConsole) }
     async fn execute(&self, _args: GameInfoArgs, _command: &CommandRequest) {
         use crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread;
         run_on_game_thread(move || {
