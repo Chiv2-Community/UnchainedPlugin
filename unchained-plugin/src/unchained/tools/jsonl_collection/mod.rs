@@ -152,7 +152,7 @@ impl<I: Hash + Eq + Send + Sync + 'static, T: DeserializeOwned + Send + Sync + '
             index_of,
             options,
             |_| Ok(()),
-            |_, _, _, _| {},
+            |_, _, _| {},
             true,
             WritePolicy::default(),
         )
@@ -317,8 +317,17 @@ impl<
 
 type Indexer<I, T> = dyn Fn(&T, &mut dyn FnMut(I)) + Send + Sync;
 type Validator<T> = fn(&mut T) -> Result<(), &'static str>;
-// Previous snapshot, incoming records, replacement (rather than append), initial load.
-type Observer<K, I, T> = fn(&Snapshot<K, I, T>, &[JsonlEntry<T>], bool, bool);
+/// How incoming records relate to the previous confirmed snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadChange {
+    /// Startup load, including recovery from an invalid initial file.
+    Initial,
+    /// New records following the confirmed rows.
+    Append,
+    /// A full reload superseding the previous confirmed rows.
+    Replace,
+}
+type Observer<K, I, T> = fn(&Snapshot<K, I, T>, &[JsonlEntry<T>], LoadChange);
 /// Retain the last published snapshot for reconciliation while a load error blocks reads.
 struct CollectionState<K, I, T> {
     by_key: HashMap<K, usize>,
@@ -366,17 +375,15 @@ impl<K: Eq + Hash, I: Eq + Hash, T: DeserializeOwned> Inner<K, I, T> {
         completed: Vec<pending::CompletedInsert<'_>>,
     ) -> Result<(), String> {
         let full = force || self.progress.lock().load_error.is_some();
-        let startup = file.initial_load();
         let update = file.read_changes(&self.path, self.options, self.last_position(), full, self.validate);
-        if completed.is_empty() && matches!(update, Ok(file::Update::Unchanged)) {
+        if completed.is_empty() && matches!(update, Ok(None)) {
             return Ok(());
         }
         let mut state = self.state.write();
         state.pending.discard_pending(completed.len(), &*self.indexes);
         let separator = file.needs_separator();
-        let replaced = matches!(&update, Ok(file::Update::Replace(_)));
         let loaded = match update {
-            Ok(file::Update::Replace(entries) | file::Update::Append(entries)) => {
+            Ok(Some((change, entries))) => {
                 (self.observe)(
                     &Snapshot {
                         by_key: &state.by_key,
@@ -384,10 +391,9 @@ impl<K: Eq + Hash, I: Eq + Hash, T: DeserializeOwned> Inner<K, I, T> {
                         pending: None,
                     },
                     &entries,
-                    replaced,
-                    startup && replaced,
+                    change,
                 );
-                if replaced {
+                if change != LoadChange::Append {
                     state.confirmed = Rows::default();
                     state.by_key.clear();
                 }
@@ -402,7 +408,7 @@ impl<K: Eq + Hash, I: Eq + Hash, T: DeserializeOwned> Inner<K, I, T> {
                 }
                 Ok(())
             }
-            Ok(file::Update::Unchanged) => Ok(()),
+            Ok(None) => Ok(()),
             Err(e) => {
                 let changed = self.progress.lock().load_error.as_ref() != Some(&e);
                 if changed {

@@ -1,5 +1,5 @@
 //! Incremental reads and sidecar-locked appends.
-use super::{CollectionOptions, InsertError, JsonlEntry, RecordPosition, Validator};
+use super::{CollectionOptions, InsertError, JsonlEntry, LoadChange, RecordPosition, Validator};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_jsonlines::BufReadExt;
 use std::{
@@ -70,17 +70,9 @@ pub(super) enum FileStamp {
         terminated: bool,
     },
 }
-pub(super) enum Update<T> {
-    Unchanged,
-    Append(Vec<JsonlEntry<T>>),
-    Replace(Vec<JsonlEntry<T>>),
-}
+type Update<T> = Option<(LoadChange, Vec<JsonlEntry<T>>)>;
 
 impl FileStamp {
-    pub(super) fn initial_load(&self) -> bool {
-        matches!(self, Self::Unloaded | Self::Rejected { initial_load: true, .. })
-    }
-
     pub(super) fn read_changes<T: DeserializeOwned>(
         &mut self,
         path: &Path,
@@ -89,6 +81,12 @@ impl FileStamp {
         full: bool,
         validate: fn(&mut T) -> Result<(), &'static str>,
     ) -> Result<Update<T>, String> {
+        let initial_load = matches!(self, Self::Unloaded | Self::Rejected { initial_load: true, .. });
+        let reload = if initial_load {
+            LoadChange::Initial
+        } else {
+            LoadChange::Replace
+        };
         let end = last.map_or(0, |p| p.byte_offset + p.byte_length);
         let count = last.map_or(0, |p| p.line_index + 1);
         let Some(mut file) = open_data_file(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))? else {
@@ -97,18 +95,13 @@ impl FileStamp {
                 return Err(format!("JSONL file {} disappeared; restore the file", path.display()));
             }
             *self = Self::Missing;
-            return Ok(if full {
-                Update::Replace(Vec::new())
-            } else {
-                Update::Unchanged
-            });
+            return Ok(full.then(|| (reload, Vec::new())));
         };
         let meta = file.metadata().map_err(|e| e.to_string())?;
         // Identity, size, timestamp and bytes must describe the same open file across rename-over.
         let id = FileIdentity::of(&file, &meta).map_err(|e| e.to_string())?;
         // Remember the observed identity even if decoding fails. A subsequent
         // replacement can reuse the identity of the last *valid* snapshot.
-        let initial_load = self.initial_load();
         let previous = std::mem::replace(self, Self::Rejected { id, initial_load });
         let modified_time = meta.modified().map_err(|e| e.to_string())?;
         let len = meta.len();
@@ -122,7 +115,7 @@ impl FileStamp {
             && matches!(previous, Self::Present { modified, .. } if modified == modified_time)
         {
             *self = previous;
-            return Ok(Update::Unchanged);
+            return Ok(None);
         }
         if same && len == 0 && (count != 0 || matches!(previous, Self::Rejected { .. })) {
             return Err("JSONL file cleared in place; restore or atomically replace it".into());
@@ -147,15 +140,18 @@ impl FileStamp {
         };
         // A bad tail may indicate an edited prefix. Retry from zero on the same handle.
         let update = match append.then(|| read(end, count)) {
-            Some(Ok(entries)) => Update::Append(entries),
-            _ => Update::Replace(read(0, 0).map_err(|e| format!("JSONL file {}: {e}", path.display()))?),
+            Some(Ok(entries)) => (LoadChange::Append, entries),
+            _ => (
+                reload,
+                read(0, 0).map_err(|e| format!("JSONL file {}: {e}", path.display()))?,
+            ),
         };
         *self = Self::Present {
             id,
             modified: modified_time,
             terminated,
         };
-        Ok(update)
+        Ok(Some(update))
     }
     pub(super) fn needs_separator(&self) -> bool {
         matches!(self, Self::Present { terminated: false, .. })

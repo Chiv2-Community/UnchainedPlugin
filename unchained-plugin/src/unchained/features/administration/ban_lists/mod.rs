@@ -1,5 +1,5 @@
 //! Shared account and IP bans. Game-thread calls perform no filesystem I/O.
-use crate::unchained::tools::jsonl_collection::{self as jsonl, JsonlCollection, JsonlEntry, Snapshot};
+use crate::unchained::tools::jsonl_collection::{self as jsonl, JsonlCollection, JsonlEntry, LoadChange, Snapshot};
 use chrono::{DateTime, Utc};
 use model::ForcedExpiration;
 pub(crate) use model::{Ban, BanKey, BanType, Identity};
@@ -150,16 +150,16 @@ fn open_with_options(path: PathBuf, options: jsonl::CollectionOptions) -> Result
     .map(BanStore)
 }
 
-fn log_ban_changes(old: &Snapshot<RecordId, BanKey, Ban>, incoming: &[JsonlEntry<Ban>], replace: bool, startup: bool) {
+fn log_ban_changes(old: &Snapshot<RecordId, BanKey, Ban>, incoming: &[JsonlEntry<Ban>], change: LoadChange) {
     let bans = incoming.iter().map(|entry| &entry.value);
     let log_added = |ban: &Ban| sinfo!("{}", render::ban_added(ban));
-    if startup {
-        let players = unique_player_count(bans);
-        sinfo!("Loaded {} ban records for {players} unique players", incoming.len());
-    } else if replace {
-        old.additions(bans, Ban::record_id).for_each(log_added);
-    } else {
-        bans.for_each(log_added);
+    match change {
+        LoadChange::Initial => {
+            let players = unique_player_count(bans);
+            sinfo!("Loaded {} ban records for {players} unique players", incoming.len());
+        }
+        LoadChange::Replace => old.additions(bans, Ban::record_id).for_each(log_added),
+        LoadChange::Append => bans.for_each(log_added),
     }
 }
 
