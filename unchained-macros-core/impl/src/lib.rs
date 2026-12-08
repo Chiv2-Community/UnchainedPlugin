@@ -12,7 +12,7 @@ mod selection;
 mod signature;
 mod value;
 
-/// Expose a Clap argument struct to the listed inputs, e.g. `input = [chat, console]`.
+/// Expose a Clap argument struct to `input = any` or a list drawn from `chat`, `console`, `server_console`, and `discord`.
 /// Place before `derive(Parser)`.
 #[proc_macro_attribute]
 pub fn game_command(args: TokenStream, item: TokenStream) -> TokenStream {

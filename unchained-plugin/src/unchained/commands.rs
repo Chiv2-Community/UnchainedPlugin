@@ -37,8 +37,7 @@ pub static NATIVE_COMMAND_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 #[derive(Debug)]
 pub struct CommandDeclaration {
     pub args: fn() -> std::any::TypeId,
-    pub console: bool,
-    pub chat: bool,
+    pub sources: CommandSources,
     /// `None` is local execution. Every RPC has a server-side role policy.
     pub rpc: Option<RpcRole>,
 }
@@ -52,20 +51,71 @@ pub enum RpcRole {
 
 inventory::collect!(CommandDeclaration);
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub enum CommandSources {
-    All,
-    Only(CommandSource),
-    ConsoleAndChat,
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct CommandSources {
+    pub console: bool,
+    pub server_console: bool,
+    pub chat: bool,
+    pub discord: bool,
 }
 
 impl CommandSources {
-    pub fn accepts(&self, source: &CommandSource) -> bool {
-        match self {
-            Self::All => true,
-            Self::Only(allowed) => allowed == source,
-            Self::ConsoleAndChat => matches!(source, CommandSource::ServerConsole | CommandSource::GameChat),
+    const ALL: Self = Self { console: true, server_console: true, chat: true, discord: true };
+
+    fn from_required(source: Option<CommandSource>) -> Self {
+        let Some(source) = source else { return Self::ALL };
+        Self {
+            console: source == CommandSource::ClientConsole,
+            server_console: source == CommandSource::ServerConsole,
+            chat: source == CommandSource::GameChat,
+            discord: source == CommandSource::Discord,
         }
+    }
+
+    pub fn accepts(&self, source: &CommandSource) -> bool {
+        match source {
+            CommandSource::ServerConsole => self.server_console,
+            CommandSource::ClientConsole => self.console,
+            CommandSource::GameChat => self.chat,
+            CommandSource::Discord => self.discord,
+        }
+    }
+
+    pub fn allowed(self) -> impl Iterator<Item = CommandSource> {
+        [CommandSource::ServerConsole, CommandSource::ClientConsole, CommandSource::GameChat, CommandSource::Discord]
+            .into_iter().filter(move |source| self.accepts(source))
+    }
+
+    fn labels(self, emoji: bool) -> impl Iterator<Item = &'static str> {
+        self.allowed()
+            .filter(move |source| !(self.console && *source == CommandSource::ServerConsole))
+            .map(move |source| match (source, emoji) {
+                (CommandSource::ServerConsole, false) => "Server Console",
+                (CommandSource::ClientConsole, false) => "Console",
+                (CommandSource::ClientConsole, true) => "🖳",
+                (CommandSource::ServerConsole, true) => "🖥",
+                (CommandSource::GameChat, false) => "Game",
+                (CommandSource::GameChat, true) => "🎮",
+                (CommandSource::Discord, false) => "Discord",
+                (CommandSource::Discord, true) => "💬",
+            })
+    }
+
+    fn tag(self, emoji: bool) -> String {
+        if self == Self::ALL {
+            return if emoji { "🌐" } else { "[Global]" }.into();
+        }
+        let labels: Vec<_> = self.labels(emoji).collect();
+        if emoji { labels.concat() } else { format!("[{}]", labels.join("+")) }
+    }
+
+    pub fn legend(self, emoji: bool) -> String {
+        let description = match self.labels(false).collect::<Vec<_>>().as_slice() {
+            _ if self == Self::ALL => "Executable from anywhere".to_owned(),
+            [single] => format!("{single} Only"),
+            labels => labels.join(" or "),
+        };
+        format!("{}-{description}", self.tag(emoji))
     }
 }
 
@@ -121,6 +171,8 @@ pub fn spawn_cli_handler() {
         let input_source = std::io::stdin();
         let mut buffer = String::new();
 
+        let is_server = crate::cli_args().is_server();
+        let source = if is_server { CommandSource::ServerConsole } else { CommandSource::ClientConsole };
         while input_source.read_line(&mut buffer).is_ok_and(|count| count != 0) {
             // A line names a plugin command when it matches a registered
             // command that is console-eligible (ServerConsole or
@@ -132,11 +184,11 @@ pub fn spawn_cli_handler() {
                     .iter()
                     .any(|registered_command|
                         registered_command.name().to_lowercase() == name
-                            && registered_command.sources().accepts(&CommandSource::ServerConsole)
+                            && registered_command.sources().accepts(&source)
                     )
             };
 
-            match route_console_line(&buffer, crate::cli_args().is_server(), is_plugin_command) {
+            match route_console_line(&buffer, is_server, is_plugin_command) {
                 ConsoleRoute::Ignore => {}
                 ConsoleRoute::Native(line) => NATIVE_COMMAND_QUEUE.lock().unwrap().push(line),
                 ConsoleRoute::Command { name, args } => {
@@ -145,13 +197,13 @@ pub fn spawn_cli_handler() {
                         args,
                         raw_args: buffer.clone(),
                         actor: CommandActor {
-                            identity: ActorIdentity::ServerConsole,
+                            identity: if is_server { ActorIdentity::ServerConsole } else { ActorIdentity::ClientConsole },
                             permissions: ActorPermissions {
                                 flags: PermissionFlags::all(),
                             },
-                            display_name: "Server Console".to_string(),
+                            display_name: if is_server { "Server Console" } else { "Client Console" }.to_string(),
                         },
-                        source: CommandSource::ServerConsole,
+                        source: source.clone(),
                     }));
                 }
             }
@@ -181,7 +233,7 @@ pub trait Command<Args: Parser + CommandFactory + Send + Sync>: Send + Sync {
     fn group(&self) -> String {
         "General".to_string()
     }
-    fn required_permissions(&self) -> PermissionFlags;
+    fn required_permissions(&self) -> PermissionFlags { PermissionFlags::USER }
     fn required_source(&self) -> Option<CommandSource> {
         None
     }
@@ -254,43 +306,23 @@ where
     }
 
     fn sources(&self) -> CommandSources {
-        match self.declaration {
-            Some(d) if d.console && d.chat => CommandSources::ConsoleAndChat,
-            Some(d) if d.console => CommandSources::Only(CommandSource::ServerConsole),
-            Some(_) => CommandSources::Only(CommandSource::GameChat),
-            None => self.command.required_source().map_or(CommandSources::All, CommandSources::Only),
-        }
+        self.declaration.map_or_else(|| CommandSources::from_required(self.command.required_source()), |d| d.sources)
     }
 
     fn required_permissions(&self) -> PermissionFlags {
-        self.command.required_permissions()
+        let mut permissions = self.command.required_permissions();
+        if let Some(RpcRole::Required(role)) = self.declaration.and_then(|d| d.rpc.as_ref()) {
+            match *role {
+                "admin" => permissions.insert(PermissionFlags::ADMIN),
+                "moderator" => permissions.insert(PermissionFlags::MODERATOR),
+                _ => (), // Other named roles are checked by the RPC authorization path.
+            }
+        }
+        permissions
     }
 
     fn help(&self, show_emojis: bool, show_key: bool) -> String {
-        use crate::unchained::events::models::{CommandSource, PermissionFlags};
-
-        let source_tag =
-            if show_key {
-                if show_emojis {
-                    match self.sources() {
-                        CommandSources::Only(CommandSource::GameChat) => "🎮",
-                        CommandSources::Only(CommandSource::Discord) => "💬",
-                        CommandSources::Only(CommandSource::ServerConsole) => "🖳",
-                        CommandSources::All => "🌐",
-                        CommandSources::ConsoleAndChat => "🖳🎮",
-                    }
-                } else {
-                    match self.sources() {
-                        CommandSources::Only(CommandSource::GameChat) => "[Game]",
-                        CommandSources::Only(CommandSource::Discord) => "[Discord]",
-                        CommandSources::Only(CommandSource::ServerConsole) => "[Console]",
-                        CommandSources::All => "[Global]",
-                        CommandSources::ConsoleAndChat => "[Console+Game]",
-                    }
-                }
-            } else {
-                ""
-            };
+        let source_tag = if show_key { self.sources().tag(show_emojis) } else { String::new() };
 
         let lock = if self.required_permissions().contains(PermissionFlags::ADMIN) { 
             if show_emojis { "🔒" } else { "[Admin]" }
