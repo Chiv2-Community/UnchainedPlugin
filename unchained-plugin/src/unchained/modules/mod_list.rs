@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use clap::Parser;
 use std::sync::mpsc;
 
-#[unchained_macros_core::game_command(input = [console], name = "mod-list", about = "Lists all available and active mods")]
+#[unchained_plugin_proc_macros::game_command(input = [console], name = "mod-list", about = "Lists all available and active mods")]
 #[derive(Parser, Clone)]
 pub struct ListModsArgs {}
 
