@@ -28,6 +28,43 @@ pub struct RotationPolicy<T> {
     pub minimum_prefix: usize,
 }
 
+impl<I: Eq + Hash, T: DeserializeOwned> JsonlCollection<I, T> {
+    /// Move matching entries to `destination` in file order and return the number moved.
+    /// `predicate` sees current source positions; for example, `|e| e.metadata.line_index < 1000`.
+    /// Do not call back into the collection from the predicate.
+    ///
+    /// An existing destination must be a regular JSONL file. Its bytes are preserved and
+    /// the moved records are appended, inserting a separating LF if needed. Archive size
+    /// is independent of the source limits. No matches leave both data files unchanged.
+    /// Only confirmed records can be rotated. Wait on insert receipts to include pending records.
+    /// On success, source positions and the index reflect the remaining records.
+    ///
+    /// Uses both sidecar locks; contention returns [`RotateError::Rejected`]. Each file
+    /// is replaced atomically, destination first. An interruption between replacements
+    /// can leave duplicates; reconcile before retrying [`RotateError::Archived`].
+    pub fn rotate(
+        &self,
+        destination: impl AsRef<Path>,
+        mut predicate: impl FnMut(&JsonlEntry<T>) -> bool,
+    ) -> Result<usize, RotateError> {
+        let data = &self.inner;
+        let dest = rotation_destination(&data.path, destination.as_ref())?;
+        let source_lock = super::file::try_lock(&data.path)?;
+        let mut stamp = data.file.lock();
+        data.refresh(&mut stamp, false).map_err(io::Error::other)?;
+        let selected = data
+            .state
+            .read()
+            .snapshot
+            .confirmed()
+            .iter()
+            .filter(|e| predicate(e))
+            .map(|e| e.metadata)
+            .collect();
+        data.rotate_selected(&mut stamp, &source_lock, &dest, selected, false)
+    }
+}
+
 // Precompute which records can satisfy each queued insert. Prefix trials then replay
 // only the FIFO append decisions, without calling the indexer or equivalence predicate.
 #[derive(Default)]
@@ -318,28 +355,6 @@ impl From<io::Error> for RotateError {
     fn from(e: io::Error) -> Self {
         Self::Rejected(e)
     }
-}
-
-pub(super) fn rotate<I: Eq + Hash, T: DeserializeOwned>(
-    collection: &JsonlCollection<I, T>,
-    destination: &Path,
-    mut predicate: impl FnMut(&JsonlEntry<T>) -> bool,
-) -> Result<usize, RotateError> {
-    let data = &collection.inner;
-    let dest = rotation_destination(&data.path, destination)?;
-    let source_lock = super::file::try_lock(&data.path)?;
-    let mut stamp = data.file.lock();
-    data.refresh(&mut stamp, false).map_err(io::Error::other)?;
-    let selected = data
-        .state
-        .read()
-        .snapshot
-        .confirmed()
-        .iter()
-        .filter(|e| predicate(e))
-        .map(|e| e.metadata)
-        .collect();
-    data.rotate_selected(&mut stamp, &source_lock, &dest, selected, false)
 }
 
 fn rotation_destination(source: &Path, destination: &Path) -> io::Result<PathBuf> {

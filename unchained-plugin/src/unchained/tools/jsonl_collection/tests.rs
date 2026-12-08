@@ -865,6 +865,17 @@ fn rotation_partitions_original_bytes(prefix: Option<&[u8]>, expected: &[u8]) {
         assert_eq!(c.rotate(&archive, |e| e.value % 2 == 1).unwrap(), 2);
         assert_eq!(fs::read(&archive).unwrap(), expected);
         assert_eq!(fs::read(path).unwrap(), b"2\n4");
+        assert!(c.get_one(&1).unwrap().is_none());
+        let last = c.get_one(&0).unwrap().unwrap();
+        assert_eq!(last.value, 4);
+        assert_eq!(
+            last.metadata,
+            RecordPosition {
+                line_index: 1,
+                byte_offset: 2,
+                byte_length: 1
+            }
+        );
     });
 }
 
@@ -935,24 +946,6 @@ fn automatic_rotation_preserves_permissions(existing: bool) {
     assert_eq!((mode(&path), mode(&archive)), (0o660, archive_mode));
 }
 
-#[test]
-fn rotation_reindexes_remaining_entries_before_returning() {
-    with_records(b"1\n2\n3", Default::default(), |c, path| {
-        c.rotate(path.with_extension("archive"), |e| e.metadata.line_index < 2)
-            .unwrap();
-        let remaining = c.get_one(&1).unwrap().unwrap();
-        assert_eq!(remaining.value, 3);
-        assert_eq!(
-            remaining.metadata,
-            RecordPosition {
-                line_index: 0,
-                byte_offset: 0,
-                byte_length: 1
-            }
-        );
-        assert!(c.get_one(&0).unwrap().is_none());
-    });
-}
 #[test]
 fn empty_selection_does_not_create_an_archive() {
     with_records(b"1\n", Default::default(), |c, path| {
