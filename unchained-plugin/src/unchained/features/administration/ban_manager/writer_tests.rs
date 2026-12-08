@@ -74,14 +74,13 @@ fn hold_writer(dir: &tempfile::TempDir) -> fs::File {
 fn queued_ban_is_enforced_until_queued_unban_is_saved() {
     let (dir, manager) = state_with([]);
     let lock = hold_writer(&dir);
+    let account = BanKey::playfab("ABC").unwrap();
     manager.ban(ban()).unwrap();
-    manager
-        .unban_key(BanKey::playfab("ABC").unwrap(), Identity::console(), None)
-        .unwrap();
-    assert_eq!(is_banned(&manager, "ABC", Utc::now()), Ok(true));
+    manager.unban_key(account.clone(), Identity::console(), None).unwrap();
+    assert_eq!(manager.is_banned(&account, Utc::now()), Ok(true));
     drop(lock);
     manager.flush(WAIT).unwrap();
-    assert_eq!(is_banned(&manager, "ABC", Utc::now()), Ok(false));
+    assert_eq!(manager.is_banned(&account, Utc::now()), Ok(false));
 }
 
 #[test]
@@ -112,7 +111,7 @@ fn assert_retry_does_not_ban_ip(manager: &BanManager) {
     let other_ip = "192.0.2.99".parse().unwrap();
     retry.offender.ip_address = Some(other_ip);
     manager.ban(retry).unwrap();
-    assert_eq!(manager.denial_message(None, other_ip, Utc::now()), Ok(None));
+    assert_eq!(manager.is_banned(&BanKey::ip(other_ip), Utc::now()), Ok(false));
 }
 
 #[test_case(BanType::Account, BanType::Ip; "PlayFab audit identity is not unbanned")]

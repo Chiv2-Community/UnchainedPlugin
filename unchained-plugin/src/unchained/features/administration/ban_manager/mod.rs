@@ -33,6 +33,12 @@ impl BanManager {
         )
     }
 
+    /// Whether an active ban enforces this account or IP key at `now`.
+    #[cfg_attr(not(test), allow(dead_code, reason = "Admission requests the denial reason instead"))]
+    pub fn is_banned(&self, key: &BanKey, now: DateTime<Utc>) -> Result<bool, String> {
+        self.0.read(|snapshot| active_bans(snapshot, key, now).next().is_some())
+    }
+
     /// `ip` must be the server-observed peer address, not a travel option.
     pub(super) fn denial_message(
         &self,
@@ -43,18 +49,9 @@ impl BanManager {
         let account = playfab_id.map(BanKey::playfab).transpose()?;
         self.0.read(|snapshot| {
             account.into_iter().chain([BanKey::ip(ip)]).find_map(|key| {
-                snapshot
-                    .matching(&key)
-                    .filter(|e| e.value.ban_type == key.ban_type() && e.value.is_active(now))
-                    // Only the first insert for an event can become a saved ban.
-                    .filter(|e| {
-                        !e.pending
-                            || snapshot
-                                .get_by_key(&e.value.record_id())
-                                .is_some_and(|first| std::ptr::eq(first, *e))
-                    })
-                    .max_by_key(|e| e.value.time_of_ban)
-                    .map(|e| render::denial_message(e.value.reason.as_deref()))
+                active_bans(snapshot, &key, now)
+                    .max_by_key(|ban| ban.time_of_ban)
+                    .map(|ban| render::denial_message(ban.reason.as_deref()))
             })
         })
     }
@@ -136,6 +133,25 @@ impl Drop for BanManager {
             }
         }
     }
+}
+
+fn active_bans<'a>(
+    snapshot: &'a Snapshot<RecordId, BanKey, Ban>,
+    key: &BanKey,
+    now: DateTime<Utc>,
+) -> impl Iterator<Item = &'a Ban> {
+    let target = key.ban_type();
+    snapshot
+        .matching(key)
+        .filter(move |e| e.value.ban_type == target && e.value.is_active(now))
+        // Only the first insert for an event can become a saved ban.
+        .filter(|e| {
+            !e.pending
+                || snapshot
+                    .get_by_key(&e.value.record_id())
+                    .is_some_and(|first| std::ptr::eq(first, *e))
+        })
+        .map(|e| &e.value)
 }
 
 fn archive_path(path: &std::path::Path) -> Result<PathBuf, String> {
