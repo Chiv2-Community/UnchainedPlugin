@@ -397,6 +397,11 @@ fn primary_key_is_independent_of_indexes_and_survives_edits_and_rotation() {
     );
     let lock = file::try_lock(&path).unwrap();
     let [legacy, first, retry] = [19, 20, 29].map(|n| c.insert(n).unwrap());
+    assert_eq!(c.get_by_key(&1).unwrap().unwrap().value, 10);
+    let queued = c.get_by_key(&2).unwrap().unwrap();
+    assert!(queued.pending);
+    assert_eq!(queued.value, 20);
+    assert_eq!(c.get_by_key(&3).unwrap(), None);
     drop(lock);
     assert_eq!(legacy.wait().unwrap().line_index, 0);
     assert_eq!(first.wait().unwrap(), retry.wait().unwrap());
@@ -408,6 +413,7 @@ fn primary_key_is_independent_of_indexes_and_survives_edits_and_rotation() {
     assert_eq!(c.update(20, |_| Some(21)).unwrap().wait(), Ok(1));
     c.insert(30).unwrap().wait().unwrap();
     assert_eq!(fs::read(archive).unwrap(), b"10\n");
+    assert_eq!(c.get_by_key(&2).unwrap().unwrap().value, 21);
     c.read(|snapshot| {
         assert_eq!(snapshot.confirmed_by_key(&1).unwrap().value, 11);
         assert_eq!(snapshot.confirmed_by_key(&2).unwrap().value, 21);
