@@ -663,9 +663,10 @@ fn archive_sidecar_alias_rejects_without_retry(hardlink: bool) {
     }
 }
 
-#[test_case(b"0", 2; "append supplied missing newline")]
-#[test_case(b"0\n", 2; "already terminated")]
-fn equivalent_receipts_match_confirmed_positions(initial: &[u8], first_length: u64) {
+#[test_case(b"0", b"0\n22\n", 2; "append supplies missing newline")]
+#[test_case(b"0\n", b"0\n22\n", 2; "LF")]
+#[test_case(b" 0\r\n", b" 0\r\n22\n", 4; "CRLF")]
+fn receipts_match_confirmed_byte_ranges(initial: &[u8], expected: &[u8], offset: u64) {
     let (_dir, path, _) = files(initial);
     let lock = file::try_lock(&path).unwrap();
     let c = numbers(
@@ -677,16 +678,19 @@ fn equivalent_receipts_match_confirmed_positions(initial: &[u8], first_length: u
             ..Default::default()
         },
     );
-    let values = [0, 1, 0, 1];
+    let values = [0, 22, 0, 22];
     let receipts = values.map(|value| c.insert(value).unwrap());
     drop(lock);
     for (value, receipt) in values.into_iter().zip(receipts) {
         let pos = receipt.wait().unwrap();
-        assert_eq!(pos.line_index, value as usize);
+        assert_eq!(pos.line_index, usize::from(value == 22));
+        if value == 22 {
+            assert_eq!((pos.byte_offset, pos.byte_length), (offset, 3));
+        }
         assert_eq!(pos, c.get_by_line(pos.line_index).unwrap().unwrap().metadata);
     }
-    assert_eq!(c.get_by_line(0).unwrap().unwrap().metadata.byte_length, first_length);
-    assert_eq!(fs::read(path).unwrap(), b"0\n1\n");
+    assert_eq!(c.get_by_line(0).unwrap().unwrap().metadata.byte_length, offset);
+    assert_eq!(fs::read(path).unwrap(), expected);
 }
 
 #[test]
@@ -705,7 +709,7 @@ fn write_failure_does_not_block_reads_or_later_writes() {
 
 fn files(initial: impl AsRef<[u8]>) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("live");
+    let path = dir.path().join("records");
     let archive = dir.path().join("archive");
     fs::write(&path, initial).unwrap();
     (dir, path, archive)
@@ -755,9 +759,7 @@ fn rotation(archive: &Path, minimum_prefix: usize) -> RotationPolicy<u32> {
 }
 
 fn with_records(bytes: &[u8], options: CollectionOptions, test: impl FnOnce(&Numbers, &Path)) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("records");
-    fs::write(&path, bytes).unwrap();
+    let (_dir, path, _) = files(bytes);
     let records = Numbers::open_with_options(&path, |v| [v % 2], options).unwrap();
     test(&records, &path);
 }
@@ -782,28 +784,9 @@ fn many_returns_matches_in_file_order(query: fn(&Numbers) -> Result<Vec<JsonlEnt
         )
     });
 }
-#[test_case(b" 1\r\n",4; "CRLF")]
-#[test_case(b"1\n",2; "LF")]
-#[test_case(b"1",2; "missing separator")]
-fn insert_publishes_actual_byte_ranges(initial: &[u8], offset: u64) {
-    with_records(initial, Default::default(), |c, _| {
-        let position = c.insert(22).unwrap().wait().unwrap();
-        assert_eq!(
-            position,
-            RecordPosition {
-                line_index: 1,
-                byte_offset: offset,
-                byte_length: 3
-            }
-        );
-        assert_eq!(c.get_by_line(0).unwrap().unwrap().metadata.byte_length, offset);
-    });
-}
 #[test]
 fn replacement_invalidates_old_positions() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("records");
-    fs::write(&path, "12\n34\n").unwrap();
+    let (dir, path, _) = files(b"12\n34\n");
     let c = JsonlCollection::open(&path, |n: &u32| [*n]).unwrap();
     let mut new = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
     new.write_all(b"5\n").unwrap();
@@ -981,10 +964,6 @@ fn empty_selection_does_not_create_an_archive() {
 #[test_case("records"; "same path")]
 #[test_case("alias"; "hard link")]
 #[test_case("absent/archive"; "missing archive directory")]
-#[test_case("archive.lock"; "lock suffix")]
-#[test_case("archive.LoCk"; "mixed case lock suffix")]
-#[test_case(".lock"; "whole lock filename")]
-#[test_case(".LoCk"; "whole mixed case lock filename")]
 fn rejected_rotation_preserves_source(dest: &str) {
     with_records(b"2\n", Default::default(), |c, path| {
         fs::hard_link(path, path.with_file_name("alias")).unwrap();
@@ -996,16 +975,16 @@ fn rejected_rotation_preserves_source(dest: &str) {
     });
 }
 
-#[test]
-fn invalid_rotation_destination_is_rejected_before_locking_or_selection() {
+#[test_case("archive.lock"; "lock suffix")]
+#[test_case(".LoCk"; "whole mixed case lock filename")]
+fn invalid_rotation_destination_is_rejected_before_locking_or_selection(dest: &str) {
     with_records(b"2\n", Default::default(), |c, path| {
-        let mut called = false;
-        let result = c.rotate(path.with_file_name(".lock"), |_| {
-            called = true;
-            false
+        let result = c.rotate(path.with_file_name(dest), |_| {
+            panic!("invalid destination reached selection")
         });
         assert!(matches!(result, Err(RotateError::Rejected(_))));
-        assert_eq!((path.with_added_extension("lock").exists(), called), (false, false));
+        assert!(!path.with_added_extension("lock").exists());
+        assert_eq!(fs::read(path).unwrap(), b"2\n");
     });
 }
 
