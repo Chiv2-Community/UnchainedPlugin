@@ -48,24 +48,24 @@ unsafe impl Reflection for EngineReflection {
         let flags = unsafe { &(*function).function_flags };
         let directions =
             EFunctionFlags::FUNC_NetServer | EFunctionFlags::FUNC_NetClient | EFunctionFlags::FUNC_NetMulticast;
-        if !flags.contains(EFunctionFlags::FUNC_Net) {
-            return Err(format!(
-                "{owner}.{member} is not a network RPC. Remove #[kismet_rpc] if you meant to bind an ordinary native method, or change the declaration to name the intended RPC."
-            ));
-        }
         if !flags.contains(EFunctionFlags::FUNC_Native) {
             return Err(format!(
-                "{owner}.{member} is not native. Point #[kismet_rpc] at a native RPC; this function has no native implementation to bind."
+                "{owner}.{member} is not native. Remove its declaration from the #[kismet_runtime_bindings] impl. To call it, look up its UFunction and pass it and its parameter block to ProcessEvent; there is no native body to bind."
             ));
         }
         if flags.contains(EFunctionFlags::FUNC_Static) {
             return Err(format!(
-                "{owner}.{member} is static. Point #[kismet_rpc] at an instance RPC; a static function has no receiver for virtual dispatch."
+                "{owner}.{member} is a static native method. Remove #[kismet_rpc] and declare `{member}` in the #[kismet_runtime_bindings] impl as an unsafe associated function with its native parameters and no `self` receiver."
+            ));
+        }
+        if !flags.contains(EFunctionFlags::FUNC_Net) {
+            return Err(format!(
+                "{owner}.{member} is a native instance method, not a network RPC. Remove #[kismet_rpc] and keep `{member}` with its native receiver and arguments in the #[kismet_runtime_bindings] impl. If its exec thunk calls the method through the receiver's vtable, use #[kismet_virtual] instead."
             ));
         }
         if (flags.bits() & directions.bits()).count_ones() != 1 {
             return Err(format!(
-                "{owner}.{member} has no single RPC direction. Check the class and method name in your binding; the game must declare the RPC as exactly one of Server, Client, or NetMulticast."
+                "{owner}.{member} is networked, but its reflected flags do not specify exactly one of Server, Client, or NetMulticast. No #[kismet_rpc] option can fix those flags. To bind `{member}` directly, use #[bind_resolved_func] in a #[runtime_bindings] impl with a resolver for its native wrapper."
             ));
         }
         if flags.contains(EFunctionFlags::FUNC_NetValidate) != with_validation {
