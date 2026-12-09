@@ -43,9 +43,9 @@ unsafe impl Reflection for EngineReflection {
         Ok(unsafe { metadata(find(owner, member)?) })
     }
 
-    unsafe fn check_rpc_flags(&self, function: usize, with_validation: bool) -> Result<(), String> {
-        let function = unsafe { &*(function as *const UFunction) };
-        let flags = &function.function_flags;
+    unsafe fn find_rpc(&self, owner: &str, member: &str, with_validation: bool) -> Result<FunctionMetadata, String> {
+        let function = unsafe { find(owner, member)? };
+        let flags = unsafe { &(*function).function_flags };
         if flags.contains(EFunctionFlags::FUNC_NetValidate) != with_validation {
             return Err("RPC declaration disagrees with FUNC_NetValidate".into());
         }
@@ -57,7 +57,7 @@ unsafe impl Reflection for EngineReflection {
         {
             return Err("Expected a native instance network RPC".into());
         }
-        Ok(())
+        Ok(unsafe { metadata(function) })
     }
 
     unsafe fn default_object_slot(&self, owner: &str, slot: usize) -> Result<usize, String> {

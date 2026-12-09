@@ -39,10 +39,10 @@ pub unsafe trait Reflection {
     /// Call on the game thread after the host's reflection prerequisites are ready.
     unsafe fn find_function(&self, owner: &str, member: &str) -> Result<FunctionMetadata, String>;
 
-    /// Check the native network flags on the reflected instance method.
+    /// Find the RPC and check its native instance, network, and validation flags.
     /// # Safety
-    /// `function` must be the live identity returned by this adapter's `find_exec_schema`.
-    unsafe fn check_rpc_flags(&self, _function: usize, _with_validation: bool) -> Result<(), String> {
+    /// The same game-thread/readiness contract as `find_function` applies.
+    unsafe fn find_rpc(&self, _owner: &str, _member: &str, _with_validation: bool) -> Result<FunctionMetadata, String> {
         Err("No reflected RPC flag adapter".into())
     }
 
@@ -177,7 +177,7 @@ pub struct KismetReflectionResolver<S = ()> {
     pub member: &'static str,
     exec: bool,
     slot: Option<VirtualSlot>,
-    rpc: Option<(&'static [schema::Parameter], bool)>,
+    rpc: Option<(usize, bool)>,
     address: OnceLock<NonZeroUsize>,
     lock: Mutex<()>,
 }
@@ -224,8 +224,8 @@ impl<S> KismetReflectionResolver<S> {
         resolver.slot = Some(VirtualSlot::Validated { validator });
         resolver
     }
-    pub const fn with_rpc(mut self, parameters: &'static [schema::Parameter], with_validation: bool) -> Self {
-        self.rpc = Some((parameters, with_validation));
+    pub const fn with_rpc(mut self, arity: usize, with_validation: bool) -> Self {
+        self.rpc = Some((arity, with_validation));
         self
     }
     pub const fn exec(owner: &'static str, member: &'static str) -> Self {
@@ -247,12 +247,14 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
         }
 
         let find_function = || unsafe {
-            if let Some((parameters, with_validation)) = self.rpc {
-                let (function, schema) = context.reflection.find_exec_schema(self.owner, self.member)?;
-                schema::validate_rpc(&function, &schema, parameters)?;
-                context
-                    .reflection
-                    .check_rpc_flags(schema.function_identity, with_validation)?;
+            if let Some((arity, with_validation)) = self.rpc {
+                let function = context.reflection.find_rpc(self.owner, self.member, with_validation)?;
+                if usize::from(function.num_parms) != arity || function.return_value_offset != u16::MAX {
+                    return Err(format!(
+                        "Expected a void RPC with {arity} arguments for {}::{}",
+                        self.owner, self.member
+                    ));
+                }
                 Ok(function)
             } else {
                 context.reflection.find_function(self.owner, self.member)

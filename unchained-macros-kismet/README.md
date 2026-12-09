@@ -113,7 +113,8 @@ This generates `execServerSetPlatformOSSUniqueId` (VM ABI) and
 `ServerSetPlatformOSSUniqueId_Implementation` (detourable native ABI).
 Call the game's native RPC wrapper to send; the macro leaves that name available
 for a separate binding. Binding checks native instance/network flags, void
-return, scalar input types and sizes. The implementation uses virtual thunk
+return and argument count. The unsafe declaration supplies the native argument
+types; the generated native methods reuse them verbatim. The implementation uses virtual thunk
 discovery; `#[kismet_virtual(offset)]` can select an independently verified slot.
 
 Use `#[kismet_rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
