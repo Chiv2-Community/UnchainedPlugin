@@ -42,18 +42,18 @@ fn validation_option(attr: &syn::Attribute) -> syn::Result<bool> {
     if matches!(attr.meta, syn::Meta::Path(_)) {
         return Ok(false);
     }
-    let mut option = None;
+    let mut with_validation_opt = None;
     attr.parse_nested_meta(|meta| {
         if !meta.path.is_ident("with_validation") {
             return Err(meta.error("unknown kismet_rpc option; supported option: with_validation"));
         }
-        if option.is_some() {
+        if with_validation_opt.is_some() {
             return Err(meta.error("duplicate with_validation option"));
         }
-        option = Some(meta.value()?.parse::<syn::LitBool>()?.value);
+        with_validation_opt = Some(meta.value()?.parse::<syn::LitBool>()?.value);
         Ok(())
     })?;
-    Ok(option.unwrap_or(false))
+    Ok(with_validation_opt.unwrap_or(false))
 }
 
 fn validate_signature(method: &ImplItemFn) -> syn::Result<()> {
