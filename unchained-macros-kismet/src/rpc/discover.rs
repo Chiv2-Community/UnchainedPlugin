@@ -34,9 +34,9 @@ pub struct ValidatedRpcImplementation {
 }
 
 impl RpcImplementation {
-    /// Find the implementation slot in one complete exec thunk starting at `thunk`.
-    pub fn discover_rpc_implementation(image: &Image<'_>, thunk: u64) -> Result<Self, String> {
-        match receiver_slots(image, thunk)?.as_slice() {
+    /// Find the implementation slot in one complete exec thunk starting at `thunk_address`.
+    pub fn discover_rpc_implementation(image: &Image<'_>, thunk_address: u64) -> Result<Self, String> {
+        match receiver_slots(image, thunk_address)?.as_slice() {
             &[implementation] => Ok(Self { implementation }),
             slots => Err(format!("Expected one primary receiver callsite, found {}", slots.len())),
         }
@@ -45,8 +45,8 @@ impl RpcImplementation {
 
 impl ValidatedRpcImplementation {
     /// Find exactly two distinct slots in generated wrapper order: validator, then implementation.
-    pub fn discover_validated_rpc_implementation(image: &Image<'_>, thunk: u64) -> Result<Self, String> {
-        match receiver_slots(image, thunk)?.as_slice() {
+    pub fn discover_validated_rpc_implementation(image: &Image<'_>, thunk_address: u64) -> Result<Self, String> {
+        match receiver_slots(image, thunk_address)?.as_slice() {
             &[validator, implementation] if validator != implementation => Ok(Self {
                 implementation,
                 validator,
@@ -60,15 +60,15 @@ impl ValidatedRpcImplementation {
     }
 }
 
-fn receiver_slots(image: &Image<'_>, thunk: u64) -> Result<Vec<usize>, String> {
+fn receiver_slots(image: &Image<'_>, thunk_address: u64) -> Result<Vec<usize>, String> {
     let calls = patternsleuth::resolvers::eval(image, |ctx| {
         Box::pin(async move {
             // vtable_calls emits this function's callsites in instruction-address order.
-            BinaryMatcher::address(thunk)
+            BinaryMatcher::address(thunk_address)
                 .root_functions()
-                .filter(|root| root.start == thunk && root.size() <= 16 * 1024)
+                .filter(|root| root.start == thunk_address && root.size() <= 16 * 1024)
                 .ensure_one()
-                .sub(BinaryMatcher::address(thunk).vtable_calls())
+                .sub(BinaryMatcher::address(thunk_address).vtable_calls())
                 .filter(|call| {
                     call.vptr_byte_offset == 0
                         && call.object_instance_origin == ValueOrigin::EntryRegister(Register::RCX)
