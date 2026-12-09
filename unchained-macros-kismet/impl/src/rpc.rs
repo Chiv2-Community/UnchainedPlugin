@@ -1,3 +1,4 @@
+use quote::ToTokens;
 use syn::ImplItemFn;
 
 pub(super) struct Rpc {
@@ -35,7 +36,10 @@ fn validation_option(attr: &syn::Attribute) -> syn::Result<bool> {
     let mut with_validation_opt = None;
     attr.parse_nested_meta(|meta| {
         if !meta.path.is_ident("with_validation") {
-            return Err(meta.error("unknown kismet_rpc option; supported option: with_validation"));
+            let option = meta.path.to_token_stream();
+            return Err(meta.error(format!(
+                "unknown kismet_rpc option `{option}`.  The only supported operation is: with_validation"
+            )));
         }
         if with_validation_opt.is_some() {
             return Err(meta.error("duplicate with_validation option"));
