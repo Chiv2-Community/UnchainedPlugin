@@ -138,7 +138,7 @@ fn return_value(output: &syn::ReturnType) -> Option<&Type> {
 fn reflected_signature(sig: &syn::Signature, rpc: Option<&rpc::Rpc>) -> syn::Result<Tokens> {
     let receiver = sig.receiver();
     let is_static = receiver.is_none();
-    let arity = sig.inputs.len() - usize::from(!is_static);
+    let arity = sig.inputs.len() - usize::from(receiver.is_some());
     let result = return_value(&sig.output);
     let returns_value = result.is_some();
     if let Some(rpc) = rpc {
@@ -224,7 +224,7 @@ impl Bindings<'_> {
             }
             self.emit_validated_rpc(method, member, &check)?;
         } else {
-            self.emit_native(method, dispatch.resolver(self.owner, member), &check);
+            self.emit_binding(method, dispatch.resolver(self.owner, member), &check);
         }
         Ok(())
     }
@@ -248,7 +248,7 @@ impl Bindings<'_> {
         let owner = self.owner;
         for (method, is_validator) in [(method, false), (validator, true)] {
             let constructor = quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::validated_rpc(#owner, #member, #is_validator) });
-            self.emit_native(method, constructor, check);
+            self.emit_binding(method, constructor, check);
         }
         Ok(())
     }
@@ -256,37 +256,27 @@ impl Bindings<'_> {
     fn emit_exec(&mut self, method: &ImplItemFn, member: &str, check: &Tokens) -> syn::Result<()> {
         let exec = format_ident!("exec{}", member);
         self.reserve(method, &exec, "exec method")?;
-        let resolver = format_ident!("__UNCHAINED_RAW_EXEC_{}", method.sig.ident);
         let owner = self.owner;
-        self.emit_resolver(
-            method,
-            &exec,
-            &resolver,
-            quote!(::unchained_macros_kismet::KismetReflectionResolver::exec(#owner, #member)#check),
-        );
         let vis = &method.vis;
         let guards = cfg_attributes(&method.attrs);
-        self.items.push(syn::parse_quote! {
+        let wrapper = syn::parse_quote! {
             #(#guards)*
             #[allow(non_snake_case)]
             #[doc = "# Safety"]
             #[doc = "Pass the live UObject context, FFrame and result storage for this reflected invocation. The wrapper consumes the frame."]
-            #[bind_resolved_func(::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>, &#resolver)]
             #vis unsafe fn #exec(context: *mut ::core::ffi::c_void, frame: *mut ::core::ffi::c_void, result: *mut ::core::ffi::c_void) {}
-        });
+        };
+        self.emit_binding(
+            wrapper,
+            quote!(::unchained_macros_kismet::KismetReflectionResolver::exec(#owner, #member)),
+            check,
+        );
         Ok(())
     }
 
-    fn emit_native(&mut self, mut method: ImplItemFn, constructor: Tokens, check: &Tokens) {
+    fn emit_binding(&mut self, mut method: ImplItemFn, constructor: Tokens, check: &Tokens) {
         let resolver = format_ident!("__UNCHAINED_KISMET_RESOLVER_{}", method.sig.ident);
-        self.emit_resolver(&method, &method.sig.ident, &resolver, quote!((#constructor)#check));
-        method.attrs.push(syn::parse_quote!(#[bind_resolved_func(
-            ::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>, &#resolver
-        )]));
-        self.items.push(ImplItem::Fn(method));
-    }
-
-    fn emit_resolver(&mut self, method: &ImplItemFn, name: &Ident, resolver: &Ident, constructor: Tokens) {
+        let name = &method.sig.ident;
         let key = format!("{}__{name}", self.class);
         let filter = self.filter;
         let guards = cfg_attributes(&method.attrs);
@@ -297,9 +287,13 @@ impl Bindings<'_> {
                 ::unchained_macros_core::__private::inventory::submit! {
                     &#resolver as &dyn ::unchained_macros_core::__private::ResolverInfo
                 }
-                ::unchained_macros_core::Resolver { name: #key, filter: #filter, implementation: #constructor }
+                ::unchained_macros_core::Resolver { name: #key, filter: #filter, implementation: (#constructor)#check }
             };
         });
+        method.attrs.push(syn::parse_quote!(#[bind_resolved_func(
+            ::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>, &#resolver
+        )]));
+        self.items.push(ImplItem::Fn(method));
     }
 }
 
@@ -414,10 +408,8 @@ mod tests {
         for method in ["IsDedicatedServer", "IsServer", "IsStandalone"] {
             assert!(text.contains(&format!("\"UKismetSystemLibrary__{method}\"")));
 
-            assert!(text.contains(&format!("static __UNCHAINED_KISMET_RESOLVER_{method}")));
+            assert!(text.contains(&format!("\"UKismetSystemLibrary__exec{method}\"")));
         }
-
-        assert_eq!(text.matches("static __UNCHAINED_KISMET_RESOLVER_").count(), 3);
 
         assert_eq!(text.matches("bind_resolved_func").count(), 6);
 

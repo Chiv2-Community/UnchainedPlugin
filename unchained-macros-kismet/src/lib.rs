@@ -18,7 +18,6 @@ pub type DummyDispatch =
 
 /// Copied UFunction metadata; the exec address is raw storage, not a Rust fn value.
 #[derive(Clone, Copy, Debug)]
-
 pub struct FunctionMetadata {
     pub is_native: bool,
     pub is_static: bool,
@@ -72,7 +71,6 @@ pub unsafe trait Reflection {
 
 /// Verified executable addresses and the host's FFrame layout.
 #[derive(Clone, Copy, Debug)]
-
 pub struct ExecEnvironment {
     pub module_base: usize,
     /// Native entries, never binding wrappers or detour trampolines.
@@ -130,12 +128,7 @@ impl KismetContext {
         let mut thunks = std::collections::BTreeMap::new();
         for binding in binding_inventory_for::<KismetReflectionResolver<S>>().filter(|b| b.supports(selector)) {
             let resolver = &binding.resolver.implementation;
-            if resolver.address.get().is_some()
-                || !matches!(
-                    resolver.target,
-                    BindingTarget::Discover | BindingTarget::Validated { .. }
-                )
-            {
+            if resolver.address.get().is_some() || !matches!(resolver.target, BindingTarget::Discover(_)) {
                 continue;
             }
             let (metadata, _) = unsafe { resolver.metadata(self) }.map_err(|e| format!("{}: {e}", binding.name()))?;
@@ -223,8 +216,14 @@ enum BindingTarget {
     Native,
     Exec,
     Explicit(usize),
-    Discover,
-    Validated { validator: bool },
+    Discover(VirtualMethod),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VirtualMethod {
+    Implementation,
+    ValidatedImplementation,
+    Validator,
 }
 
 impl<S> KismetReflectionResolver<S> {
@@ -239,7 +238,10 @@ impl<S> KismetReflectionResolver<S> {
     fn validate(&self, function: &FunctionMetadata) -> Result<u8, String> {
         let arguments = function.arguments()?;
         if function.is_static
-            && matches!(self.target, BindingTarget::Discover | BindingTarget::Explicit(_))
+            && matches!(
+                self.target,
+                BindingTarget::Discover(VirtualMethod::Implementation) | BindingTarget::Explicit(_)
+            )
             && self.rpc_validation.is_none()
         {
             return Err(
@@ -319,14 +321,18 @@ impl<S> KismetReflectionResolver<S> {
     /// The declaration must match the native ABI of the reflected context-object method.
     pub const unsafe fn discover_virtual(owner: &'static str, member: &'static str) -> Self {
         let mut resolver = Self::new(owner, member);
-        resolver.target = BindingTarget::Discover;
+        resolver.target = BindingTarget::Discover(VirtualMethod::Implementation);
         resolver
     }
     /// # Safety
     /// The native ABI must match the selected method of this validated RPC.
     pub const unsafe fn validated_rpc(owner: &'static str, member: &'static str, validator: bool) -> Self {
         let mut resolver = Self::new(owner, member);
-        resolver.target = BindingTarget::Validated { validator };
+        resolver.target = BindingTarget::Discover(if validator {
+            VirtualMethod::Validator
+        } else {
+            VirtualMethod::ValidatedImplementation
+        });
         resolver
     }
     pub const fn with_signature(
@@ -374,9 +380,8 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
                 unsafe { exec_thunk::verify_virtual(thunk, target, slot, context.environment)? };
                 target
             }
-            BindingTarget::Discover => unsafe { exec_thunk::virtual_target(context, self.owner, thunk, None)? },
-            BindingTarget::Validated { validator } => unsafe {
-                exec_thunk::virtual_target(context, self.owner, thunk, Some(validator))?
+            BindingTarget::Discover(method) => unsafe {
+                exec_thunk::virtual_target(context, self.owner, thunk, method)?
             },
         };
         if !matches!(self.target, BindingTarget::Exec) {

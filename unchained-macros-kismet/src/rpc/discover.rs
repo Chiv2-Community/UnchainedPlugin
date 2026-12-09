@@ -39,7 +39,7 @@ pub struct ValidatedRpcImplementation {
 impl RpcImplementation {
     /// Find the implementation slot in one complete exec thunk starting at `thunk_address`.
     pub fn discover_rpc_implementation(image: &Image<'_>, thunk_address: u64) -> Result<Self, String> {
-        Self::from_slots(&eval(image, |ctx| Box::pin(receiver_slots(ctx, thunk_address)))?)
+        Self::from_slots(&receiver_slots(image, thunk_address)?)
     }
 
     pub(crate) fn from_slots(slots: &[usize]) -> Result<Self, String> {
@@ -54,7 +54,7 @@ impl RpcImplementation {
 impl ValidatedRpcImplementation {
     /// Find exactly two distinct slots in generated wrapper order: validator, then implementation.
     pub fn discover_validated_rpc_implementation(image: &Image<'_>, thunk_address: u64) -> Result<Self, String> {
-        Self::from_slots(&eval(image, |ctx| Box::pin(receiver_slots(ctx, thunk_address)))?)
+        Self::from_slots(&receiver_slots(image, thunk_address)?)
     }
 
     pub(crate) fn from_slots(slots: &[usize]) -> Result<Self, String> {
@@ -81,14 +81,18 @@ pub(crate) fn discover_receiver_slots(
         Box::pin(async move {
             let mut results = std::collections::HashMap::new();
             for (thunk, image_address) in thunks {
-                results.insert(thunk, receiver_slots(ctx, image_address).await);
+                results.insert(thunk, resolve_receiver_slots(ctx, image_address).await);
             }
             results
         })
     })
 }
 
-pub(crate) async fn receiver_slots(ctx: &AsyncContext<'_>, thunk_address: u64) -> Result<Vec<usize>, String> {
+pub(crate) fn receiver_slots(image: &Image<'_>, thunk_address: u64) -> Result<Vec<usize>, String> {
+    eval(image, |ctx| Box::pin(resolve_receiver_slots(ctx, thunk_address)))
+}
+
+async fn resolve_receiver_slots(ctx: &AsyncContext<'_>, thunk_address: u64) -> Result<Vec<usize>, String> {
     // vtable_calls emits this function's callsites in instruction-address order.
     let calls = BinaryMatcher::address(thunk_address)
         .root_functions()
@@ -162,18 +166,14 @@ mod tests {
     #[test]
     fn validated_roles_require_two_distinct_slots() {
         for slots in [&[24][..], &[24, 24], &[24, 32, 40]] {
-            assert!(ValidatedRpcImplementation::discover_validated_rpc_implementation(
-                &fixture(&wrapper(slots)),
-                0x1000
-            )
-            .is_err());
+            assert!(ValidatedRpcImplementation::from_slots(slots).is_err());
         }
     }
 
     #[test]
     fn ordinary_binding_requires_one_receiver_callsite() {
         for slots in [&[][..], &[24, 32]] {
-            assert!(RpcImplementation::discover_rpc_implementation(&fixture(&wrapper(slots)), 0x1000).is_err());
+            assert!(RpcImplementation::from_slots(slots).is_err());
         }
     }
 

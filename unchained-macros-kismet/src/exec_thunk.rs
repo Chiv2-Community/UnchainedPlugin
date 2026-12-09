@@ -1,6 +1,9 @@
 //! Bounded analysis of native calls in reflected Unreal exec thunks.
 
-use crate::rpc::discover::{RpcImplementation, ValidatedRpcImplementation};
+use crate::{
+    rpc::discover::{RpcImplementation, ValidatedRpcImplementation},
+    VirtualMethod,
+};
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 use std::ops::Range;
 use windows::Win32::{
@@ -189,7 +192,7 @@ pub(crate) unsafe fn virtual_target(
     context: &crate::KismetContext,
     owner: &str,
     thunk: usize,
-    validated: Option<bool>,
+    method: VirtualMethod,
 ) -> Result<usize, String> {
     let env = context.environment;
     let standalone;
@@ -198,41 +201,23 @@ pub(crate) unsafe fn virtual_target(
     } else {
         // Direct resolver callers do not run the inventory batch.
         let address = unsafe { image_address(context, thunk)? };
-        standalone = patternsleuth::resolvers::eval(context.game_image()?, |ctx| {
-            Box::pin(crate::rpc::discover::receiver_slots(ctx, address))
-        })?;
+        standalone = crate::rpc::discover::receiver_slots(context.game_image()?, address)?;
         &standalone
     };
-    let slot = match validated {
-        None => RpcImplementation::from_slots(slots)?.implementation,
-        Some(validator) => {
-            let pair = ValidatedRpcImplementation::from_slots(slots)?;
-            if validator {
-                pair.validator
-            } else {
-                pair.implementation
-            }
-        }
+    let slot = match method {
+        VirtualMethod::Implementation => RpcImplementation::from_slots(slots)?.implementation,
+        VirtualMethod::ValidatedImplementation => ValidatedRpcImplementation::from_slots(slots)?.implementation,
+        VirtualMethod::Validator => ValidatedRpcImplementation::from_slots(slots)?.validator,
     };
     let target = unsafe { context.reflection.default_object_slot(owner, slot)? };
     match unsafe { extent(target, env.module_base) } {
         Ok(body) => return Ok(body.start),
-        Err(error) if validated != Some(true) => return Err(error),
+        Err(error) if method != VirtualMethod::Validator => return Err(error),
         Err(_) => (),
     }
     // A validator may be a leaf stub consisting of a direct jump to the real body.
     let end = target.checked_add(5).ok_or("Invalid validator stub address")?;
-    let mut info = MEMORY_BASIC_INFORMATION::default();
-    if !unsafe { executable_range(target, end) }
-        || unsafe {
-            VirtualQuery(
-                Some(target as *const _),
-                &mut info,
-                size_of::<MEMORY_BASIC_INFORMATION>(),
-            )
-        } == 0
-        || info.AllocationBase as usize != env.module_base
-    {
+    if !unsafe { executable_range(target, end, env.module_base) } {
         return Err("Invalid validated RPC target".into());
     }
     let stub = unsafe { std::slice::from_raw_parts(target as *const u8, 5) };
@@ -290,7 +275,7 @@ pub(crate) unsafe fn verify_virtual(
     }
 }
 
-unsafe fn executable_range(address: usize, end: usize) -> bool {
+unsafe fn executable_range(address: usize, end: usize, module_base: usize) -> bool {
     let mut info = MEMORY_BASIC_INFORMATION::default();
 
     let read = unsafe {
@@ -302,6 +287,7 @@ unsafe fn executable_range(address: usize, end: usize) -> bool {
     };
 
     read != 0
+        && info.AllocationBase as usize == module_base
         && info.State == MEM_COMMIT
         && !info.Protect.contains(PAGE_GUARD)
         && (info.Protect.0 & (PAGE_EXECUTE_READ.0 | PAGE_EXECUTE_READWRITE.0 | PAGE_EXECUTE_WRITECOPY.0)) != 0
@@ -324,7 +310,7 @@ unsafe fn extent(address: usize, base: usize) -> Result<Range<usize>, String> {
         .checked_add(u64::from(entry.EndAddress))
         .ok_or("Unwind address overflow")? as usize;
 
-    if image as usize != base || start != address || end <= start || !unsafe { executable_range(start, end) } {
+    if image as usize != base || start != address || end <= start || !unsafe { executable_range(start, end, base) } {
         return Err("Address is not an executable function entry in the game module".into());
     }
 
