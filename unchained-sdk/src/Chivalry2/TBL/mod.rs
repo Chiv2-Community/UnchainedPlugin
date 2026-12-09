@@ -24,6 +24,8 @@ pub mod TBLCharacter;
 #[cfg(feature = "move-autonomous-desync")]
 pub mod TBLCharacterAnimInstance;
 pub mod TBLCharacterBase;
+#[cfg(feature = "server_registration")]
+pub mod TBLConsole;
 pub mod TBLEngine;
 pub mod TBLGameInstance;
 pub mod TBLGameMode;

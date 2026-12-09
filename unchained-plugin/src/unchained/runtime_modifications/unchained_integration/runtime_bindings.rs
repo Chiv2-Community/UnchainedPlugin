@@ -12,6 +12,12 @@ unsafe fn engine_loop_init_detour(engine: *mut FEngineLoop) -> i32 {
         }
         let ready = unsafe { callback.run() };
         #[cfg(feature = "server_registration")]
+        if ready.is_ok() {
+            if let Err(error) = unsafe { crate::unchained::runtime_modifications::commands::permissions::initialize() } {
+                serror!("Admin command permissions unavailable: {error}");
+            }
+        }
+        #[cfg(feature = "server_registration")]
         if ready.is_ok() && !crate::unchained::tools::hook_globals::cli_args().no_validate_players {
             unsafe { crate::unchained::features::auth::Playfab::initialize() };
         }
