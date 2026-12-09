@@ -384,7 +384,12 @@ impl RpcPipeline {
             } else {
                 missing.push(format!("`{member}`"));
                 source
-                    .filter(|s| member == sender && s.local.is_none())
+                    .filter(|s| {
+                        member == sender
+                            && s.local
+                                .as_ref()
+                                .is_none_or(|(root, header)| root.join(header).is_file())
+                    })
                     .map(|s| s.url.clone())
             };
             let heading = url.map_or_else(|| target.clone(), |url| linked(&target, &url));
@@ -1088,6 +1093,15 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
         }
         let sections: Vec<_> = sender.split("\n\n# ").skip(1).collect();
         assert_eq!(sections.len(), 4);
+        let header = root.join("Public/Controller.h");
+        let cpp = root.join("Controller.gen.cpp");
+        for (section, path, line) in [(0, &header, 2), (1, &cpp, 1), (3, &cpp, 2)] {
+            assert!(sections[section]
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with(&format!("]({})", file_link(path, line).unwrap())));
+        }
         for (section, (name, source, note)) in sections.iter().zip([
             (
                 "Message",
@@ -1115,7 +1129,8 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
         assert!(sender.ends_with("No C++ source available for `Message_Validate`."));
         assert_eq!(docs("binding-Controller__execMessage"), sender);
         let notify = docs("binding-Controller__Notify");
-        assert_eq!(notify, format!("Controller::Notify RPC Pipeline\n\n# Controller::Notify\n\n# Controller::execNotify\n\n# Controller::Notify_Implementation\n\n{NO_CPP_SOURCES}"));
+        let header_link = linked("Controller::Notify", &file_link(&header, 1).unwrap());
+        assert_eq!(notify, format!("Controller::Notify RPC Pipeline\n\n# {header_link}\n\n# Controller::execNotify\n\n# Controller::Notify_Implementation\n\n{NO_CPP_SOURCES}"));
         assert!(!directory.join("binding-Controller__Notify_Validate.md").exists());
         fs::remove_dir_all(root).unwrap();
     }
