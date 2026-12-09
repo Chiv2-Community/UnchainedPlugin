@@ -222,7 +222,6 @@ enum BindingTarget {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VirtualMethod {
     Implementation,
-    ValidatedImplementation,
     Validator,
 }
 
@@ -328,10 +327,11 @@ impl<S> KismetReflectionResolver<S> {
     /// The native ABI must match the selected method of this validated RPC.
     pub const unsafe fn validated_rpc(owner: &'static str, member: &'static str, validator: bool) -> Self {
         let mut resolver = Self::new(owner, member);
+        resolver.rpc_validation = Some(true);
         resolver.target = BindingTarget::Discover(if validator {
             VirtualMethod::Validator
         } else {
-            VirtualMethod::ValidatedImplementation
+            VirtualMethod::Implementation
         });
         resolver
     }
@@ -381,7 +381,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
                 target
             }
             BindingTarget::Discover(method) => unsafe {
-                exec_thunk::virtual_target(context, self.owner, thunk, method)?
+                exec_thunk::virtual_target(context, self.owner, thunk, method, self.rpc_validation == Some(true))?
             },
         };
         if !matches!(self.target, BindingTarget::Exec) {

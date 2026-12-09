@@ -193,6 +193,7 @@ pub(crate) unsafe fn virtual_target(
     owner: &str,
     thunk: usize,
     method: VirtualMethod,
+    with_validation: bool,
 ) -> Result<usize, String> {
     let env = context.environment;
     let standalone;
@@ -205,8 +206,10 @@ pub(crate) unsafe fn virtual_target(
         &standalone
     };
     let slot = match method {
+        VirtualMethod::Implementation if with_validation => {
+            ValidatedRpcImplementation::from_slots(slots)?.implementation
+        }
         VirtualMethod::Implementation => RpcImplementation::from_slots(slots)?.implementation,
-        VirtualMethod::ValidatedImplementation => ValidatedRpcImplementation::from_slots(slots)?.implementation,
         VirtualMethod::Validator => ValidatedRpcImplementation::from_slots(slots)?.validator,
     };
     let target = unsafe { context.reflection.default_object_slot(owner, slot)? };
