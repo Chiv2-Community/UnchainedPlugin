@@ -59,8 +59,9 @@ hooks after its bindings and aliases are published. See the plugin’s
 
 ## Decoder limits
 
-Before decoding, the library checks native status and the exec pointer. RPC bindings also check the instance receiver,
-argument count, void return, network direction, and validation flag. A return
+Before decoding, the library checks native status and the exec pointer. Generated native
+bindings also check the receiver, argument count and presence of a return value against
+the source declaration. RPC bindings additionally check network direction and validation flags. A return
 parameter is excluded from the argument count. The reflection adapter cannot
 override the decoded native address.
 
