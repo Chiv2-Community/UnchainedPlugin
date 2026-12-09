@@ -14,7 +14,7 @@ use std::{env, thread};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 #[cfg(feature="cli_commands")]
-use crate::unchained::commands::spawn_cli_handler;
+use crate::unchained::features::console_input::spawn_cli_handler;
 #[cfg(feature="rcon_commands")]
 use crate::unchained::features::rcon::handle_rcon;
 #[cfg(feature="server_registration")]

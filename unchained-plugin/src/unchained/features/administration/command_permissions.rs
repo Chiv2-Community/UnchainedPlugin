@@ -1,6 +1,7 @@
 //! Required roles for native and plugin commands, indexed independently on each execution side.
 use crate::unchained::commands::{CommandDeclaration, RpcRole};
 use crate::unchained::{events::models::CommandSource, tools::hook_globals::cli_args};
+use crate::unchained::tools::command_parser::valid_rpc_line;
 use std::{collections::HashMap, sync::OnceLock};
 use unchained_sdk::Chivalry2::TBL::TBLConsole::ConsoleCommandLists;
 use unchained_sdk::Chivalry2::{Engine::FString, TBL::ATBLPlayerController};
@@ -87,7 +88,7 @@ impl CommandPermissions {
         source: CommandSource,
         execute: impl FnOnce(RequiredPermission),
     ) {
-        if !valid_line(line) {
+        if !valid_rpc_line(line) {
             return;
         }
         let Some(permission) = self.server_permission(line) else {
@@ -175,10 +176,6 @@ impl CommandPermissions {
             declaration: None,
         });
     }
-}
-
-pub(crate) fn valid_line(line: &str) -> bool {
-    !line.contains(['\0', '\r', '\n']) && line.encode_utf16().count() < 8192
 }
 
 #[cfg(test)]

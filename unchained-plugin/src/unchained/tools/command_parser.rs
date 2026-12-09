@@ -1,3 +1,8 @@
+#[cfg(feature = "server_registration")]
+pub(crate) fn valid_rpc_line(line: &str) -> bool {
+    !line.contains(['\0', '\r', '\n']) && line.encode_utf16().count() < 8192
+}
+
 pub fn parse_command(content: &str) -> Option<(String, Vec<String>, String)> {
     let mut parts = shlex::split(content)?.into_iter();
     let name = parts.next()?;
