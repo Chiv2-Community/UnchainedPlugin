@@ -88,31 +88,37 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
     })
 }
 
-enum Dispatch {
-    Direct,
-    Discover,
-    VtableOffset(syn::LitInt),
+enum NativeTargetResolution {
+    DirectCall,
+    VirtualCall { explicit_offset: Option<syn::LitInt> },
 }
 
-impl Dispatch {
+impl NativeTargetResolution {
     fn take(method: &mut ImplItemFn, rpc: bool) -> syn::Result<Self> {
-        let Some(index) = method.attrs.iter().position(|a| a.path().is_ident("kismet_virtual")) else {
-            return Ok(if rpc { Self::Discover } else { Self::Direct });
+        let explicit_offset = match method.attrs.iter().position(|a| a.path().is_ident("kismet_virtual")) {
+            Some(index) => {
+                let attr = method.attrs.remove(index);
+                match attr.meta {
+                    syn::Meta::Path(_) => None,
+                    _ => Some(attr.parse_args()?),
+                }
+            }
+            None if rpc => None,
+            None => return Ok(Self::DirectCall),
         };
-        let attr = method.attrs.remove(index);
-        if matches!(attr.meta, syn::Meta::Path(_)) {
-            Ok(Self::Discover)
-        } else {
-            attr.parse_args().map(Self::VtableOffset)
-        }
+        Ok(Self::VirtualCall { explicit_offset })
     }
 
     fn resolver(&self, owner: &LitStr, member: &str) -> Tokens {
         let resolver = quote!(::unchained_macros_kismet::KismetReflectionResolver);
         match self {
-            Self::Direct => quote!(#resolver::new(#owner, #member)),
-            Self::Discover => quote!(unsafe { #resolver::discover_virtual(#owner, #member) }),
-            Self::VtableOffset(offset) => quote!(unsafe { #resolver::virtual_slot(#owner, #member, #offset) }),
+            Self::DirectCall => quote!(#resolver::new(#owner, #member)),
+            Self::VirtualCall { explicit_offset: None } => {
+                quote!(unsafe { #resolver::discover_virtual(#owner, #member) })
+            }
+            Self::VirtualCall {
+                explicit_offset: Some(offset),
+            } => quote!(unsafe { #resolver::virtual_slot(#owner, #member, #offset) }),
         }
     }
 }
@@ -163,11 +169,11 @@ impl Bindings<'_> {
             ));
         }
         let rpc = rpc::Rpc::take(&mut method)?;
-        let dispatch = Dispatch::take(&mut method, rpc.is_some())?;
+        let resolution = NativeTargetResolution::take(&mut method, rpc.is_some())?;
         let name = method.sig.ident.to_string();
-        let member = match dispatch {
-            Dispatch::Direct => &name,
-            _ => name.strip_suffix("_Implementation").unwrap_or(&name),
+        let member = match resolution {
+            NativeTargetResolution::DirectCall => &name,
+            NativeTargetResolution::VirtualCall { .. } => name.strip_suffix("_Implementation").unwrap_or(&name),
         };
         if rpc.is_some() {
             method.sig.ident = format_ident!("{}_Implementation", method.sig.ident);
@@ -183,7 +189,12 @@ impl Bindings<'_> {
             self.items.extend(metadata);
             self.declarations.push(helpers);
         } else if rpc.is_some_and(|rpc| rpc.with_validation) {
-            if matches!(dispatch, Dispatch::VtableOffset(_)) {
+            if matches!(
+                resolution,
+                NativeTargetResolution::VirtualCall {
+                    explicit_offset: Some(_)
+                }
+            ) {
                 return Err(syn::Error::new_spanned(
                     method,
                     "validated RPCs discover both slots; omit the explicit slot",
@@ -191,7 +202,7 @@ impl Bindings<'_> {
             }
             self.emit_validated_rpc(method, member, &check);
         } else {
-            self.emit_binding(method, dispatch.resolver(self.owner, member), &check);
+            self.emit_binding(method, resolution.resolver(self.owner, member), &check);
         }
         Ok(())
     }
