@@ -1,7 +1,7 @@
 use crate::cfg_attributes;
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
-use syn::{FnArg, ReturnType, Type};
+use syn::{FnArg, Type};
 
 fn value_type(ty: &Type) -> syn::Result<Type> {
     if let Type::Reference(reference) = ty {
@@ -51,15 +51,8 @@ pub fn expand_method(
 ) -> syn::Result<(Vec<syn::ImplItem>, Tokens)> {
     let signature = &method.sig;
 
-    if signature.unsafety.is_none()
-        || signature.abi.is_some()
-        || signature.asyncness.is_some()
-        || signature.constness.is_some()
-        || signature.variadic.is_some()
-        || !signature.generics.params.is_empty()
-        || signature.generics.where_clause.is_some()
-        || !method.block.stmts.is_empty()
-    {
+    unchained_macros_support::validate_native_declaration(signature)?;
+    if !signature.generics.params.is_empty() || !method.block.stmts.is_empty() {
         return Err(syn::Error::new_spanned(
             method,
             "use an empty unsafe non-generic exec declaration without an ABI",
@@ -128,14 +121,13 @@ pub fn expand_method(
         types.push(ty);
     }
 
-    let result_parameter = match &signature.output {
-        ReturnType::Default => quote!(None),
-        ReturnType::Type(_, ty) if matches!(&**ty, Type::Tuple(tuple) if tuple.elems.is_empty()) => quote!(None),
-        ReturnType::Type(_, ty) if matches!(&**ty, Type::Reference(_)) => {
+    let result_parameter = match crate::return_value(&signature.output) {
+        None => quote!(None),
+        Some(ty @ Type::Reference(_)) => {
             return Err(syn::Error::new_spanned(ty, "exec result references are unsupported"))
         }
 
-        ReturnType::Type(_, ty) => {
+        Some(ty) => {
             let parameter = parameter(ty)?;
 
             quote!(Some(#parameter))

@@ -4315,6 +4315,7 @@ dependencies = [
  "syn 2.0.117",
  "test-case",
  "unchained-build-plan",
+ "unchained-macros-support",
 ]
 
 [[package]]
@@ -4343,6 +4344,7 @@ dependencies = [
  "quote",
  "syn 2.0.117",
  "unchained-build-plan",
+ "unchained-macros-support",
 ]
 
 [[package]]
@@ -4387,6 +4389,14 @@ dependencies = [
  "quote",
  "syn 2.0.117",
  "test-case",
+ "unchained-build-plan",
+]
+
+[[package]]
+name = "unchained-macros-support"
+version = "0.1.0"
+dependencies = [
+ "syn 2.0.117",
  "unchained-build-plan",
 ]
 

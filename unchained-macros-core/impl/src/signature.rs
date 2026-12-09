@@ -2,32 +2,10 @@ use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
 use syn::fold::Fold;
 use syn::visit_mut::VisitMut;
-use syn::{FnArg, GenericParam, ItemFn, Pat, Token, Type};
+use syn::{FnArg, ItemFn, Pat, Token, Type};
 
 pub(crate) fn validate_native_signature(signature: &syn::Signature) -> syn::Result<()> {
-    if signature.unsafety.is_none() {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "native resolver bindings require unsafe fn",
-        ));
-    }
-
-    if signature.asyncness.is_some()
-        || signature.constness.is_some()
-        || signature.abi.is_some()
-        || signature
-            .generics
-            .params
-            .iter()
-            .any(|parameter| !matches!(parameter, GenericParam::Lifetime(_)))
-        || signature.generics.where_clause.is_some()
-        || signature.variadic.is_some()
-    {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "native bindings must be non-generic (except lifetimes), non-async Rust functions",
-        ));
-    }
+    unchained_macros_support::validate_native_declaration(signature)?;
 
     for argument in &signature.inputs {
         match argument {

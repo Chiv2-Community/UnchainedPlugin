@@ -40,27 +40,9 @@ pub(crate) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
 }
 
 fn expand_impl(implementation: &mut syn::ItemImpl) -> syn::Result<Tokens> {
-    if implementation.trait_.is_some()
-        || !implementation.generics.params.is_empty()
-        || implementation.generics.where_clause.is_some()
-    {
-        return Err(syn::Error::new_spanned(
-            &implementation,
-            "runtime_bindings requires a non-generic inherent impl",
-        ));
-    }
-
+    unchained_macros_support::validate_inherent_impl(implementation, "runtime_bindings")?;
     let self_ty = &implementation.self_ty;
-
-    let mut names: std::collections::HashSet<_> = implementation
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            syn::ImplItem::Fn(method) => Some(method.sig.ident.to_string()),
-            syn::ImplItem::Const(item) => Some(item.ident.to_string()),
-            _ => None,
-        })
-        .collect();
+    let mut names = unchained_macros_support::associated_names(implementation);
 
     let mut descriptors = Vec::new();
 
