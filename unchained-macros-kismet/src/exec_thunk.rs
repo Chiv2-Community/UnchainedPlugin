@@ -49,6 +49,45 @@ impl ExecEnvironment {
             )
         }
     }
+
+    /// Validate an explicitly verified UObject-receiver slot against the first call
+    /// after the final parameter step. Later calls may destroy wrapper temporaries.
+    /// # Safety
+    /// Both addresses must belong to the live module, and receiver provenance must
+    /// be independently verified for this thunk and build.
+    pub(super) unsafe fn verify_virtual(self, thunk: usize, target: usize, slot: usize) -> Result<(), String> {
+        let code = unsafe { extent(thunk, self.module_base)? };
+        unsafe { extent(target, self.module_base)? };
+        let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
+        let mut stepped = false;
+        let mut matched = None;
+        for op in Decoder::with_ip(64, bytes, thunk as u64, DecoderOptions::NONE) {
+            if op.is_invalid() {
+                return Err("Invalid virtual exec instruction".into());
+            }
+            if op.mnemonic() != Mnemonic::Call {
+                continue;
+            }
+            if op.op0_kind() == OpKind::NearBranch64
+                && [self.frame_step, self.frame_step_explicit].contains(&(op.near_branch_target() as usize))
+            {
+                stepped = true;
+                matched = None;
+            } else if stepped && matched.is_none() {
+                matched = Some(
+                    op.op0_kind() == OpKind::Memory
+                        && op.memory_base().is_gpr64()
+                        && op.memory_index() == Register::None
+                        && op.memory_displacement64() == slot as u64,
+                );
+            }
+        }
+        if matched == Some(true) {
+            Ok(())
+        } else {
+            Err(format!("Virtual exec does not call expected slot {slot:#x}"))
+        }
+    }
 }
 
 /// Parameter handling verified from the reflected UFunction metadata.
@@ -207,50 +246,6 @@ fn candidate(
     }
 
     target.ok_or_else(|| "No direct native body after parameter handling; inlined thunks are unsupported".into())
-}
-
-/// Validate an explicitly verified UObject-receiver slot against the first call
-/// after the final parameter step. Later calls may destroy wrapper temporaries.
-/// # Safety
-/// Both addresses must belong to the live module, and receiver provenance must
-/// be independently verified for this thunk and build.
-pub(crate) unsafe fn verify_virtual(
-    thunk: usize,
-    target: usize,
-    slot: usize,
-    env: ExecEnvironment,
-) -> Result<(), String> {
-    let code = unsafe { extent(thunk, env.module_base)? };
-    unsafe { extent(target, env.module_base)? };
-    let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
-    let mut stepped = false;
-    let mut matched = None;
-    for op in Decoder::with_ip(64, bytes, thunk as u64, DecoderOptions::NONE) {
-        if op.is_invalid() {
-            return Err("Invalid virtual exec instruction".into());
-        }
-        if op.mnemonic() != Mnemonic::Call {
-            continue;
-        }
-        if op.op0_kind() == OpKind::NearBranch64
-            && [env.frame_step, env.frame_step_explicit].contains(&(op.near_branch_target() as usize))
-        {
-            stepped = true;
-            matched = None;
-        } else if stepped && matched.is_none() {
-            matched = Some(
-                op.op0_kind() == OpKind::Memory
-                    && op.memory_base().is_gpr64()
-                    && op.memory_index() == Register::None
-                    && op.memory_displacement64() == slot as u64,
-            );
-        }
-    }
-    if matched == Some(true) {
-        Ok(())
-    } else {
-        Err(format!("Virtual exec does not call expected slot {slot:#x}"))
-    }
 }
 
 pub(super) unsafe fn executable_range(address: usize, end: usize, module_base: usize) -> bool {

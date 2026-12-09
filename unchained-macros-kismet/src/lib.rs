@@ -235,7 +235,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             BindingTarget::Native => unsafe { context.environment.decode_native(thunk, arguments)? },
             BindingTarget::Explicit(slot) => {
                 let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
-                unsafe { exec_thunk::verify_virtual(thunk, target, slot, context.environment)? };
+                unsafe { context.environment.verify_virtual(thunk, target, slot)? };
                 target
             }
             BindingTarget::Discover(method) => unsafe {
