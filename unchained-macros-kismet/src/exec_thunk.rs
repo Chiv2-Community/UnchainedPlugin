@@ -1,7 +1,7 @@
 //! Bounded analysis of native calls in reflected Unreal exec thunks.
 
 use crate::{
-    rpc::discover::{RpcImplementation, ValidatedRpcImplementation},
+    rpc::{RpcImplementation, ValidatedRpcImplementation},
     VirtualMethod,
 };
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
@@ -202,7 +202,7 @@ pub(crate) unsafe fn virtual_target(
     } else {
         // Direct resolver callers do not run the inventory batch.
         let address = unsafe { image_address(context, thunk)? };
-        standalone = crate::rpc::discover::receiver_slots(context.game_image()?, address)?;
+        standalone = crate::rpc::receiver_slots(context.game_image()?, address)?;
         &standalone
     };
     let slot = match method {

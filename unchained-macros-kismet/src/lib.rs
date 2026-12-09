@@ -150,7 +150,7 @@ impl KismetContext {
             }
         }
         if !thunks.is_empty() {
-            self.receiver_slots = rpc::discover::discover_receiver_slots(self.game_image()?, thunks);
+            self.receiver_slots = rpc::discover_receiver_slots(self.game_image()?, thunks);
         }
         self.prepared_functions = functions;
         let result = unsafe { initialize_selected_bindings(self, bindings) };
