@@ -1,6 +1,6 @@
 ﻿use async_trait::async_trait;
 use clap::Parser;
-use crate::unchained::commands::NATIVE_COMMAND_QUEUE;
+use crate::unchained::features::console_input::NATIVE_COMMAND_QUEUE;
 
 use crate::unchained::commands::Command;
 use crate::unchained::events::models::{CommandRequest, PermissionFlags};

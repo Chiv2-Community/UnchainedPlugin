@@ -1,5 +1,5 @@
 ﻿use clap::Parser;
-use crate::unchained::commands::NATIVE_COMMAND_QUEUE;
+use crate::unchained::features::console_input::NATIVE_COMMAND_QUEUE;
 use crate::unchained::modules::vote::{ErasedVoteType, VoteType, VoteTypeHandler};
 
 #[derive(Parser, Clone, Debug)]
