@@ -83,15 +83,10 @@ Inlined bodies and shipping-folded leaf stubs are unsupported.
 There is **no fallback to the exec thunk**, whose ABI is different.
 Generalized VM argument marshalling and interface/vtable recovery are not included.
 For a context-object virtual call, use `#[kismet_virtual]` to discover
-the slot from the reflected thunk. Discovery follows forward branches and
-uses BinaryBloodhound’s `walk_disassembly` to check instruction boundaries
-and trace receiver dispatch in one pass. The only code in the PatternSleuth
-image is the unwind-bounded thunk. BinaryBloodhound’s `VtableCallTracker` supplies
-the callsite, slot offset and object origin. Kismet accepts primary-table calls on
-the original receiver and checks the validation branch without counting VM arguments.
-All returning paths must agree on one call through the receiver’s primary
-vtable. Unsupported shapes, including multiple calls on the receiver, fail ordinary virtual
-discovery. For validated RPCs use `#[kismet_rpc(with_validation = true)]` below.
+the slot from the reflected thunk. BinaryBloodhound’s `vtable_calls()` finds the callsites in
+an unwind-bounded PatternSleuth image. Ordinary discovery requires exactly one call
+through the primary vtable of the entry receiver. For validated RPCs use
+`#[kismet_rpc(with_validation = true)]` below.
 
 For independently verified context-object virtual calls, `#[kismet_virtual(0x…)]` declares
 the primary-vtable byte offset. The resolver checks the stepped thunk's call
@@ -122,9 +117,9 @@ types; the generated native methods reuse them verbatim. RPCs without validation
 Use `#[kismet_rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
 This also generates `Name_Validate` with the native implementation’s arguments
 and a `bool` return. The default is `false`; the setting must match the reflected
-`FUNC_NetValidate` flag in either direction. The resolver follows both outcomes of
-the validator’s boolean branch and requires that only success calls the distinct
-implementation. Unsupported thunk shapes fail binding.
+`FUNC_NetValidate` flag in either direction. Discovery requires exactly two matching callsites with distinct
+slots. It uses the supported Unreal wrapper layout: the validator callsite appears
+first in address order, followed by the implementation. It does not decode the verdict test.
 
 ## Dummy entry listeners
 

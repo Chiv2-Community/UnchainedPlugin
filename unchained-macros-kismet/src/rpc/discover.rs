@@ -1,24 +1,15 @@
 //! Discover native RPC implementation and validation slots from a reflected Windows x64 exec thunk.
 //!
-//! The caller supplies the thunk bytes and their load address. BinaryBloodhound walks the
-//! reachable instructions without following calls into other functions. At entry `RCX` holds
-//! the receiver. The visitor tracks copies of that pointer and loads of its primary vtable;
-//! `call [table + offset]` is a candidate only when `RCX` still identifies the receiver.
-//! Calls invalidate volatile registers. No Kismet frame is read or executed.
+//! Only calls through the primary vtable of the entry receiver (`RCX`) count. For the
+//! supported Unreal-generated `WithValidation` wrappers the validator callsite precedes
+//! the implementation callsite in address order. This is a wrapper-layout convention,
+//! not a control-flow proof for arbitrary machine code. Neither VM arguments nor the
+//! compiler's particular instructions for testing the validator result are needed.
 //!
-//! For a validated RPC the first receiver call must be followed by `test al, al` and a
-//! conditional branch. The false edge may go straight to cleanup; the true edge must call
-//! a distinct implementation slot before returning. For an ordinary RPC every returning
-//! path must reach the same single implementation call. Paths that join must agree on
-//! receiver and dispatch state, even when the walker has already visited the destination.
-//! Unsupported control flow, overlapping instructions and ambiguous calls return an error.
-//!
-//! Results are **byte offsets in the receiver's primary vtable**, not function addresses.
-//! The runtime resolver reads the selected slot from the class default object's vtable.
+//! Results are byte offsets in the receiver's primary vtable, not function addresses.
 
-use binary_bloodhound::{ValueOrigin, VtableCallTracker};
-use iced_x86::{FlowControl, Instruction, InstructionInfoFactory, Mnemonic, Register};
-use std::ops::Range;
+use binary_bloodhound::{BinaryMatcher, ValueOrigin};
+use iced_x86::Register;
 
 /// The single receiver dispatch in an RPC without validation.
 #[derive(Debug, PartialEq, Eq)]
@@ -39,68 +30,48 @@ pub struct ValidatedRpcImplementation {
 impl RpcImplementation {
     /// Find the implementation slot in one complete exec thunk starting at `thunk`.
     pub fn discover_rpc_implementation(bytes: &[u8], thunk: usize) -> Result<Self, String> {
-        let (_, implementation) = discover_slots(bytes, thunk, false)?
-            .body
-            .ok_or("No context dispatch found")?;
-        Ok(Self { implementation })
-    }
-}
-
-impl ValidatedRpcImplementation {
-    /// Find both slots or fail if the validator does not guard a distinct implementation.
-    pub fn discover_validated_rpc_implementation(bytes: &[u8], thunk: usize) -> Result<Self, String> {
-        let slots = discover_slots(bytes, thunk, true)?;
-        match (slots.validator, slots.body) {
-            (Some((_, validator)), Some((_, implementation))) if validator != implementation => Ok(Self {
-                implementation,
-                validator,
-            }),
-            _ => Err("Expected separate validation and implementation slots".into()),
+        match receiver_slots(bytes, thunk)?.as_slice() {
+            &[implementation] => Ok(Self { implementation }),
+            slots => Err(format!("Expected one primary receiver callsite, found {}", slots.len())),
         }
     }
 }
 
-type CallSite = (u64, usize);
-const CONTROLLER: ValueOrigin = ValueOrigin::EntryRegister(Register::RCX);
-
-#[derive(Clone)]
-struct State {
-    tracker: VtableCallTracker,
-    phase: Phase,
+impl ValidatedRpcImplementation {
+    /// Find exactly two distinct slots in generated wrapper order: validator, then implementation.
+    pub fn discover_validated_rpc_implementation(bytes: &[u8], thunk: usize) -> Result<Self, String> {
+        match receiver_slots(bytes, thunk)?.as_slice() {
+            &[validator, implementation] if validator != implementation => Ok(Self {
+                implementation,
+                validator,
+            }),
+            [_, _] => Err("Validator and implementation callsites use the same slot".into()),
+            slots => Err(format!(
+                "Expected two primary receiver callsites, found {}",
+                slots.len()
+            )),
+        }
+    }
 }
 
-impl State {
-    // Only the original controller and its primary table affect RPC classification.
-    // Paths may compute unrelated temporaries (including call returns) differently.
-    fn controller_fact(&self, register: Register) -> Option<&ValueOrigin> {
-        self.tracker.origin(register).filter(|origin| match origin {
-            ValueOrigin::FieldLoad { base, byte_offset: 0 } => **base == CONTROLLER,
-            origin => **origin == CONTROLLER,
+fn receiver_slots(bytes: &[u8], thunk: usize) -> Result<Vec<usize>, String> {
+    let start = thunk as u64;
+    let image = function_image(bytes, start)?;
+    patternsleuth::resolvers::eval(&image, |ctx| {
+        Box::pin(async move {
+            let mut calls = BinaryMatcher::address(start)
+                .vtable_calls()
+                .filter(|call| {
+                    call.vptr_byte_offset == 0
+                        && call.object_instance_origin == ValueOrigin::EntryRegister(Register::RCX)
+                })
+                .resolve(ctx)
+                .await
+                .map_err(|error| error.to_string())?;
+            calls.sort_unstable_by_key(|call| call.site.0);
+            Ok(calls.into_iter().map(|call| call.slot_byte_offset).collect())
         })
-    }
-
-    fn agrees_with(&self, other: &Self) -> bool {
-        self.phase == other.phase
-            && Register::values()
-                .skip(Register::RAX as usize)
-                .take(16)
-                .all(|reg| self.controller_fact(reg) == other.controller_fact(reg))
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    FirstCall,
-    TestVerdict,
-    BranchOnVerdict,
-    Accepted,
-    Done,
-}
-
-#[derive(Default)]
-struct Slots {
-    validator: Option<CallSite>,
-    body: Option<CallSite>,
+    })
 }
 
 /// Supply the walker's PE root lookup with one runtime function covering the verified bytes.
@@ -134,272 +105,57 @@ fn function_image(bytes: &[u8], start: u64) -> Result<patternsleuth::image::Imag
     ))
 }
 
-struct DispatchWalk {
-    code: Range<u64>,
-    decoded_bytes: Vec<bool>,
-    // BinaryBloodhound visits an IP once. Check incoming states even for edges to an already visited IP.
-    incoming: std::collections::HashMap<u64, State>,
-    slots: Slots,
-    validated: bool,
-    registers: InstructionInfoFactory,
-}
-
-impl DispatchWalk {
-    fn edge(&mut self, ip: u64, state: State) -> Result<(), String> {
-        if !self.code.contains(&ip) {
-            return Err("Virtual exec path leaves the function".into());
-        }
-        if self.incoming.get(&ip).is_some_and(|prior| !prior.agrees_with(&state)) {
-            return Err("Inconsistent receiver or dispatch across exec paths".into());
-        }
-        self.incoming.insert(ip, state);
-        Ok(())
-    }
-
-    fn visit(&mut self, op: &Instruction) -> Result<(), String> {
-        let offset = (op.ip() - self.code.start) as usize;
-        let bytes = &mut self.decoded_bytes[offset..offset + op.len()];
-        if bytes.contains(&true) {
-            return Err("Overlapping exec instructions".into());
-        }
-        bytes.fill(true);
-        if matches!(
-            op.flow_control(),
-            FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch
-        ) && op.near_branch_target() <= op.ip()
-        {
-            return Err("Backward virtual exec branch".into());
-        }
-        let mut state = self.incoming.get(&op.ip()).ok_or("Unexpected exec path")?.clone();
-        let controller = state.tracker.origin(Register::RCX) == Some(&CONTROLLER);
-        let call = state.tracker.observe(op, &mut self.registers);
-        match state.phase {
-            Phase::TestVerdict => {
-                if op.mnemonic() != Mnemonic::Test
-                    || op.op0_register() != Register::AL
-                    || op.op1_register() != Register::AL
-                {
-                    return Err("Expected test of validator's bool result".into());
-                }
-                state.phase = Phase::BranchOnVerdict;
-            }
-            Phase::BranchOnVerdict => {
-                let taken = match op.mnemonic() {
-                    Mnemonic::Je => Phase::Done,
-                    Mnemonic::Jne => Phase::Accepted,
-                    _ => return Err("Expected branch on validator's bool result".into()),
-                };
-                self.edge(
-                    op.near_branch_target(),
-                    State {
-                        phase: taken,
-                        ..state.clone()
-                    },
-                )?;
-                state.phase = if taken == Phase::Done {
-                    Phase::Accepted
-                } else {
-                    Phase::Done
-                };
-            }
-            _ => match op.flow_control() {
-                FlowControl::Return if state.phase == Phase::Done => return Ok(()),
-                FlowControl::Return => return Err("Path returns without required context dispatch".into()),
-                FlowControl::Call | FlowControl::IndirectCall => {
-                    if op.flow_control() == FlowControl::IndirectCall && controller {
-                        let call = call
-                            .filter(|call| {
-                                call.vptr_byte_offset == 0
-                                    && call.object_instance_origin == CONTROLLER
-                                    && state.phase != Phase::Done
-                            })
-                            .ok_or("Unsupported or ambiguous context dispatch")?;
-                        let site = (call.site.0, call.slot_byte_offset);
-                        let slot = if self.validated && state.phase == Phase::FirstCall {
-                            state.phase = Phase::TestVerdict;
-                            &mut self.slots.validator
-                        } else {
-                            state.phase = Phase::Done;
-                            &mut self.slots.body
-                        };
-                        if slot.replace(site).is_some_and(|prior| prior != site) {
-                            return Err("Paths select different virtual calls".into());
-                        }
-                    } else if op.flow_control() == FlowControl::IndirectCall && state.phase != Phase::Done {
-                        return Err("Unexpected call before context dispatch".into());
-                    }
-                }
-                FlowControl::Next => (),
-                FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch => {
-                    self.edge(op.near_branch_target(), state.clone())?;
-                    if op.flow_control() == FlowControl::UnconditionalBranch {
-                        return Ok(());
-                    }
-                }
-                _ => return Err("Unsupported virtual exec control flow".into()),
-            },
-        }
-        self.edge(op.next_ip(), state)
-    }
-}
-
-fn discover_slots(bytes: &[u8], thunk: usize, validated: bool) -> Result<Slots, String> {
-    use binary_bloodhound::{BinaryMatcher, Control};
-    use patternsleuth::resolvers::ResolveError;
-    let start = thunk as u64;
-    let image = function_image(bytes, start)?;
-    let entry = State {
-        tracker: VtableCallTracker::default(),
-        phase: Phase::FirstCall,
-    };
-    let analysis = std::sync::Mutex::new(DispatchWalk {
-        code: start..start + bytes.len() as u64,
-        decoded_bytes: vec![false; bytes.len()],
-        incoming: [(start, entry)].into(),
-        slots: Slots::default(),
-        validated,
-        registers: InstructionInfoFactory::new(),
-    });
-    patternsleuth::resolvers::eval(&image, |ctx| {
-        Box::pin(async {
-            BinaryMatcher::address(start)
-                .root_functions()
-                .ensure_one()
-                .walk_disassembly(
-                    |_| (),
-                    |(), op| {
-                        analysis.lock().unwrap().visit(op).map_err(ResolveError::new_msg)?;
-                        Ok(if op.flow_control() == FlowControl::Return {
-                            Control::Return(())
-                        } else {
-                            Control::Continue(())
-                        })
-                    },
-                )
-                .resolve(ctx)
-                .await
-                .map(|_| ())
-        })
-    })
-    .map_err(|error| error.to_string())?;
-    Ok(analysis.into_inner().unwrap().slots)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Save the receiver, step one argument, restore this, load its table and call.
-    const THUNK: &[u8] = &[
-        0x48, 0x89, 0xce, 0xe8, 0xf8, 0x00, 0x00, 0x00, 0x48, 0x89, 0xf1, 0x48, 0x8b, 0x06, 0xff, 0x90, 0x40, 0x14,
-        0x00, 0x00, 0xc3,
-    ];
+    fn wrapper(slots: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0x48, 0x89, 0xce]; // mov rsi,rcx: preserve this across calls
+        for &slot in slots {
+            bytes.extend_from_slice(&[0x48, 0x89, 0xf1, 0x48, 0x8b, 0x06, 0xff, 0x50, slot]);
+        }
+        bytes.push(0xc3);
+        bytes
+    }
 
     #[test]
-    fn reads_the_slot_from_the_context_dispatch() {
-        for offset in [0, 0x1440, 0x1458u32] {
-            let mut bytes = THUNK.to_vec();
-            bytes[16..20].copy_from_slice(&offset.to_le_bytes());
-            assert_eq!(
-                RpcImplementation::discover_rpc_implementation(&bytes, 0x1000),
-                Ok(RpcImplementation {
-                    implementation: offset as usize
-                })
+    fn validated_roles_follow_callsite_order_not_slot_order() {
+        assert_eq!(
+            ValidatedRpcImplementation::discover_validated_rpc_implementation(&wrapper(&[48, 24]), 0x1000),
+            Ok(ValidatedRpcImplementation {
+                validator: 48,
+                implementation: 24
+            })
+        );
+    }
+
+    #[test]
+    fn validated_roles_require_two_distinct_slots() {
+        for slots in [&[24][..], &[24, 24], &[24, 32, 40]] {
+            assert!(
+                ValidatedRpcImplementation::discover_validated_rpc_implementation(&wrapper(slots), 0x1000).is_err()
             );
         }
     }
 
     #[test]
-    fn bounded_disassembly_skips_unreachable_bytes_and_rejects_external_branches() {
-        let mut bytes = vec![0xeb, 1, 0x0f]; // jump over an incomplete instruction
-        bytes.extend_from_slice(THUNK);
-        assert_eq!(
-            RpcImplementation::discover_rpc_implementation(&bytes, 0x1000),
-            Ok(RpcImplementation { implementation: 0x1440 })
-        );
-        bytes[1] = 100;
-        assert!(RpcImplementation::discover_rpc_implementation(&bytes, 0x1000).is_err());
-    }
-
-    #[test]
-    fn rejects_a_branch_into_an_instruction_operand() {
-        // The taken edge decodes four NOPs inside the fallthrough mov's immediate.
-        let mut bytes = vec![0x74, 1, 0xb8, 0x90, 0x90, 0x90, 0x90];
-        bytes.extend_from_slice(THUNK);
-        assert!(RpcImplementation::discover_rpc_implementation(&bytes, 0x1000)
-            .unwrap_err()
-            .contains("Overlapping"));
-    }
-
-    #[test]
-    fn validated_dispatch_requires_the_bool_to_guard_a_distinct_body() {
-        let mut bytes = THUNK[..20].to_vec();
-        bytes.extend_from_slice(&[0x84, 0xc0, 0x74, 12]); // test al,al; je cleanup
-        bytes.extend_from_slice(&THUNK[8..]);
-        bytes[32] = 0x48; // second call uses a different slot
-        let discover = |bytes: &[u8]| ValidatedRpcImplementation::discover_validated_rpc_implementation(bytes, 0x1000);
-        assert_eq!(
-            discover(&bytes),
-            Ok(ValidatedRpcImplementation {
-                implementation: 0x1448,
-                validator: 0x1440
-            })
-        );
-        assert!(RpcImplementation::discover_rpc_implementation(&bytes, 0x1000).is_err());
-        for (index, value) in [(21, 0xc9), (22, 0x75), (23, 0), (32, 0x40)] {
-            let mut invalid = bytes.clone();
-            invalid[index] = value;
-            assert!(discover(&invalid).is_err());
+    fn ordinary_binding_requires_one_receiver_callsite() {
+        for slots in [&[][..], &[24, 32]] {
+            assert!(RpcImplementation::discover_rpc_implementation(&wrapper(slots), 0x1000).is_err());
         }
-        assert!(discover(THUNK).is_err());
     }
 
     #[test]
-    fn alternative_frame_steps_join_at_one_dispatch() {
-        let mut bytes = THUNK[..3].to_vec();
-        bytes.extend_from_slice(&[
-            0x74, 7, // je explicit
-            0xe8, 0xf6, 0, 0, 0, // call step
-            0xeb, 5, // jmp dispatch
-            0xe8, 0xef, 1, 0, 0, // call explicit
-        ]);
-        bytes.extend_from_slice(&THUNK[8..]);
-        assert_eq!(
-            RpcImplementation::discover_rpc_implementation(&bytes, 0x1000),
-            Ok(RpcImplementation { implementation: 0x1440 })
-        );
-    }
-
-    #[test]
-    fn a_late_edge_cannot_change_the_receiver_at_an_already_visited_dispatch() {
+    fn only_the_entry_receivers_primary_table_counts() {
         let mut bytes = vec![
-            0x74, 5, // je other_receiver
-            0x48, 0x89, 0xce, // mov rsi,rcx
-            0xeb, 3, // jmp dispatch
-            0x48, 0x89, 0xd6, // other_receiver: mov rsi,rdx
+            0x48, 0x89, 0xce, // preserve this in RSI
+            0x48, 0x89, 0xd1, 0x48, 0x8b, 0x01, 0xff, 0x50, 8, // call on entry RDX
+            0x48, 0x89, 0xf1, 0x48, 0x8b, 0x46, 8, 0xff, 0x50, 16, // secondary table on this
         ];
-        bytes.extend_from_slice(&THUNK[8..]); // dispatch: use rsi as the controller
-        assert!(RpcImplementation::discover_rpc_implementation(&bytes, 0x1000)
-            .unwrap_err()
-            .contains("Inconsistent receiver"));
-    }
-
-    #[test]
-    fn rejects_wrong_receiver_table_and_offset() {
-        for (index, byte) in [(2, 0xd6), (10, 0xd1), (13, 0x07), (16, 0x41), (19, 0xff)] {
-            let mut bytes = THUNK.to_vec();
-            bytes[index] = byte;
-            assert!(RpcImplementation::discover_rpc_implementation(&bytes, 0x1000).is_err());
-        }
-    }
-
-    #[test]
-    fn rejects_a_second_context_call_or_a_path_skipping_the_call() {
-        let mut twice = THUNK[..20].to_vec();
-        twice.extend_from_slice(&THUNK[8..]);
-        assert!(RpcImplementation::discover_rpc_implementation(&twice, 0x1000).is_err());
-        let mut skipped = THUNK.to_vec();
-        skipped.splice(8..8, [0x74, 12]);
-        assert!(RpcImplementation::discover_rpc_implementation(&skipped, 0x1000).is_err());
+        bytes.extend_from_slice(&wrapper(&[24])[3..]);
+        assert_eq!(
+            RpcImplementation::discover_rpc_implementation(&bytes, 0x1000),
+            Ok(RpcImplementation { implementation: 24 })
+        );
     }
 }
