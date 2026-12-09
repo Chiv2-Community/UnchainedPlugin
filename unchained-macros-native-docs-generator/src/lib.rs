@@ -344,7 +344,8 @@ fn rpc_call_path(name: &str, validated: bool, declaration: Option<cpp::Implement
     );
     if validated {
         docs.push_str(&format!(
-            "3. `{name}_Validate` checks the unpacked arguments. Failed validation skips the handler.\n"
+            "3. `exec{name}` calls `{name}_Validate` with the unpacked arguments. If it returns `false`, \
+             `exec{name}` returns without calling `{name}_Implementation`.\n"
         ));
     }
     let handler_step = if validated { 4 } else { 3 };
@@ -1014,7 +1015,7 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
             let name = format!("Message_{suffix}");
             let binding = docs(&format!("binding-Controller__{name}"));
             assert!(binding.starts_with(&format!("Native binding to [`Controller::{name}`]")));
-            assert!(binding.contains("`Message_Validate` checks the unpacked arguments"));
+            assert!(binding.contains("`execMessage` returns without calling `Message_Implementation`"));
             assert!(binding.contains(&format!("Overwritten by [`{detour}`]")));
             assert!(docs(&format!("detour-{detour}")).contains(&format!(
                 "pub unsafe fn {name}(self: *mut Self, value: i32) -> {output};"
