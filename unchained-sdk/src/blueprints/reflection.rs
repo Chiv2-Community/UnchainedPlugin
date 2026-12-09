@@ -46,16 +46,37 @@ unsafe impl Reflection for EngineReflection {
     unsafe fn find_rpc(&self, owner: &str, member: &str, with_validation: bool) -> Result<FunctionMetadata, String> {
         let function = unsafe { find(owner, member)? };
         let flags = unsafe { &(*function).function_flags };
-        if flags.contains(EFunctionFlags::FUNC_NetValidate) != with_validation {
-            return Err("RPC declaration disagrees with FUNC_NetValidate".into());
-        }
         let directions =
             EFunctionFlags::FUNC_NetServer | EFunctionFlags::FUNC_NetClient | EFunctionFlags::FUNC_NetMulticast;
-        if !flags.contains(EFunctionFlags::FUNC_Net | EFunctionFlags::FUNC_Native)
-            || flags.contains(EFunctionFlags::FUNC_Static)
-            || (flags.bits() & directions.bits()).count_ones() != 1
-        {
-            return Err("Expected a native instance network RPC".into());
+        if !flags.contains(EFunctionFlags::FUNC_Net) {
+            return Err(format!(
+                "{owner}.{member} is not a network RPC. Remove #[kismet_rpc] if you meant to bind an ordinary native method, or change the declaration to name the intended RPC."
+            ));
+        }
+        if !flags.contains(EFunctionFlags::FUNC_Native) {
+            return Err(format!(
+                "{owner}.{member} is not native. Point #[kismet_rpc] at a native RPC; this function has no native implementation to bind."
+            ));
+        }
+        if flags.contains(EFunctionFlags::FUNC_Static) {
+            return Err(format!(
+                "{owner}.{member} is static. Point #[kismet_rpc] at an instance RPC; a static function has no receiver for virtual dispatch."
+            ));
+        }
+        if (flags.bits() & directions.bits()).count_ones() != 1 {
+            return Err(format!(
+                "{owner}.{member} has no single RPC direction. Check the class and method name in your binding; the game must declare the RPC as exactly one of Server, Client, or NetMulticast."
+            ));
+        }
+        if flags.contains(EFunctionFlags::FUNC_NetValidate) != with_validation {
+            let fix = if with_validation {
+                "Remove `with_validation = true` from"
+            } else {
+                "Set `with_validation = true` on"
+            };
+            return Err(format!(
+                "RPC declaration disagrees with FUNC_NetValidate. {fix} the #[kismet_rpc] attribute on {owner}.{member}."
+            ));
         }
         Ok(unsafe { metadata(function) })
     }
