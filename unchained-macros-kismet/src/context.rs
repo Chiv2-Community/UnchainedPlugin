@@ -1,6 +1,6 @@
 use crate::{
     exec_binding,
-    rpc::{self, RpcSlots},
+    rpc::{self, ImageThunkAddress, LiveThunkAddress, RpcSlots},
     BindingTarget, DummyDispatch, ExecEnvironment, FunctionMetadata, KismetReflectionResolver, Reflection,
     VirtualMethod,
 };
@@ -9,7 +9,7 @@ use std::collections::HashMap;
 /// Game-thread reflection adapter and executable environment.
 pub struct KismetContext {
     prepared_functions: HashMap<(&'static str, &'static str), FunctionMetadata>,
-    receiver_slots: HashMap<usize, Result<RpcSlots, String>>,
+    receiver_slots: HashMap<LiveThunkAddress, Result<RpcSlots, String>>,
     pub(super) reflection: Box<dyn Reflection>,
     pub(super) dummy_dispatch: Option<DummyDispatch>,
     pub(super) environment: ExecEnvironment,
@@ -58,7 +58,8 @@ impl KismetContext {
             };
             let (metadata, _) = unsafe { resolver.metadata(self) }.map_err(|e| format!("{}: {e}", binding.name()))?;
             function.insert(metadata);
-            if let std::collections::btree_map::Entry::Vacant(entry) = thunks.entry(metadata.exec_thunk) {
+            let thunk = LiveThunkAddress(metadata.exec_thunk);
+            if let std::collections::btree_map::Entry::Vacant(entry) = thunks.entry(thunk) {
                 let image = match &mut image {
                     Some(image) => image,
                     None => image.insert(
@@ -66,7 +67,7 @@ impl KismetContext {
                             .map_err(|e| format!("{}: could not read the game image: {e}", binding.name()))?,
                     ),
                 };
-                let address = unsafe { self.resolve_thunk_address(metadata.exec_thunk, image.base_address) }
+                let address = unsafe { self.resolve_thunk_address(thunk, image.base_address) }
                     .map_err(|e| format!("{}: {e}", binding.name()))?;
                 entry.insert(address);
             }
@@ -102,12 +103,17 @@ impl KismetContext {
     }
 
     /// Translate a live exec thunk entry to the corresponding address in the scan image.
-    unsafe fn resolve_thunk_address(&self, thunk: usize, image_base: u64) -> Result<u64, String> {
+    unsafe fn resolve_thunk_address(
+        &self,
+        LiveThunkAddress(thunk): LiveThunkAddress,
+        image_base: u64,
+    ) -> Result<ImageThunkAddress, String> {
         let base = self.environment.module_base;
         unsafe { self.environment.extent(thunk)? };
         thunk
             .checked_sub(base)
             .and_then(|rva| image_base.checked_add(rva as u64))
+            .map(ImageThunkAddress)
             .ok_or_else(|| "Invalid reflected thunk address".into())
     }
 
@@ -115,7 +121,7 @@ impl KismetContext {
     pub(super) unsafe fn resolve_virtual_method_thunk_address(
         &self,
         owner: &str,
-        thunk: usize,
+        thunk: LiveThunkAddress,
         method: VirtualMethod,
         with_validation: bool,
     ) -> Result<usize, String> {
@@ -124,7 +130,10 @@ impl KismetContext {
             .receiver_slots
             .get(&thunk)
             .ok_or_else(|| {
-                format!("No prepared virtual slots for {owner} at {thunk:#x}; call initialize_reflected_bindings first")
+                format!(
+                    "No prepared virtual slots for {owner} at {:#x}; call initialize_reflected_bindings first",
+                    thunk.0
+                )
             })?
             .as_ref()
             .map_err(Clone::clone)?;

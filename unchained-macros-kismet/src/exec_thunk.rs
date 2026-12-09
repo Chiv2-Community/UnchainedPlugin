@@ -1,5 +1,6 @@
 //! Bounded analysis of native calls in reflected Unreal exec thunks.
 
+use crate::rpc::LiveThunkAddress;
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 use std::ops::Range;
 use windows::Win32::{
@@ -27,7 +28,11 @@ pub struct ExecEnvironment {
 
 impl ExecEnvironment {
     /// Select the thunk parameter convention from the reflected argument count.
-    pub(super) unsafe fn resolve_direct_call_target(self, thunk: usize, arguments: u8) -> Result<usize, String> {
+    pub(super) unsafe fn resolve_direct_call_target(
+        self,
+        thunk: LiveThunkAddress,
+        arguments: u8,
+    ) -> Result<usize, String> {
         if self.module_base == 0 || self.frame_step == 0 || self.frame_step_explicit == 0 {
             return Err("Kismet executable environment contains a null address".into());
         }
@@ -48,7 +53,12 @@ impl ExecEnvironment {
     /// # Safety
     /// Both addresses must belong to the live module, and receiver provenance must
     /// be independently verified for this thunk and build.
-    pub(super) unsafe fn verify_virtual(self, thunk: usize, target: usize, slot: usize) -> Result<(), String> {
+    pub(super) unsafe fn verify_virtual(
+        self,
+        LiveThunkAddress(thunk): LiveThunkAddress,
+        target: usize,
+        slot: usize,
+    ) -> Result<(), String> {
         let code = unsafe { self.extent(thunk)? };
         unsafe { self.extent(target)? };
         let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
@@ -128,7 +138,11 @@ impl ExecEnvironment {
         Ok(start..end)
     }
 
-    unsafe fn decode_direct_call_target(self, thunk: usize, parameters: ExecThunkParameters) -> Result<usize, String> {
+    unsafe fn decode_direct_call_target(
+        self,
+        LiveThunkAddress(thunk): LiveThunkAddress,
+        parameters: ExecThunkParameters,
+    ) -> Result<usize, String> {
         let mut module = MODULEINFO::default();
 
         unsafe {
@@ -350,7 +364,7 @@ pub unsafe fn decode_direct_call_target(
             ExecThunkParameters::Stepped => 0,
         },
     };
-    unsafe { environment.decode_direct_call_target(thunk, parameters) }
+    unsafe { environment.decode_direct_call_target(LiveThunkAddress(thunk), parameters) }
 }
 
 #[cfg(test)]

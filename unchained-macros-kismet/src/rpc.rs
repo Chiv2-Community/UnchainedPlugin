@@ -17,6 +17,14 @@ use binary_bloodhound::{BinaryMatcher, ValueOrigin};
 use iced_x86::Register;
 use patternsleuth::resolvers::AsyncContext;
 
+/// Address of a reflected exec thunk in the running game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct LiveThunkAddress(pub(crate) usize);
+
+/// Address of the same thunk in the PatternSleuth image.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ImageThunkAddress(pub(crate) u64);
+
 /// Byte offsets discovered from the receiver calls in one exec thunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RpcSlots {
@@ -27,8 +35,8 @@ pub enum RpcSlots {
 /// Evaluate all unique thunks in one context; keep failures keyed to their live binding addresses.
 pub(crate) async fn resolve_thunks(
     ctx: &AsyncContext<'_>,
-    thunks: std::collections::BTreeMap<usize, u64>,
-) -> std::collections::HashMap<usize, Result<RpcSlots, String>> {
+    thunks: std::collections::BTreeMap<LiveThunkAddress, ImageThunkAddress>,
+) -> std::collections::HashMap<LiveThunkAddress, Result<RpcSlots, String>> {
     let mut results = std::collections::HashMap::new();
     for (thunk, image_address) in thunks {
         results.insert(thunk, resolve_receiver_slots(ctx, image_address).await);
@@ -36,7 +44,10 @@ pub(crate) async fn resolve_thunks(
     results
 }
 
-async fn resolve_receiver_slots(ctx: &AsyncContext<'_>, thunk_address: u64) -> Result<RpcSlots, String> {
+async fn resolve_receiver_slots(
+    ctx: &AsyncContext<'_>,
+    ImageThunkAddress(thunk_address): ImageThunkAddress,
+) -> Result<RpcSlots, String> {
     // vtable_calls emits this function's callsites in instruction-address order.
     let calls = BinaryMatcher::address(thunk_address)
         .root_functions()
@@ -106,16 +117,25 @@ mod tests {
     fn batch_keeps_an_invalid_root_from_masking_a_valid_result() {
         let bytes = wrapper(&[24]);
         let results = eval(&fixture(&bytes), |ctx| {
-            Box::pin(resolve_thunks(ctx, [(0x9000, 0x1000), (0x9001, 0x1001)].into()))
+            Box::pin(resolve_thunks(
+                ctx,
+                [
+                    (LiveThunkAddress(0x9000), ImageThunkAddress(0x1000)),
+                    (LiveThunkAddress(0x9001), ImageThunkAddress(0x1001)),
+                ]
+                .into(),
+            ))
         });
-        assert_eq!(results[&0x9000], Ok(RpcSlots::RpcVTableOffset(24)));
-        assert!(results[&0x9001].is_err());
+        assert_eq!(results[&LiveThunkAddress(0x9000)], Ok(RpcSlots::RpcVTableOffset(24)));
+        assert!(results[&LiveThunkAddress(0x9001)].is_err());
     }
 
     #[test]
     fn validated_roles_follow_callsite_order_not_slot_order() {
         let bytes = wrapper(&[48, 24]);
-        let slots = eval(&fixture(&bytes), |ctx| Box::pin(resolve_receiver_slots(ctx, 0x1000)));
+        let slots = eval(&fixture(&bytes), |ctx| {
+            Box::pin(resolve_receiver_slots(ctx, ImageThunkAddress(0x1000)))
+        });
         assert_eq!(
             slots,
             Ok(RpcSlots::ValidatedRpcVTableOffsets {
@@ -129,7 +149,11 @@ mod tests {
     fn ambiguous_thunks_are_rejected() {
         for offsets in [&[][..], &[24, 24], &[24, 32, 40]] {
             let bytes = wrapper(offsets);
-            assert!(eval(&fixture(&bytes), |ctx| Box::pin(resolve_receiver_slots(ctx, 0x1000))).is_err());
+            assert!(eval(&fixture(&bytes), |ctx| Box::pin(resolve_receiver_slots(
+                ctx,
+                ImageThunkAddress(0x1000)
+            )))
+            .is_err());
         }
     }
 
@@ -141,7 +165,9 @@ mod tests {
             0x48, 0x89, 0xf1, 0x48, 0x8b, 0x46, 8, 0xff, 0x50, 16, // secondary table on this
         ];
         bytes.extend_from_slice(&wrapper(&[24])[3..]);
-        let slots = eval(&fixture(&bytes), |ctx| Box::pin(resolve_receiver_slots(ctx, 0x1000)));
+        let slots = eval(&fixture(&bytes), |ctx| {
+            Box::pin(resolve_receiver_slots(ctx, ImageThunkAddress(0x1000)))
+        });
         assert_eq!(slots, Ok(RpcSlots::RpcVTableOffset(24)));
     }
 }

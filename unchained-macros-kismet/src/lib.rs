@@ -10,6 +10,7 @@ pub mod schema;
 
 pub use context::KismetContext;
 pub use exec_binding::{DummyExecTarget, KismetExecResolver};
+use rpc::LiveThunkAddress;
 use std::{
     num::NonZeroUsize,
     sync::{Mutex, OnceLock},
@@ -229,9 +230,9 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
         }
 
         let (function, arguments) = unsafe { self.metadata(context)? };
-        let thunk = function.exec_thunk;
+        let thunk = LiveThunkAddress(function.exec_thunk);
         let target = match self.target {
-            BindingTarget::Exec => thunk,
+            BindingTarget::Exec => thunk.0,
             BindingTarget::Native => unsafe { context.environment.resolve_direct_call_target(thunk, arguments)? },
             BindingTarget::Explicit(slot) => {
                 let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
@@ -252,7 +253,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
                 "Reflected {}::{}: thunk {:#x}, native {:#x}",
                 self.owner,
                 self.member,
-                thunk,
+                thunk.0,
                 target
             );
         }
@@ -439,9 +440,11 @@ mod tests {
                 ..environment
             },
         ] {
-            assert!(unsafe { environment.resolve_direct_call_target(1, 0) }
-                .unwrap_err()
-                .contains("null address"));
+            assert!(
+                unsafe { environment.resolve_direct_call_target(LiveThunkAddress(1), 0) }
+                    .unwrap_err()
+                    .contains("null address")
+            );
         }
     }
 }
