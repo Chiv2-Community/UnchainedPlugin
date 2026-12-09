@@ -120,6 +120,10 @@ impl ATBLPlayerController {
         BaseOnly: bool,
     ) -> *mut FOwnershipResponse {
     }
+
+    // The extra legacy player_state argument is not established by the native signature.
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ConditionalInitializeCustomizationOnServer)]
+    pub unsafe fn ConditionalInitializeCustomizationOnServer(self: *mut Self, player_state: *mut c_void) -> c_void {}
 }
 
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
@@ -138,17 +142,7 @@ impl ATBLPlayerController {
         CharacterSubclass: *mut TSubclassOfATBLCharacter,
     ) -> *mut FOwnershipResponse {
     }
-}
 
-#[unchained_macros_core::runtime_bindings]
-impl ATBLPlayerController {
-    // The extra legacy player_state argument is not established by the native signature.
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ConditionalInitializeCustomizationOnServer)]
-    pub unsafe fn ConditionalInitializeCustomizationOnServer(self: *mut Self, player_state: *mut c_void) -> c_void {}
-}
-
-#[unchained_macros_kismet::kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
-impl ATBLPlayerController {
     #[cfg(feature = "server_registration")]
     #[kismet_rpc]
     pub unsafe fn ServerSetPlatformOSSUniqueId(self: *mut Self, id: *const FUniqueNetIdRepl) {}
