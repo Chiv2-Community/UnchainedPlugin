@@ -153,6 +153,7 @@ impl ATBLPlayerController {
     #[kismet_rpc]
     pub unsafe fn ServerSetPlatformOSSUniqueId(self: *mut Self, id: *const FUniqueNetIdRepl) {}
 
+    /// Reliable client RPC: the server sends the chat message to this controller’s owning client.
     #[kismet_rpc]
     pub unsafe fn ClientReceiveChat(
         self: *mut Self,

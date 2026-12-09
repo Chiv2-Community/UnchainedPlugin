@@ -285,10 +285,10 @@ fn native_dispatch(
 ) -> syn::Result<(Tokens, syn::Ident, Tokens)> {
     let name = &signature.ident;
 
-    let target = format_ident!("__UNCHAINED_NATIVE_TARGET_{}", name);
+    let target = format_ident!("__UNCHAINED_NATIVE_TARGET_{}", name, span = Span::mixed_site());
 
-    let entry_dispatch = format_ident!("__unchained_entry_dispatch_{}", name);
-    let exit_dispatch = format_ident!("__unchained_exit_dispatch_{}", name);
+    let entry_dispatch = format_ident!("__unchained_entry_dispatch_{}", name, span = Span::mixed_site());
+    let exit_dispatch = format_ident!("__unchained_exit_dispatch_{}", name, span = Span::mixed_site());
 
     let backend = &resolver.backend;
 

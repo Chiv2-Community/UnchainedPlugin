@@ -287,31 +287,7 @@ fn binding_resolver(attribute: &Attribute) -> syn::Result<(syn::Path, Option<syn
     })
 }
 
-fn native_signatures(
-    method: &syn::ImplItemFn,
-    source: &str,
-    rpc: Option<&Attribute>,
-) -> syn::Result<Vec<(String, String)>> {
-    let sig = &method.sig;
-    let span = if matches!(method.vis, syn::Visibility::Inherited) {
-        sig.span()
-    } else {
-        method.vis.span().join(sig.span()).unwrap_or(sig.span())
-    };
-    let declaration = text(source, span);
-    let name = &sig.ident;
-    let Some(rpc) = rpc else {
-        return Ok(vec![(name.to_string(), format!("{declaration};"))]);
-    };
-
-    // Replace only the identifier in the authored signature; the receiver and arguments
-    // belong to the native method, not the reflected exec wrapper.
-    let end = name.span().byte_range().end - span.byte_range().start;
-    let (prefix, rest) = declaration.split_at(end);
-    let mut signatures = vec![(
-        format!("{name}_Implementation"),
-        format!("{prefix}_Implementation{rest};"),
-    )];
+fn with_validation(rpc: &Attribute) -> syn::Result<bool> {
     let mut validated = false;
     if matches!(rpc.meta, syn::Meta::List(_)) {
         rpc.parse_nested_meta(|meta| {
@@ -322,12 +298,68 @@ fn native_signatures(
             Ok(())
         })?;
     }
+    Ok(validated)
+}
+
+fn native_signatures(method: &syn::ImplItemFn, source: &str, rpc: Option<bool>) -> Vec<(String, String)> {
+    let sig = &method.sig;
+    let span = if matches!(method.vis, syn::Visibility::Inherited) {
+        sig.span()
+    } else {
+        method.vis.span().join(sig.span()).unwrap_or(sig.span())
+    };
+    let declaration = text(source, span);
+    let name = &sig.ident;
+    let Some(validated) = rpc else {
+        return vec![(name.to_string(), format!("{declaration};"))];
+    };
+
+    // Replace only the identifier in the authored signature; the receiver and arguments
+    // belong to the native method, not the reflected exec wrapper.
+    let end = name.span().byte_range().end - span.byte_range().start;
+    let (prefix, rest) = declaration.split_at(end);
+    let mut signatures = vec![(
+        format!("{name}_Implementation"),
+        format!("{prefix}_Implementation{rest};"),
+    )];
     if validated {
         let args_end = sig.paren_token.span.close().byte_range().end - name.span().byte_range().end;
         let args = &rest[..args_end];
         signatures.push((format!("{name}_Validate"), format!("{prefix}_Validate{args} -> bool;")));
     }
-    Ok(signatures)
+    let exec = format!("exec{name}");
+    let vm_signature = format!("unsafe fn {exec}(context: *mut ::core::ffi::c_void, frame: *mut ::core::ffi::c_void, result: *mut ::core::ffi::c_void);");
+    signatures.push((exec, vm_signature));
+    signatures
+}
+
+fn rpc_call_path(name: &str, validated: bool, declaration: Option<cpp::Implementation>) -> Result<String> {
+    let mut docs = format!(
+        "**RPC call path**\n\n\
+         1. `{name}` is the native sender. It enters `ProcessEvent` before transmission. \
+         Unreal routes the call to a remote recipient or runs it locally when appropriate. \
+         Bind the sender separately to call it from Rust.\n\
+         2. `exec{name}` is the reflected VM entry. For a network call it runs on the receiving machine \
+         after the RPC arrives. It reads the arguments from `FFrame`; local reflected dispatch can also reach it.\n"
+    );
+    if validated {
+        docs.push_str(&format!(
+            "3. `{name}_Validate` checks the unpacked arguments. Failed validation skips the handler.\n"
+        ));
+    }
+    let handler_step = if validated { 4 } else { 3 };
+    docs.push_str(&format!(
+        "{handler_step}. `{name}_Implementation` is the native handler. The exec thunk calls it through the receiver's vtable. \
+         Calling the implementation binding directly runs the body locally without sending an RPC."
+    ));
+    if let Some(decl) = declaration {
+        docs.push_str(&format!(
+            "\n\nNative declaration: {}\n\n{}",
+            linked(name, &file_link(&decl.path, decl.line)?),
+            block("cpp", &decl.code)
+        ));
+    }
+    Ok(docs)
 }
 
 fn native_implementation(
@@ -428,6 +460,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
     let mut types = Vec::new();
 
     let mut bindings = Vec::new();
+    let mut rpc_routes = BTreeMap::new();
 
     let mut detours: BTreeMap<String, Vec<Detour>> = BTreeMap::new();
 
@@ -540,9 +573,32 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                         if binding.is_none() && runtime_owner.is_none() {
                             continue;
                         }
-                        let rpc = runtime_owner.as_ref().and_then(|_| attr(&method.attrs, "kismet_rpc"));
-                        for (name, signature) in native_signatures(&method, &source, rpc)? {
-                            let documentation = notes(&method.attrs);
+                        let rpc = runtime_owner
+                            .as_ref()
+                            .and_then(|_| attr(&method.attrs, "kismet_rpc"))
+                            .map(with_validation)
+                            .transpose()?;
+                        let signatures = native_signatures(&method, &source, rpc);
+                        if let Some(validated) = rpc {
+                            let name = method.sig.ident.to_string();
+                            let declaration = file_source.as_ref().and_then(|source| source.local.as_ref()).and_then(
+                                |(root, header)| {
+                                    sources
+                                        .reflected_declaration(root, header, &format!("{method_owner}::{name}"))
+                                        .ok()
+                                        .flatten()
+                                },
+                            );
+                            let route = rpc_call_path(&name, validated, declaration)?;
+                            for member in signatures.iter().map(|(member, _)| member).chain([&name]) {
+                                rpc_routes.insert(format!("{method_owner}::{member}"), route.clone());
+                            }
+                        }
+                        for (name, signature) in signatures {
+                            let mut documentation = notes(&method.attrs);
+                            if rpc.is_some() && name == format!("exec{}", method.sig.ident) {
+                                documentation.push_str("\n\n# Safety\nPass a live UObject context, FFrame, and result storage for this reflected call. The wrapper consumes the frame.");
+                            }
 
                             let (resolver_name, descriptor) = if let Some(binding) = binding {
                                 let (resolver, descriptor) = binding_resolver(binding)?;
@@ -700,26 +756,31 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
             format!("`{}` (upstream resolver)", binding.resolver)
         };
 
-        let mut docs = format!(
-            "Native binding to {}.\nResolved by {resolution}",
-            linked(&binding.target, source_link)
-        );
+        let rpc_route = rpc_routes.get(&binding.target);
+        let mut docs = format!("Native binding to {}.", linked(&binding.target, source_link));
+        if rpc_route.is_some() && !binding.notes.is_empty() {
+            docs.push_str(&format!("\n\n{}", binding.notes));
+        }
+        if let Some(route) = rpc_route {
+            docs.push_str(&format!("\n\n{route}"));
+        } else {
+            docs.push_str(&format!("\nResolved by {resolution}"));
+        }
 
         let matching = detours.get(&binding.target).map(Vec::as_slice).unwrap_or_default();
 
         for detour in matching {
-            docs.push_str(&format!(
-                "\n\nOverwritten by {}.\n\n{}",
-                linked(&detour.name, &detour.link),
-                block("rust,ignore", &detour.declaration)
-            ));
+            docs.push_str(&format!("\n\nOverwritten by {}.", linked(&detour.name, &detour.link)));
+            if rpc_route.is_none() {
+                docs.push_str(&format!("\n\n{}", block("rust,ignore", &detour.declaration)));
+            }
         }
 
         if !matching.is_empty() {
             docs.push_str("\n\nDetours apply only when installed and enabled; direct binding calls bypass them.");
         }
 
-        if !binding.notes.is_empty() {
+        if rpc_route.is_none() && !binding.notes.is_empty() {
             docs.push_str(&format!("\n\n{}", binding.notes));
         }
 
@@ -903,9 +964,24 @@ mod tests {
         let root = std::env::temp_dir().join(format!("native-doc-rpc-{}", std::process::id()));
         let src = root.join("src");
         fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(root.join(".cargo")).unwrap();
+        fs::create_dir_all(root.join("Public")).unwrap();
+        fs::write(
+            root.join(".cargo/config.local.toml"),
+            format!(
+                "[env]\nARGON_SDK_SOURCE_LOCATION = {{ value = '{}', force = true }}",
+                root.display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("Public/Controller.h"),
+            "class Controller { public:\nUFUNCTION(Client, Reliable)\nvoid Message(int value);\n};",
+        )
+        .unwrap();
         fs::write(
             src.join("controller.rs"),
-            r#"
+            r#"//! Native source: <https://github.com/Chiv2-Community/ArgonSDK/blob/main/Public/Controller.h>.
 #[runtime_bindings]
 impl Controller {
     #[bind_resolved_func(Controller__Message)]
@@ -938,13 +1014,17 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
             let name = format!("Message_{suffix}");
             let binding = docs(&format!("binding-Controller__{name}"));
             assert!(binding.starts_with(&format!("Native binding to [`Controller::{name}`]")));
-            assert!(binding.contains("Reflection native body: /Script/Fixture.Controller::Message\n"));
+            assert!(binding.contains("`Message_Validate` checks the unpacked arguments"));
             assert!(binding.contains(&format!("Overwritten by [`{detour}`]")));
             assert!(docs(&format!("detour-{detour}")).contains(&format!(
                 "pub unsafe fn {name}(self: *mut Self, value: i32) -> {output};"
             )));
         }
-        assert!(directory.join("binding-Controller__Notify_Implementation.md").exists());
+        assert!(sender.contains("`execMessage` is the reflected VM entry"));
+        assert!(sender.contains("UFUNCTION(Client, Reliable)\nvoid Message(int value);"));
+        assert!(!docs("binding-Controller__Message_Implementation").contains("#[bind_func_detour"));
+        assert!(docs("binding-Controller__execMessage").contains("`Message_Implementation` is the native handler"));
+        assert!(!docs("binding-Controller__Notify_Implementation").contains("Notify_Validate"));
         assert!(!directory.join("binding-Controller__Notify_Validate.md").exists());
         fs::remove_dir_all(root).unwrap();
     }

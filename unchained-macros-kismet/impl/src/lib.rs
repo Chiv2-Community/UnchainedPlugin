@@ -235,7 +235,11 @@ impl Bindings<'_> {
     }
 
     fn emit_binding(&mut self, mut method: ImplItemFn, constructor: Tokens, check: &Tokens) {
-        let resolver = format_ident!("__UNCHAINED_KISMET_RESOLVER_{}", method.sig.ident);
+        let resolver = format_ident!(
+            "__UNCHAINED_KISMET_RESOLVER_{}",
+            method.sig.ident,
+            span = proc_macro2::Span::mixed_site()
+        );
         let name = &method.sig.ident;
         let key = format!("{}__{name}", self.class);
         let filter = self.filter;
