@@ -278,6 +278,7 @@ mod tests {
     fn validation_is_optional_and_emits_one_native_bool_method() {
         for (attribute, enabled) in [
             (quote!(#[kismet_rpc]), false),
+            (quote!(#[kismet_rpc()]), false),
             (quote!(#[kismet_rpc(with_validation = false)]), false),
             (quote!(#[kismet_rpc(with_validation = true)]), true),
         ] {

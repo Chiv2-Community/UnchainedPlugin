@@ -45,6 +45,7 @@ impl RpcImplementation {
     pub(crate) fn from_slots(slots: &[usize]) -> Result<Self, String> {
         match slots {
             &[implementation] => Ok(Self { implementation }),
+            [_, _] => Err("Expected one primary receiver callsite, found two. This may be a validated RPC; if so, set `with_validation = true` in `#[kismet_rpc]`.".into()),
             slots => Err(format!("Expected one primary receiver callsite, found {}", slots.len())),
         }
     }
