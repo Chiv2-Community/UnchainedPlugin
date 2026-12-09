@@ -368,8 +368,7 @@ type CallSite = (u64, usize);
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct State {
     registers: [Value; 16],
-    dispatch: Option<CallSite>,
-    validator: Option<CallSite>,
+    phase: Phase,
 }
 
 impl State {
@@ -381,10 +380,10 @@ impl State {
         }
     }
 
-    fn call(&mut self, op: &Instruction) -> Result<(), String> {
-        if op.flow_control() == FlowControl::IndirectCall && self.value(Register::RCX) == Value::Context {
+    fn call(&mut self, op: &Instruction) -> Result<Option<CallSite>, String> {
+        let call = if op.flow_control() == FlowControl::IndirectCall && self.value(Register::RCX) == Value::Context {
             let offset = op.memory_displacement64();
-            if self.dispatch.is_some()
+            if self.phase == Phase::Done
                 || op.op0_kind() != OpKind::Memory
                 || self.value(op.memory_base()) != Value::PrimaryTable
                 || op.memory_index() != Register::None
@@ -394,10 +393,12 @@ impl State {
             {
                 return Err("Unsupported or ambiguous context dispatch".into());
             }
-            self.dispatch = Some((op.ip(), offset as usize));
-        } else if self.dispatch.is_none() && op.flow_control() == FlowControl::IndirectCall {
+            Some((op.ip(), offset as usize))
+        } else if self.phase != Phase::Done && op.flow_control() == FlowControl::IndirectCall {
             return Err("Unexpected call before context dispatch".into());
-        }
+        } else {
+            None
+        };
         for register in [
             Register::RAX,
             Register::RCX,
@@ -409,7 +410,7 @@ impl State {
         ] {
             self.registers[register.number()] = Value::Unknown;
         }
-        Ok(())
+        Ok(call)
     }
 
     fn update(&mut self, op: &Instruction, factory: &mut InstructionInfoFactory) {
@@ -442,24 +443,39 @@ impl State {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    FirstCall,
+    TestVerdict,
+    BranchOnVerdict,
+    Accepted,
+    Done,
+}
+
+#[derive(Default)]
+struct Slots {
+    validator: Option<CallSite>,
+    body: Option<CallSite>,
+}
+
 fn context_slot(bytes: &[u8], thunk: usize) -> Result<usize, String> {
-    walk(&function_instructions(bytes, thunk)?, None).map(|(_, body)| body.1)
+    discover_slots(bytes, thunk, false)?
+        .body
+        .map(|site| site.1)
+        .ok_or_else(|| "No context dispatch found".into())
 }
 
-/// Both outcomes must test the same validator; only the true edge may call the implementation.
 fn validated_slots(bytes: &[u8], thunk: usize) -> Result<(usize, usize), String> {
-    let ops = function_instructions(bytes, thunk)?;
-    let (validator, body) = walk(&ops, Some(true))?;
-    let (failed_validator, denied) = walk(&ops, Some(false))?;
-    if validator != Some(denied) || failed_validator != validator || body.1 == denied.1 {
-        return Err("Expected separate validation and implementation slots".into());
+    let slots = discover_slots(bytes, thunk, true)?;
+    match (slots.validator, slots.body) {
+        (Some(check), Some(body)) if check.1 != body.1 => Ok((check.1, body.1)),
+        _ => Err("Expected separate validation and implementation slots".into()),
     }
-    Ok((denied.1, body.1))
 }
 
-/// Expose only the unwind-bounded function bytes to the matcher, at their native addresses.
-fn function_instructions(bytes: &[u8], thunk: usize) -> Result<Vec<Instruction>, String> {
-    use binary_bloodhound::{BinaryMatcher, FunctionEntry};
+/// Supply the walker's PE root lookup with one runtime function covering the verified bytes.
+fn function_image(bytes: &[u8], start: u64) -> Result<patternsleuth::image::Image<'_>, String> {
+    use object::SectionKind;
     use patternsleuth::{
         image::{pe::PEImage, Image, ImageType},
         Memory, NamedMemorySection,
@@ -467,130 +483,156 @@ fn function_instructions(bytes: &[u8], thunk: usize) -> Result<Vec<Instruction>,
     if bytes.is_empty() || bytes.len() > 16 * 1024 {
         return Err("Expected a bounded virtual exec thunk".into());
     }
-    let function = FunctionEntry {
-        start: thunk as u64,
-        end: thunk.checked_add(bytes.len()).ok_or("Function range overflow")? as u64,
-        unwind: None,
-    };
-    let section = NamedMemorySection::new(".text".into(), function.start, object::SectionKind::Text, bytes);
-    let image = Image::from_memory(
-        function.start,
-        Memory::from_sections(vec![section]),
+    let size = bytes.len() as u32;
+    start
+        .checked_add(u64::from(size) + 16)
+        .ok_or("Function range overflow")?;
+    let end = start + u64::from(size);
+    let pdata: Vec<_> = [0, size, size + 12].into_iter().flat_map(u32::to_le_bytes).collect();
+    let sections = vec![
+        NamedMemorySection::new(".text".into(), start, SectionKind::Text, bytes),
+        NamedMemorySection::new(".pdata".into(), end, SectionKind::ReadOnlyData, pdata),
+        NamedMemorySection::new(".xdata".into(), end + 12, SectionKind::ReadOnlyData, &[1, 0, 0, 0][..]),
+    ];
+    Ok(Image::from_memory(
+        start,
+        Memory::from_sections(sections),
         ImageType::PEImage(PEImage {
-            exception_directory_range: 0..0,
+            exception_directory_range: end..end + 12,
             exception_children_cache: Default::default(),
         }),
-    );
-    let mut ops = patternsleuth::resolvers::eval(&image, |ctx| {
-        Box::pin(async move {
-            let matched = BinaryMatcher::address(function.start)
-                .map(move |_| function)
-                .ensure_one()
-                .disassemble()
-                .resolve(ctx)
-                .await
-                .map_err(|error| error.to_string())?;
-            Ok::<_, String>(std::sync::Arc::unwrap_or_clone(matched.value))
-        })
-    })?;
-    ops.sort_unstable_by_key(Instruction::ip);
-    if ops.windows(2).any(|pair| pair[0].next_ip() > pair[1].ip()) {
-        return Err("Overlapping exec instructions".into());
-    }
-    Ok(ops)
+    ))
 }
 
-fn walk(ops: &[Instruction], verdict: Option<bool>) -> Result<(Option<CallSite>, CallSite), String> {
-    let mut entry = State {
-        registers: [Value::Unknown; 16],
-        dispatch: None,
-        validator: None,
-    };
-    entry.registers[Register::RCX.number()] = Value::Context;
-    let mut incoming = vec![None; ops.len()];
-    incoming[0] = Some(entry);
-    let mut result = None;
-    let mut factory = InstructionInfoFactory::new();
-    for (index, op) in ops.iter().enumerate() {
-        let Some(mut state) = incoming[index] else { continue };
-        match op.flow_control() {
-            FlowControl::Return => {
-                let dispatch = state.dispatch.ok_or("Path returns without a context dispatch")?;
-                let path = (state.validator, dispatch);
-                if result.replace(path).is_some_and(|other| other != path) {
-                    return Err("Paths select different virtual calls".into());
+struct DispatchWalk {
+    // BinaryBloodhound visits an IP once. Check incoming states even for edges to an already visited IP.
+    incoming: std::collections::HashMap<u64, State>,
+    slots: Slots,
+    validated: bool,
+    registers: InstructionInfoFactory,
+}
+
+impl DispatchWalk {
+    fn edge(&mut self, ip: u64, state: State) -> Result<(), String> {
+        if self.incoming.insert(ip, state).is_some_and(|prior| prior != state) {
+            return Err("Inconsistent receiver or dispatch across exec paths".into());
+        }
+        Ok(())
+    }
+
+    fn visit(&mut self, op: &Instruction) -> Result<(), String> {
+        let mut state = *self.incoming.get(&op.ip()).ok_or("Unexpected exec path")?;
+        match state.phase {
+            Phase::TestVerdict => {
+                if op.mnemonic() != Mnemonic::Test
+                    || op.op0_register() != Register::AL
+                    || op.op1_register() != Register::AL
+                {
+                    return Err("Expected test of validator's bool result".into());
                 }
-                continue;
+                state.phase = Phase::BranchOnVerdict;
             }
-            FlowControl::Call | FlowControl::IndirectCall => {
-                state.call(op)?;
-                if let Some(verdict) = verdict {
-                    if state.validator.is_none() && state.dispatch.is_some() {
-                        let next = validation_edge(ops, index, verdict)?;
-                        state.validator = state.dispatch;
-                        if verdict {
-                            state.dispatch = None;
+            Phase::BranchOnVerdict => {
+                let taken = match op.mnemonic() {
+                    Mnemonic::Je => Phase::Done,
+                    Mnemonic::Jne => Phase::Accepted,
+                    _ => return Err("Expected branch on validator's bool result".into()),
+                };
+                self.edge(op.near_branch_target(), State { phase: taken, ..state })?;
+                state.phase = if taken == Phase::Done {
+                    Phase::Accepted
+                } else {
+                    Phase::Done
+                };
+            }
+            _ => match op.flow_control() {
+                FlowControl::Return if state.phase == Phase::Done => return Ok(()),
+                FlowControl::Return => return Err("Path returns without required context dispatch".into()),
+                FlowControl::Call | FlowControl::IndirectCall => {
+                    if let Some(site) = state.call(op)? {
+                        let slot = if self.validated && state.phase == Phase::FirstCall {
+                            state.phase = Phase::TestVerdict;
+                            &mut self.slots.validator
+                        } else {
+                            state.phase = Phase::Done;
+                            &mut self.slots.body
+                        };
+                        if slot.replace(site).is_some_and(|prior| prior != site) {
+                            return Err("Paths select different virtual calls".into());
                         }
-                        merge(&mut incoming[next], state)?;
-                        continue;
                     }
                 }
-            }
-            FlowControl::Next => state.update(op, &mut factory),
-            FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch => {
-                // Reject loops, jumps out of the function, and jumps into instructions.
-                let target = ops
-                    .binary_search_by_key(&op.near_branch_target(), Instruction::ip)
-                    .map_err(|_| "Invalid virtual exec branch target")?;
-                if target <= index {
-                    return Err("Backward virtual exec branch".into());
+                FlowControl::Next => state.update(op, &mut self.registers),
+                FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch => {
+                    state.update(op, &mut self.registers);
+                    self.edge(op.near_branch_target(), state)?;
+                    if op.flow_control() == FlowControl::UnconditionalBranch {
+                        return Ok(());
+                    }
                 }
-                state.update(op, &mut factory);
-                merge(&mut incoming[target], state)?;
-                if op.flow_control() == FlowControl::UnconditionalBranch {
-                    continue;
-                }
-            }
-            _ => return Err("Unsupported virtual exec control flow".into()),
+                _ => return Err("Unsupported virtual exec control flow".into()),
+            },
         }
-        if ops.get(index + 1).map(Instruction::ip) != Some(op.next_ip()) {
-            return Err("Missing fallthrough instruction".into());
-        }
-        merge(&mut incoming[index + 1], state)?;
+        self.edge(op.next_ip(), state)
     }
-    result.ok_or_else(|| "No context dispatch found".into())
 }
 
-fn validation_edge(ops: &[Instruction], call: usize, verdict: bool) -> Result<usize, String> {
-    let Some([test, branch]) = ops.get(call + 1..call + 3) else {
-        return Err("Missing validation branch".into());
+fn discover_slots(bytes: &[u8], thunk: usize, validated: bool) -> Result<Slots, String> {
+    use binary_bloodhound::{BinaryMatcher, Control};
+    use patternsleuth::resolvers::ResolveError;
+    let start = thunk as u64;
+    let image = function_image(bytes, start)?;
+    let mut entry = State {
+        registers: [Value::Unknown; 16],
+        phase: Phase::FirstCall,
     };
-    if test.mnemonic() != Mnemonic::Test
-        || test.op0_register() != Register::AL
-        || test.op1_register() != Register::AL
-        || !matches!(branch.mnemonic(), Mnemonic::Je | Mnemonic::Jne)
-    {
-        return Err("Expected a conditional branch on the validator's bool result".into());
-    }
-    let target = ops
-        .binary_search_by_key(&branch.near_branch_target(), Instruction::ip)
-        .map_err(|_| "Invalid validation edge")?;
-    if target <= call + 2 || call + 3 >= ops.len() {
-        return Err("Invalid validation branch".into());
-    }
-    Ok(if verdict == (branch.mnemonic() == Mnemonic::Jne) {
-        target
-    } else {
-        call + 3
+    entry.registers[Register::RCX.number()] = Value::Context;
+    let analysis = std::sync::Mutex::new(DispatchWalk {
+        incoming: [(start, entry)].into(),
+        slots: Slots::default(),
+        validated,
+        registers: InstructionInfoFactory::new(),
+    });
+    patternsleuth::resolvers::eval(&image, |ctx| {
+        Box::pin(async {
+            let root = BinaryMatcher::address(start).root_functions().ensure_one();
+            let instructions = root.disassemble().resolve(ctx).await?;
+            let mut ops = std::sync::Arc::unwrap_or_clone(instructions.value);
+            ops.sort_unstable_by_key(Instruction::ip);
+            if ops.windows(2).any(|pair| pair[0].next_ip() > pair[1].ip()) {
+                return Err(ResolveError::new_msg("Overlapping exec instructions"));
+            }
+            let has_instruction = |ip| ops.binary_search_by_key(&ip, Instruction::ip).is_ok();
+            BinaryMatcher::address(start)
+                .walk_disassembly(
+                    |_| (),
+                    |(), op| {
+                        let flow = op.flow_control();
+                        if matches!(flow, FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch)
+                            && (op.near_branch_target() <= op.ip() || !has_instruction(op.near_branch_target()))
+                        {
+                            return Err(ResolveError::new_msg("Invalid virtual exec branch target"));
+                        }
+                        if !matches!(flow, FlowControl::Return | FlowControl::UnconditionalBranch)
+                            && !has_instruction(op.next_ip())
+                        {
+                            return Err(ResolveError::new_msg("Missing fallthrough instruction"));
+                        }
+                        analysis.lock().unwrap().visit(op).map_err(ResolveError::new_msg)?;
+                        Ok(if flow == FlowControl::Return {
+                            Control::Return(())
+                        } else {
+                            Control::Continue(())
+                        })
+                    },
+                )
+                .resolve(ctx)
+                .await?;
+            Ok(())
+        })
     })
-}
-
-fn merge(destination: &mut Option<State>, state: State) -> Result<(), String> {
-    if destination.is_some_and(|prior| prior != state) {
-        return Err("Inconsistent receiver or dispatch across exec paths".into());
-    }
-    *destination = Some(state);
-    Ok(())
+    .map_err(|error| error.to_string())?;
+    Ok(analysis.into_inner().unwrap().slots)
 }
 
 #[cfg(test)]
@@ -850,6 +892,20 @@ mod tests {
         ]);
         bytes.extend_from_slice(&THUNK[8..]);
         assert_eq!(context_slot(&bytes, 0x1000), Ok(0x1440));
+    }
+
+    #[test]
+    fn a_late_edge_cannot_change_the_receiver_at_an_already_visited_dispatch() {
+        let mut bytes = vec![
+            0x74, 5, // je other_receiver
+            0x48, 0x89, 0xce, // mov rsi,rcx
+            0xeb, 3, // jmp dispatch
+            0x48, 0x89, 0xd6, // other_receiver: mov rsi,rdx
+        ];
+        bytes.extend_from_slice(&THUNK[8..]); // dispatch: use rsi as the controller
+        assert!(context_slot(&bytes, 0x1000)
+            .unwrap_err()
+            .contains("Inconsistent receiver"));
     }
 
     #[test]

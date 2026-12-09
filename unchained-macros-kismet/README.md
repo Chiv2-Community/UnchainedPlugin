@@ -84,8 +84,9 @@ There is **no fallback to the exec thunk**, whose ABI is different.
 Generalized VM argument marshalling and interface/vtable recovery are not included.
 For a context-object virtual call, use `#[kismet_virtual]` to discover
 the slot from the reflected thunk. Discovery follows forward branches and
-uses BinaryBloodhound's `disassemble` on a PatternSleuth image containing only
-the thunk's unwind-bounded bytes. It tracks the Windows x64 `this` register
+uses BinaryBloodhound’s `disassemble` to identify instruction boundaries and
+`walk_disassembly` to visit reachable branches. The only code in the PatternSleuth
+image is the unwind-bounded thunk. The visitor tracks the Windows x64 `this` register
 across copies and calls without identifying frame-step functions or counting
 unpacked arguments.
 All returning paths must agree on one call through the receiver’s primary
