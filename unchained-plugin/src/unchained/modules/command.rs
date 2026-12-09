@@ -445,10 +445,10 @@ mod tests {
         let mut req = mock_command_request(mock_actor("Player"), "rpc-test", vec!["two words".into()]);
         req.source = CommandSource::ClientConsole;
         assert!(matches!(subscriber.handle_command(&handler, &req).await, CommandOutcome::Rejected(_)));
-        req.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id: 10, command_type: TypeId::of::<TestArgs>() };
+        req.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id: 10, verified_account: None, command_type: TypeId::of::<TestArgs>() };
         assert!(matches!(subscriber.handle_command(&handler, &req).await, CommandOutcome::Rejected(_)));
         assert!(!executed.load(Ordering::SeqCst));
-        req.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id: 10, command_type: TypeId::of::<RpcArgs>() };
+        req.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id: 10, verified_account: None, command_type: TypeId::of::<RpcArgs>() };
         req.actor.permissions.flags = PermissionFlags::USER;
         assert!(matches!(subscriber.handle_command(&handler, &req).await, CommandOutcome::Executed));
         assert!(executed.load(Ordering::SeqCst));

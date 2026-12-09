@@ -97,7 +97,7 @@ pub(super) unsafe fn authorize_login(
     error: *mut FString,
 ) -> *mut APlayerController {
     strace!("Entering Login admission check");
-    let id = match unsafe { prepare_login(player, options) } {
+    let (id, account) = match unsafe { prepare_login(player, options) } {
         Ok(id) => id,
         Err(reason) => {
             super::report_rejection("Login", &reason, unsafe { error.as_mut() });
@@ -108,7 +108,7 @@ pub(super) unsafe fn authorize_login(
     let Some(player_controller) = (unsafe { controller.as_ref() }) else {
         return controller;
     };
-    if let Err(reason) = unsafe { assign_verified_identity(player_controller, &id) } {
+    if let Err(reason) = unsafe { assign_verified_identity(player_controller, &id, account) } {
         swarn!("Login identity assignment failed: {reason}");
         if let Some(error) = unsafe { error.as_mut() } {
             *error = FString::from("Player identity initialization failed.");
@@ -174,18 +174,20 @@ impl IdentityRpcAudit {
     }
 }
 
-unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result<OnlinePlayerId, String> {
+unsafe fn prepare_login(player: *mut UPlayer, options: *const FString) -> Result<(OnlinePlayerId, String), String> {
     unsafe { UNetConnection::from_ptr(player) }.ok_or("Missing network connection")?;
     let account = unsafe { check_admission(options, AdmissionCheck::Consume) }?;
     let identity = Playfab::with(|playfab| unsafe { playfab.get_identity() })
         .ok_or("PlayFab identity interface unavailable")?;
-    unsafe { identity.create_playfab_player_id(account.as_str()) }
-        .ok_or_else(|| "Unable to create verified PlayFab identity".into())
+    let id = unsafe { identity.create_playfab_player_id(account.as_str()) }
+        .ok_or("Unable to create verified PlayFab identity")?;
+    Ok((id, account.as_str().to_owned()))
 }
 
 unsafe fn assign_verified_identity(
     controller: &APlayerController,
     id: &OnlinePlayerId,
+    account: String,
 ) -> Result<(), &'static str> {
     let state = controller.base.player_state;
     unsafe { ATBLPlayerState::from_ptr(state) }.ok_or("Missing player state")?;
@@ -194,6 +196,9 @@ unsafe fn assign_verified_identity(
             .cast::<ATBLPlayerState>()
             .SetPlayFabOSSUniqueId(id)
     };
+    if cli_args().is_server() {
+        unsafe { crate::unchained::runtime_modifications::hosting::permissions::remember(state.cast(), account) };
+    }
     Ok(())
 }
 

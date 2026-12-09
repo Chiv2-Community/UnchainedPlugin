@@ -12,6 +12,7 @@ pub(crate) unsafe fn pre_exit_detour(this: *mut UTBLEngine) {
 
 #[cfg(feature = "server_registration")]
 fn shutdown_admission() {
+    crate::unchained::features::administration::permissions::shutdown();
     crate::unchained::features::auth::keys::shutdown();
     crate::unchained::runtime_modifications::travel::shutdown();
     crate::unchained::features::auth::Playfab::shutdown();

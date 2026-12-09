@@ -33,6 +33,10 @@ pub(crate) unsafe fn tick_detour(this: *mut UGameEngine, delta: f32, state: u8) 
         serror!("IsBadReadPtr UGameEngineTick");
         return;
     }
+    #[cfg(feature = "server_registration")]
+    if crate::unchained::tools::hook_globals::cli_args().is_server() {
+        crate::unchained::runtime_modifications::hosting::permissions::apply_reload();
+    }
     if let Ok(mut commands) = NATIVE_COMMAND_QUEUE.try_lock() {
         for command in commands.drain(..) {
             let command = FString::from(command.as_str());
