@@ -83,7 +83,7 @@ pub struct ExecEnvironment {
 /// Game-thread reflection adapter and executable environment.
 pub struct KismetContext {
     prepared_functions: HashMap<(&'static str, &'static str), FunctionMetadata>,
-    receiver_slots: HashMap<usize, Result<Vec<usize>, String>>,
+    receiver_slots: HashMap<usize, Result<rpc::RpcSlots, String>>,
     image: std::cell::OnceCell<Result<patternsleuth::image::Image<'static>, String>>,
     reflection: Box<dyn Reflection>,
     dummy_dispatch: Option<DummyDispatch>,

@@ -1,9 +1,6 @@
 //! Bounded analysis of native calls in reflected Unreal exec thunks.
 
-use crate::{
-    rpc::{RpcImplementation, ValidatedRpcImplementation},
-    VirtualMethod,
-};
+use crate::{rpc::RpcSlots, VirtualMethod};
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 use std::ops::Range;
 use windows::Win32::{
@@ -204,12 +201,12 @@ pub(crate) unsafe fn virtual_target(
         })?
         .as_ref()
         .map_err(Clone::clone)?;
-    let slot = match method {
-        VirtualMethod::Implementation if with_validation => {
-            ValidatedRpcImplementation::discover_validated_rpc_implementation(slots)?.implementation
-        }
-        VirtualMethod::Implementation => RpcImplementation::discover_rpc_implementation(slots)?.implementation,
-        VirtualMethod::Validator => ValidatedRpcImplementation::discover_validated_rpc_implementation(slots)?.validator,
+    let slot = match (*slots, with_validation, method) {
+        (RpcSlots::RpcVTableOffset(offset), false, VirtualMethod::Implementation) => offset,
+        (RpcSlots::RpcVTableOffset(_), _, _) => return Err("Expected two primary receiver callsites, found one".into()),
+        (RpcSlots::ValidatedRpcVTableOffsets { .. }, false, _) => return Err("Expected one primary receiver callsite, found two. This may be a validated RPC; if so, set `with_validation = true` in `#[kismet_rpc]`.".into()),
+        (RpcSlots::ValidatedRpcVTableOffsets { implementation, .. }, true, VirtualMethod::Implementation) => implementation,
+        (RpcSlots::ValidatedRpcVTableOffsets { validator, .. }, true, VirtualMethod::Validator) => validator,
     };
     let target = unsafe { context.reflection.default_object_slot(owner, slot)? };
     match unsafe { extent(target, env.module_base) } {

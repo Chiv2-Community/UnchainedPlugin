@@ -17,55 +17,18 @@ use binary_bloodhound::{BinaryMatcher, ValueOrigin};
 use iced_x86::Register;
 use patternsleuth::resolvers::AsyncContext;
 
-/// The single receiver dispatch in an RPC without validation.
-#[derive(Debug, PartialEq, Eq)]
-pub struct RpcImplementation {
-    /// Primary-vtable byte offset of the native implementation.
-    pub implementation: usize,
-}
-
-/// The pair of receiver dispatches in an RPC with validation.
-#[derive(Debug, PartialEq, Eq)]
-pub struct ValidatedRpcImplementation {
-    /// Primary-vtable byte offset called only on validation success.
-    pub implementation: usize,
-    /// Primary-vtable byte offset of the boolean validator.
-    pub validator: usize,
-}
-
-impl RpcImplementation {
-    /// Identify the implementation in the callsite-ordered offsets of the entry receiver.
-    pub fn discover_rpc_implementation(slots: &[usize]) -> Result<Self, String> {
-        match slots {
-            &[implementation] => Ok(Self { implementation }),
-            [_, _] => Err("Expected one primary receiver callsite, found two. This may be a validated RPC; if so, set `with_validation = true` in `#[kismet_rpc]`.".into()),
-            slots => Err(format!("Expected one primary receiver callsite, found {}", slots.len())),
-        }
-    }
-}
-
-impl ValidatedRpcImplementation {
-    /// Identify the validator and implementation in the callsite-ordered offsets of the entry receiver.
-    pub fn discover_validated_rpc_implementation(slots: &[usize]) -> Result<Self, String> {
-        match slots {
-            &[validator, implementation] if validator != implementation => Ok(Self {
-                implementation,
-                validator,
-            }),
-            [_, _] => Err("Validator and implementation callsites use the same slot".into()),
-            slots => Err(format!(
-                "Expected two primary receiver callsites, found {}",
-                slots.len()
-            )),
-        }
-    }
+/// Byte offsets discovered from the receiver calls in one exec thunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RpcSlots {
+    RpcVTableOffset(usize),
+    ValidatedRpcVTableOffsets { validator: usize, implementation: usize },
 }
 
 /// Evaluate all unique thunks in one context; keep failures keyed to their live binding addresses.
 pub(crate) async fn resolve_thunks(
     ctx: &AsyncContext<'_>,
     thunks: std::collections::BTreeMap<usize, u64>,
-) -> std::collections::HashMap<usize, Result<Vec<usize>, String>> {
+) -> std::collections::HashMap<usize, Result<RpcSlots, String>> {
     let mut results = std::collections::HashMap::new();
     for (thunk, image_address) in thunks {
         results.insert(thunk, resolve_receiver_slots(ctx, image_address).await);
@@ -73,7 +36,7 @@ pub(crate) async fn resolve_thunks(
     results
 }
 
-async fn resolve_receiver_slots(ctx: &AsyncContext<'_>, thunk_address: u64) -> Result<Vec<usize>, String> {
+async fn resolve_receiver_slots(ctx: &AsyncContext<'_>, thunk_address: u64) -> Result<RpcSlots, String> {
     // vtable_calls emits this function's callsites in instruction-address order.
     let calls = BinaryMatcher::address(thunk_address)
         .root_functions()
@@ -86,7 +49,20 @@ async fn resolve_receiver_slots(ctx: &AsyncContext<'_>, thunk_address: u64) -> R
         .resolve(ctx)
         .await
         .map_err(|error| error.to_string())?;
-    Ok(calls.iter().map(|call| call.slot_byte_offset).collect())
+    match calls.as_slice() {
+        [implementation] => Ok(RpcSlots::RpcVTableOffset(implementation.slot_byte_offset)),
+        [validator, implementation] if validator.slot_byte_offset != implementation.slot_byte_offset => {
+            Ok(RpcSlots::ValidatedRpcVTableOffsets {
+                validator: validator.slot_byte_offset,
+                implementation: implementation.slot_byte_offset,
+            })
+        }
+        [_, _] => Err("Validator and implementation callsites use the same slot".into()),
+        _ => Err(format!(
+            "Expected one or two primary receiver callsites, found {}",
+            calls.len()
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -132,15 +108,17 @@ mod tests {
         let results = eval(&fixture(&bytes), |ctx| {
             Box::pin(resolve_thunks(ctx, [(0x9000, 0x1000), (0x9001, 0x1001)].into()))
         });
-        assert_eq!(results[&0x9000], Ok(vec![24]));
+        assert_eq!(results[&0x9000], Ok(RpcSlots::RpcVTableOffset(24)));
         assert!(results[&0x9001].is_err());
     }
 
     #[test]
     fn validated_roles_follow_callsite_order_not_slot_order() {
+        let bytes = wrapper(&[48, 24]);
+        let slots = eval(&fixture(&bytes), |ctx| Box::pin(resolve_receiver_slots(ctx, 0x1000)));
         assert_eq!(
-            ValidatedRpcImplementation::discover_validated_rpc_implementation(&[48, 24]),
-            Ok(ValidatedRpcImplementation {
+            slots,
+            Ok(RpcSlots::ValidatedRpcVTableOffsets {
                 validator: 48,
                 implementation: 24
             })
@@ -148,16 +126,10 @@ mod tests {
     }
 
     #[test]
-    fn validated_roles_require_two_distinct_slots() {
-        for slots in [&[24][..], &[24, 24], &[24, 32, 40]] {
-            assert!(ValidatedRpcImplementation::discover_validated_rpc_implementation(slots).is_err());
-        }
-    }
-
-    #[test]
-    fn ordinary_binding_requires_one_receiver_callsite() {
-        for slots in [&[][..], &[24, 32]] {
-            assert!(RpcImplementation::discover_rpc_implementation(slots).is_err());
+    fn ambiguous_thunks_are_rejected() {
+        for offsets in [&[][..], &[24, 24], &[24, 32, 40]] {
+            let bytes = wrapper(offsets);
+            assert!(eval(&fixture(&bytes), |ctx| Box::pin(resolve_receiver_slots(ctx, 0x1000))).is_err());
         }
     }
 
@@ -170,6 +142,6 @@ mod tests {
         ];
         bytes.extend_from_slice(&wrapper(&[24])[3..]);
         let slots = eval(&fixture(&bytes), |ctx| Box::pin(resolve_receiver_slots(ctx, 0x1000)));
-        assert_eq!(slots, Ok(vec![24]));
+        assert_eq!(slots, Ok(RpcSlots::RpcVTableOffset(24)));
     }
 }
