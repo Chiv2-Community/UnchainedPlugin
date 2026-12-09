@@ -118,6 +118,14 @@ The implementation uses the same virtual thunk discovery limits described above;
 `#[kismet_virtual(offset)]` can select an independently verified slot. Ordinary
 Kismet methods do not generate a send wrapper or an `_Implementation` method.
 
+Use `#[kismet_rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
+This also generates `Name_Validate` with the native implementation’s arguments
+and a `bool` return. The default is `false`; the setting must match the reflected
+`FUNC_NetValidate` flag in either direction. The sender still uses `ProcessEvent`:
+the engine runs validation on receipt. The resolver follows both outcomes of
+the validator’s boolean branch and requires that only success calls the distinct
+implementation. Unsupported thunk shapes fail binding.
+
 ## Dummy entry listeners
 
 Verified native bodies use core’s `NativeTarget` with replacement, entry, and

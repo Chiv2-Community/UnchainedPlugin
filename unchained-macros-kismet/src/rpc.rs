@@ -17,6 +17,7 @@ pub(crate) struct ReadyRpc {
 pub struct RpcBinding {
     arguments: &'static [(Parameter, usize)],
     size: usize,
+    with_validation: bool,
     ready: OnceLock<ReadyRpc>,
 }
 
@@ -25,8 +26,14 @@ impl RpcBinding {
         Self {
             arguments,
             size,
+            with_validation: false,
             ready: OnceLock::new(),
         }
+    }
+
+    pub const fn with_validation(mut self, enabled: bool) -> Self {
+        self.with_validation = enabled;
+        self
     }
 
     pub(crate) unsafe fn prepare(
@@ -45,7 +52,11 @@ impl RpcBinding {
                 "{owner}::{member}: expected a void RPC with matching arguments"
             ));
         }
-        let (size, dispatch) = unsafe { context.reflection.rpc_transport(schema.function_identity)? };
+        let (size, dispatch) = unsafe {
+            context
+                .reflection
+                .rpc_transport(schema.function_identity, self.with_validation)?
+        };
         if size > self.size {
             return Err(format!("{owner}::{member}: RPC frame too small"));
         }
@@ -129,7 +140,7 @@ mod tests {
                 },
             ))
         }
-        unsafe fn rpc_transport(&self, _: usize) -> Result<(usize, RpcDispatch), String> {
+        unsafe fn rpc_transport(&self, _: usize, _: bool) -> Result<(usize, RpcDispatch), String> {
             if !self.network {
                 return Err("Not a network RPC".into());
             }

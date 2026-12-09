@@ -10,11 +10,14 @@ enum Value {
     PrimaryTable,
 }
 
+type CallSite = (u64, usize);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct State {
     registers: [Value; 16],
     steps: u8,
-    dispatch: Option<(u64, usize)>,
+    dispatch: Option<CallSite>,
+    validator: Option<CallSite>,
 }
 
 impl State {
@@ -94,6 +97,31 @@ impl State {
 }
 
 pub(super) fn slot(bytes: &[u8], thunk: usize, arguments: u8, steps: [usize; 2]) -> Result<usize, String> {
+    walk(bytes, thunk, arguments, steps, None).map(|(_, body)| body.1)
+}
+
+/// Both outcomes must test the same validator; only the true edge may call the implementation.
+pub(super) fn validated_slots(
+    bytes: &[u8],
+    thunk: usize,
+    arguments: u8,
+    steps: [usize; 2],
+) -> Result<(usize, usize), String> {
+    let (validator, body) = walk(bytes, thunk, arguments, steps, Some(true))?;
+    let (failed_validator, denied) = walk(bytes, thunk, arguments, steps, Some(false))?;
+    if validator != Some(denied) || failed_validator != validator || body.1 == denied.1 {
+        return Err("Expected separate validation and implementation slots".into());
+    }
+    Ok((denied.1, body.1))
+}
+
+fn walk(
+    bytes: &[u8],
+    thunk: usize,
+    arguments: u8,
+    steps: [usize; 2],
+    verdict: Option<bool>,
+) -> Result<(Option<CallSite>, CallSite), String> {
     if arguments == 0 || bytes.is_empty() || bytes.len() > 16 * 1024 {
         return Err("Expected a bounded stepped virtual exec thunk".into());
     }
@@ -104,6 +132,7 @@ pub(super) fn slot(bytes: &[u8], thunk: usize, arguments: u8, steps: [usize; 2])
         registers: [Value::Unknown; 16],
         steps: 0,
         dispatch: None,
+        validator: None,
     };
     entry.registers[Register::RCX.number()] = Value::Context;
     let mut incoming = vec![None; ops.len()];
@@ -118,12 +147,26 @@ pub(super) fn slot(bytes: &[u8], thunk: usize, arguments: u8, steps: [usize; 2])
         match op.flow_control() {
             FlowControl::Return => {
                 let dispatch = state.dispatch.ok_or("Path returns without a context dispatch")?;
-                if result.replace(dispatch).is_some_and(|other| other != dispatch) {
+                let path = (state.validator, dispatch);
+                if result.replace(path).is_some_and(|other| other != path) {
                     return Err("Paths select different virtual calls".into());
                 }
                 continue;
             }
-            FlowControl::Call | FlowControl::IndirectCall => state.call(op, steps, arguments)?,
+            FlowControl::Call | FlowControl::IndirectCall => {
+                state.call(op, steps, arguments)?;
+                if let Some(verdict) = verdict {
+                    if state.validator.is_none() && state.dispatch.is_some() {
+                        let next = validation_edge(&ops, index, verdict)?;
+                        state.validator = state.dispatch;
+                        if verdict {
+                            state.dispatch = None;
+                        }
+                        merge(&mut incoming[next], state)?;
+                        continue;
+                    }
+                }
+            }
             FlowControl::Next => state.update(op, &mut factory),
             FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch => {
                 // Reject loops, jumps out of the function, and jumps into instructions.
@@ -146,9 +189,31 @@ pub(super) fn slot(bytes: &[u8], thunk: usize, arguments: u8, steps: [usize; 2])
             state,
         )?;
     }
-    result
-        .map(|(_, slot)| slot)
-        .ok_or_else(|| "No context dispatch found".into())
+    result.ok_or_else(|| "No context dispatch found".into())
+}
+
+fn validation_edge(ops: &[Instruction], call: usize, verdict: bool) -> Result<usize, String> {
+    let Some([test, branch]) = ops.get(call + 1..call + 3) else {
+        return Err("Missing validation branch".into());
+    };
+    if test.mnemonic() != Mnemonic::Test
+        || test.op0_register() != Register::AL
+        || test.op1_register() != Register::AL
+        || !matches!(branch.mnemonic(), Mnemonic::Je | Mnemonic::Jne)
+    {
+        return Err("Expected a conditional branch on the validator's bool result".into());
+    }
+    let target = ops
+        .binary_search_by_key(&branch.near_branch_target(), Instruction::ip)
+        .map_err(|_| "Invalid validation edge")?;
+    if target <= call + 2 || call + 3 >= ops.len() {
+        return Err("Invalid validation branch".into());
+    }
+    Ok(if verdict == (branch.mnemonic() == Mnemonic::Jne) {
+        target
+    } else {
+        call + 3
+    })
 }
 
 fn merge(destination: &mut Option<State>, state: State) -> Result<(), String> {
@@ -176,6 +241,23 @@ mod tests {
             bytes[16..20].copy_from_slice(&offset.to_le_bytes());
             assert_eq!(slot(&bytes, 0x1000, 1, [0x1100, 0x1200]), Ok(offset as usize));
         }
+    }
+
+    #[test]
+    fn validated_dispatch_requires_the_bool_to_guard_a_distinct_body() {
+        let mut bytes = THUNK[..20].to_vec();
+        bytes.extend_from_slice(&[0x84, 0xc0, 0x74, 12]); // test al,al; je cleanup
+        bytes.extend_from_slice(&THUNK[8..]);
+        bytes[32] = 0x48; // second call uses a different slot
+        let discover = |bytes: &[u8]| validated_slots(bytes, 0x1000, 1, [0x1100, 0x1200]);
+        assert_eq!(discover(&bytes), Ok((0x1440, 0x1448)));
+        assert!(slot(&bytes, 0x1000, 1, [0x1100, 0x1200]).is_err());
+        for (index, value) in [(21, 0xc9), (22, 0x75), (23, 0), (32, 0x40)] {
+            let mut invalid = bytes.clone();
+            invalid[index] = value;
+            assert!(discover(&invalid).is_err());
+        }
+        assert!(discover(THUNK).is_err());
     }
 
     #[test]

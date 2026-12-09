@@ -106,13 +106,25 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
             ));
         }
 
+        let mut with_validation = false;
         let rpc = if let Some(index) = method.attrs.iter().position(|a| a.path().is_ident("kismet_rpc")) {
             let attr = method.attrs.remove(index);
-            if !matches!(attr.meta, syn::Meta::Path(_))
-                || method
-                    .attrs
-                    .iter()
-                    .any(|a| a.path().is_ident("dummy") || a.path().is_ident("kismet_rpc"))
+            if !matches!(attr.meta, syn::Meta::Path(_)) {
+                let mut option = None;
+                attr.parse_nested_meta(|meta| {
+                    if !meta.path.is_ident("with_validation") || option.is_some() {
+                        return Err(meta.error("expected with_validation = true or false once"));
+                    }
+                    option = Some(meta.value()?.parse::<syn::LitBool>()?.value);
+                    Ok(())
+                })?;
+                with_validation =
+                    option.ok_or_else(|| syn::Error::new_spanned(&attr, "expected with_validation = true or false"))?;
+            }
+            if method
+                .attrs
+                .iter()
+                .any(|a| a.path().is_ident("dummy") || a.path().is_ident("kismet_rpc"))
                 || method.sig.ident.to_string().ends_with("_Implementation")
             {
                 return Err(syn::Error::new_spanned(
@@ -121,7 +133,7 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
                 ));
             }
             let binding = format_ident!("__UNCHAINED_RPC_{}", method.sig.ident);
-            let (frame, send) = rpc::expand(method, &binding)?;
+            let (frame, send) = rpc::expand(method, &binding, with_validation)?;
             declarations.push(frame);
             items.push(send);
             method.sig.ident = format_ident!("{}_Implementation", method.sig.ident);
@@ -204,7 +216,16 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
             continue;
         }
 
+        if with_validation && matches!(slot, Some(Some(_))) {
+            return Err(syn::Error::new_spanned(
+                method,
+                "validated RPCs discover both slots; omit the explicit slot",
+            ));
+        }
         let constructor = match slot {
+            _ if with_validation => {
+                quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::validated_rpc(#owner, #member, false) })
+            }
             Some(None) => {
                 quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::discover_virtual(#owner, #member) })
             }
@@ -214,32 +235,47 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
             None => quote!(::unchained_macros_kismet::KismetReflectionResolver::new(#owner, #member)),
         };
 
-        let resolver_name = format!("{}__{}", class, method.sig.ident);
+        let mut bindings = vec![(method.clone(), constructor)];
+        if with_validation {
+            let mut validator = method.clone();
+            validator.sig.ident = format_ident!("{member}_Validate");
+            validator.sig.output = syn::parse_quote!(-> bool);
+            if !names.insert(validator.sig.ident.to_string()) {
+                return Err(syn::Error::new_spanned(
+                    method,
+                    "generated RPC validator conflicts with an associated item",
+                ));
+            }
+            bindings.push((validator, quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::validated_rpc(#owner, #member, true) })));
+        }
+        for (mut native, constructor) in bindings {
+            let resolver_name = format!("{}__{}", class, native.sig.ident);
 
-        let resolver = format_ident!("__UNCHAINED_KISMET_RESOLVER_{}", method.sig.ident);
+            let resolver = format_ident!("__UNCHAINED_KISMET_RESOLVER_{}", native.sig.ident);
 
-        let cfg: Vec<_> = cfg_attributes(&method.attrs).cloned().collect();
+            let cfg: Vec<_> = cfg_attributes(&native.attrs).cloned().collect();
 
-        declarations.push(quote! {
-            #(#cfg)*
-            #[allow(non_upper_case_globals)]
-            static #resolver: ::unchained_macros_core::Resolver<::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>> = {
-                ::unchained_macros_core::__private::inventory::submit! {
-                    &#resolver as &dyn ::unchained_macros_core::__private::ResolverInfo
-                }
-                ::unchained_macros_core::Resolver {
-                    name: #resolver_name,
-                    implementation: (#constructor)#rpc_check,
-                    filter: #filter,
-                }
-            };
-        });
+            declarations.push(quote! {
+                #(#cfg)*
+                #[allow(non_upper_case_globals)]
+                static #resolver: ::unchained_macros_core::Resolver<::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>> = {
+                    ::unchained_macros_core::__private::inventory::submit! {
+                        &#resolver as &dyn ::unchained_macros_core::__private::ResolverInfo
+                    }
+                    ::unchained_macros_core::Resolver {
+                        name: #resolver_name,
+                        implementation: (#constructor)#rpc_check,
+                        filter: #filter,
+                    }
+                };
+            });
 
-        method.attrs.push(syn::parse_quote!(#[bind_resolved_func(
-            ::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>, &#resolver
-        )]));
+            native.attrs.push(syn::parse_quote!(#[bind_resolved_func(
+                ::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>, &#resolver
+            )]));
 
-        items.push(item);
+            items.push(syn::ImplItem::Fn(native));
+        }
     }
 
     implementation.items = items;
@@ -258,6 +294,30 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn validation_is_optional_and_emits_one_native_bool_method() {
+        for (attribute, enabled) in [
+            (quote!(#[kismet_rpc]), false),
+            (quote!(#[kismet_rpc(with_validation = false)]), false),
+            (quote!(#[kismet_rpc(with_validation = true)]), true),
+        ] {
+            let expanded = expand(
+                quote!("/Script/Game.Controller"),
+                quote! {
+                    impl Controller { #attribute unsafe fn Message(self: *mut Self, text: *const FString) {} }
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert_eq!(
+                expanded.contains("fn Message_Validate (self : * mut Self , text : * const FString) -> bool"),
+                enabled
+            );
+            assert_eq!(expanded.matches("fn execMessage ").count(), 1);
+            assert!(!expanded.contains("execMessage_Validate"));
+        }
+    }
 
     #[test]
     fn rpc_emits_transport_vm_and_native_bindings_from_one_declaration() {

@@ -4,7 +4,11 @@ use quote::{format_ident, quote};
 use syn::{FnArg, ImplItemFn, Pat, Type};
 
 /// Build the ProcessEvent frame separately from the native implementation's C++ ABI.
-pub(super) fn expand(method: &ImplItemFn, binding: &syn::Ident) -> syn::Result<(TokenStream, syn::ImplItem)> {
+pub(super) fn expand(
+    method: &ImplItemFn,
+    binding: &syn::Ident,
+    with_validation: bool,
+) -> syn::Result<(TokenStream, syn::ImplItem)> {
     let sig = &method.sig;
     let receiver = sig
         .receiver()
@@ -63,7 +67,7 @@ pub(super) fn expand(method: &ImplItemFn, binding: &syn::Ident) -> syn::Result<(
     let declarations = quote! {
         #(#guards)* #[allow(non_camel_case_types, non_snake_case)] #[repr(C)] struct #frame { #(#fields),* }
         #(#guards)* #[allow(non_upper_case_globals)] static #binding: ::unchained_macros_kismet::rpc::RpcBinding =
-            ::unchained_macros_kismet::rpc::RpcBinding::new(&[#(#layout),*], ::core::mem::size_of::<#frame>());
+            ::unchained_macros_kismet::rpc::RpcBinding::new(&[#(#layout),*], ::core::mem::size_of::<#frame>()).with_validation(#with_validation);
     };
     let wrapper = syn::parse_quote! {
         #(#guards)* #[allow(non_snake_case)]

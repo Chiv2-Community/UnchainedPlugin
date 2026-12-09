@@ -46,9 +46,13 @@ unsafe impl Reflection for EngineReflection {
     unsafe fn rpc_transport(
         &self,
         function: usize,
+        with_validation: bool,
     ) -> Result<(usize, unchained_macros_kismet::rpc::RpcDispatch), String> {
         let function = unsafe { &*(function as *const UFunction) };
         let flags = &function.function_flags;
+        if flags.contains(EFunctionFlags::FUNC_NetValidate) != with_validation {
+            return Err("RPC declaration disagrees with FUNC_NetValidate".into());
+        }
         let directions =
             EFunctionFlags::FUNC_NetServer | EFunctionFlags::FUNC_NetClient | EFunctionFlags::FUNC_NetMulticast;
         if !flags.contains(EFunctionFlags::FUNC_Net | EFunctionFlags::FUNC_Native)

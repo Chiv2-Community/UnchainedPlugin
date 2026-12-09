@@ -43,7 +43,11 @@ pub unsafe trait Reflection {
     /// Verify native, instance and network flags and return frame size and ProcessEvent transport.
     /// # Safety
     /// `function` must be the live identity returned by this adapter's `find_exec_schema`.
-    unsafe fn rpc_transport(&self, _function: usize) -> Result<(usize, rpc::RpcDispatch), String> {
+    unsafe fn rpc_transport(
+        &self,
+        _function: usize,
+        _with_validation: bool,
+    ) -> Result<(usize, rpc::RpcDispatch), String> {
         Err("No reflected RPC transport adapter".into())
     }
 
@@ -187,6 +191,7 @@ pub struct KismetReflectionResolver<S = ()> {
 enum VirtualSlot {
     Explicit(usize),
     Discover,
+    Validated { validator: bool },
 }
 
 impl<S> KismetReflectionResolver<S> {
@@ -215,6 +220,13 @@ impl<S> KismetReflectionResolver<S> {
     pub const unsafe fn discover_virtual(owner: &'static str, member: &'static str) -> Self {
         let mut resolver = Self::new(owner, member);
         resolver.slot = Some(VirtualSlot::Discover);
+        resolver
+    }
+    /// # Safety
+    /// The native ABI must match the selected method of this validated RPC.
+    pub const unsafe fn validated_rpc(owner: &'static str, member: &'static str, validator: bool) -> Self {
+        let mut resolver = Self::new(owner, member);
+        resolver.slot = Some(VirtualSlot::Validated { validator });
         resolver
     }
     pub const fn with_rpc(mut self, rpc: &'static rpc::RpcBinding) -> Self {
@@ -246,14 +258,20 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
         let address = if let Some(slot) = self.slot {
             let function = unsafe { context.reflection.find_function(self.owner, self.member)? };
             let arguments = function.arguments()?;
-            let slot = match slot {
-                VirtualSlot::Explicit(slot) => slot,
-                VirtualSlot::Discover => unsafe {
+            let verified_slot = |slot| -> Result<usize, String> {
+                let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
+                unsafe { exec_thunk::verify_virtual(function.exec_thunk, target, slot, context.environment)? };
+                Ok(target)
+            };
+            let target = match slot {
+                VirtualSlot::Explicit(slot) => verified_slot(slot)?,
+                VirtualSlot::Discover => verified_slot(unsafe {
                     exec_thunk::discover_slot(function.exec_thunk, arguments, context.environment)?
+                })?,
+                VirtualSlot::Validated { validator } => unsafe {
+                    exec_thunk::validated_target(context, self.owner, function, validator)?
                 },
             };
-            let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
-            unsafe { exec_thunk::verify_virtual(function.exec_thunk, target, slot, context.environment)? };
             unchained_log4rs::sinfo!(
                 "Reflected {}::{}: thunk {:#x}, native {:#x}",
                 self.owner,
@@ -270,7 +288,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             unsafe { context.resolve_native(self.owner, self.member)? }
         };
 
-        if !self.exec {
+        if !self.exec && !matches!(self.slot, Some(VirtualSlot::Validated { validator: true })) {
             if let Some((rpc, ready)) = rpc {
                 rpc.publish(ready);
             }

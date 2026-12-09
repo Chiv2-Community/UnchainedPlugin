@@ -182,6 +182,53 @@ pub(crate) unsafe fn discover_slot(thunk: usize, arguments: u8, env: crate::Exec
     virtual_dispatch::slot(bytes, thunk, arguments, [env.frame_step, env.frame_step_explicit])
 }
 
+pub(crate) unsafe fn validated_target(
+    context: &crate::KismetContext,
+    owner: &str,
+    function: crate::FunctionMetadata,
+    validator: bool,
+) -> Result<usize, String> {
+    let env = context.environment;
+    let code = unsafe { extent(function.exec_thunk, env.module_base)? };
+    let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
+    let (check, body) = virtual_dispatch::validated_slots(
+        bytes,
+        code.start,
+        function.arguments()?,
+        [env.frame_step, env.frame_step_explicit],
+    )?;
+    let slot = if validator { check } else { body };
+    let target = unsafe { context.reflection.default_object_slot(owner, slot)? };
+    if let Ok(body) = unsafe { extent(target, env.module_base) } {
+        return Ok(body.start);
+    }
+    // A validator may be a leaf stub consisting of a direct jump to the real body.
+    let end = target.checked_add(5).ok_or("Invalid validator stub address")?;
+    let mut info = MEMORY_BASIC_INFORMATION::default();
+    if !validator
+        || !unsafe { executable_range(target, end) }
+        || unsafe {
+            VirtualQuery(
+                Some(target as *const _),
+                &mut info,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        } == 0
+        || info.AllocationBase as usize != env.module_base
+    {
+        return Err("Invalid validated RPC target".into());
+    }
+    let stub = unsafe { std::slice::from_raw_parts(target as *const u8, 5) };
+    if stub[0] != 0xe9 {
+        return Err("Unsupported validator leaf stub".into());
+    }
+    let offset = i32::from_le_bytes(stub[1..].try_into().unwrap());
+    let body = end
+        .checked_add_signed(offset as isize)
+        .ok_or("Invalid validator jump")?;
+    Ok(unsafe { extent(body, env.module_base)? }.start)
+}
+
 /// Validate an explicitly verified UObject-receiver slot against the first call
 /// after the final parameter step. Later calls may destroy wrapper temporaries.
 /// # Safety
