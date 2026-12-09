@@ -200,3 +200,37 @@ impl ATBLPlayerController {
     #[kismet_virtual(0x1240)]
     pub unsafe fn ClientReceiveLocalizedChat_Implementation(self: *mut Self, message: *const FText, channel: u32) {}
 }
+
+#[cfg(feature = "server_registration")]
+impl ATBLPlayerController {
+    /// Send the reflected RPC through ProcessEvent on the owning controller.
+    /// # Safety
+    /// Call on the game thread with a live local TBL player controller.
+    pub unsafe fn ServerAdminCmd(self: *mut Self, mut command: FString) -> Result<(), String> {
+        use crate::Chivalry2::Engine::{EFunctionFlags, UObject};
+        let function =
+            unsafe { crate::blueprints::find_function("/Script/TBL.TBLPlayerController", "ServerAdminCmd")? };
+        let metadata = unsafe { &*function };
+        if !metadata
+            .function_flags
+            .contains(EFunctionFlags::FUNC_Net | EFunctionFlags::FUNC_NetServer)
+            || metadata.num_parms != 1
+            || usize::from(metadata.parms_size) != size_of::<FString>()
+        {
+            return Err("unexpected ServerAdminCmd RPC signature".into());
+        }
+        unsafe {
+            self.cast::<UObject>()
+                .ProcessEvent(function.cast_mut(), (&raw mut command).cast())
+        };
+        Ok(())
+    }
+
+    /// # Safety
+    /// Read on the game thread; the returned borrow cannot outlive the native player state.
+    pub unsafe fn command_player_state<'a>(controller: *mut Self) -> Option<&'a ATBLPlayerState> {
+        use crate::Chivalry2::Engine::UObjectType;
+        let controller = unsafe { Self::from_ptr(controller) }?;
+        unsafe { ATBLPlayerState::from_ptr(controller.base.base.player_state) }
+    }
+}

@@ -1,7 +1,9 @@
 //! Required roles for native and plugin commands, indexed independently on each execution side.
 use crate::unchained::commands::{CommandDeclaration, RpcRole};
+use crate::unchained::{events::models::CommandSource, tools::hook_globals::cli_args};
 use std::{collections::HashMap, sync::OnceLock};
 use unchained_sdk::Chivalry2::TBL::TBLConsole::ConsoleCommandLists;
+use unchained_sdk::Chivalry2::{Engine::FString, TBL::ATBLPlayerController};
 
 static COMMANDS: OnceLock<CommandPermissions> = OnceLock::new();
 
@@ -71,6 +73,42 @@ impl CommandPermissions {
         COMMANDS.get()
     }
 
+    pub(crate) fn server_permission(&self, line: &str) -> Option<RequiredPermission> {
+        self.required_permission(line, Side::Server)
+    }
+
+    /// Run the callback only after source checks and native player-role validation.
+    /// # Safety
+    /// Call on the game thread with the invoking player's live controller.
+    pub(crate) unsafe fn execute_if_authorized(
+        &self,
+        controller: *mut ATBLPlayerController,
+        line: &str,
+        source: CommandSource,
+        execute: impl FnOnce(RequiredPermission),
+    ) {
+        if !valid_line(line) {
+            return;
+        }
+        let Some(permission) = self.server_permission(line) else {
+            return;
+        };
+        if permission.role.is_none() {
+            return;
+        }
+        if let Some(d) = permission.declaration {
+            if cli_args().no_validate_players
+                || !d.sources.accepts(&source)
+                || unsafe { ATBLPlayerController::command_player_state(controller) }.is_none()
+            {
+                return;
+            }
+        }
+        if unsafe { controller.ServerAdminCmd_Validate(&FString::from(line)) } {
+            execute(permission);
+        }
+    }
+
     pub(crate) fn native_lookup(&self, line: &str, on_server: bool) -> Option<RequiredPermission> {
         if let Some((prefix, command)) = line.trim_start().split_once(char::is_whitespace) {
             if prefix.eq_ignore_ascii_case("admin") && !command.trim().is_empty() {
@@ -137,6 +175,10 @@ impl CommandPermissions {
             declaration: None,
         });
     }
+}
+
+pub(crate) fn valid_line(line: &str) -> bool {
+    !line.contains(['\0', '\r', '\n']) && line.encode_utf16().count() < 8192
 }
 
 #[cfg(test)]

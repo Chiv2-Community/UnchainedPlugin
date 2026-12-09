@@ -22,7 +22,7 @@ unsafe fn class(owner: &str) -> Result<*const UClass, String> {
     Ok((object as *const UObject).cast())
 }
 
-unsafe fn find(owner: &str, member: &str) -> Result<*const UFunction, String> {
+pub(crate) unsafe fn find(owner: &str, member: &str) -> Result<*const UFunction, String> {
     unsafe { UClass::find_function(class(owner)?, member) }
         .ok_or_else(|| format!("Function {owner}::{member} was not found"))
 }

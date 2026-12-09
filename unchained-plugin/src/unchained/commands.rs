@@ -186,7 +186,7 @@ pub fn spawn_cli_handler() {
             let line = buffer.trim();
             if !is_server {
                 #[cfg(feature = "server_registration")]
-                let handled = crate::unchained::runtime_modifications::commands::rpc::try_forward_console(line);
+                let handled = crate::unchained::features::console::try_forward_console(line);
                 #[cfg(not(feature = "server_registration"))]
                 let handled = line.split_whitespace().next().is_some_and(|name| inventory::iter::<CommandDeclaration>
                     .into_iter().any(|d| d.rpc.is_some() && (d.name)().eq_ignore_ascii_case(name)));
