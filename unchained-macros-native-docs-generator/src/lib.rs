@@ -366,7 +366,7 @@ impl RpcPipeline {
     fn render(&self, sources: &mut cpp::SourceIndex, watches: &mut BTreeSet<PathBuf>) -> Result<String> {
         let sender = &self.members[0];
         let mut docs = format!("{}::{sender} RPC Pipeline", self.owner);
-        let mut sections = vec![("#", Vec::new()); self.members.len()];
+        let mut sections = vec![("##", Vec::new()); self.members.len()];
         let mut section = 0;
         let mut fence = None;
         for line in self.notes.lines() {
@@ -1152,7 +1152,7 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
         let notify = docs("binding-Controller__Notify");
         let header_link = linked("Controller::Notify", &file_link(&header, 1).unwrap());
         let rule = "\n\n---\n\n&nbsp;\n\n";
-        assert_eq!(notify, format!("Controller::Notify RPC Pipeline\n\n# {header_link}{rule}# Controller::Notify_Implementation{rule}# Controller::execNotify{rule}{NO_CPP_SOURCES}"));
+        assert_eq!(notify, format!("Controller::Notify RPC Pipeline\n\n## {header_link}{rule}## Controller::Notify_Implementation{rule}## Controller::execNotify{rule}{NO_CPP_SOURCES}"));
         assert!(!directory.join("binding-Controller__Notify_Validate.md").exists());
         fs::remove_dir_all(root).unwrap();
     }
