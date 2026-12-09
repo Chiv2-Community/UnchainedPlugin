@@ -153,8 +153,8 @@ impl ATBLPlayerController {
     #[kismet_rpc]
     pub unsafe fn ServerSetPlatformOSSUniqueId(self: *mut Self, id: *const FUniqueNetIdRepl) {}
 
-    #[kismet_virtual(0x1248)]
-    pub unsafe fn ClientReceiveChat_Implementation(
+    #[kismet_rpc]
+    pub unsafe fn ClientReceiveChat(
         self: *mut Self,
         sender: *mut ATBLPlayerState,
         message: *const FString,
@@ -164,6 +164,6 @@ impl ATBLPlayerController {
     ) {
     }
 
-    #[kismet_virtual(0x1240)]
-    pub unsafe fn ClientReceiveLocalizedChat_Implementation(self: *mut Self, message: *const FText, channel: u32) {}
+    #[kismet_rpc]
+    pub unsafe fn ClientReceiveLocalizedChat(self: *mut Self, message: *const FText, channel: u32) {}
 }
