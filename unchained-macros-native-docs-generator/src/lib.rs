@@ -423,8 +423,8 @@ impl RpcPipeline {
             if let Some(original) = original {
                 docs.push_str(&format!("\n\n{}", block("cpp", &original.code)));
             }
-            // Markdown collapses empty lines; keep one visible spacer on each side.
-            docs.push_str("\n\n&nbsp;\n\n---\n\n&nbsp;");
+            // Markdown collapses empty lines; keep one visible spacer below the rule.
+            docs.push_str("\n\n---\n\n&nbsp;");
         }
         if !missing.is_empty() {
             docs.push_str("\n\n");
@@ -1145,16 +1145,13 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
             } else {
                 format!("{note}\n\n```cpp\n{source}\n```")
             };
-            assert!(
-                section.contains(&format!("\n\n{body}\n\n&nbsp;\n\n---\n\n&nbsp;")),
-                "{section}"
-            );
+            assert!(section.contains(&format!("\n\n{body}\n\n---\n\n&nbsp;")), "{section}");
         }
         assert!(sender.ends_with("No C++ source available for `Message_Validate`."));
         assert_eq!(docs("binding-Controller__execMessage"), sender);
         let notify = docs("binding-Controller__Notify");
         let header_link = linked("Controller::Notify", &file_link(&header, 1).unwrap());
-        let rule = "\n\n&nbsp;\n\n---\n\n&nbsp;\n\n";
+        let rule = "\n\n---\n\n&nbsp;\n\n";
         assert_eq!(notify, format!("Controller::Notify RPC Pipeline\n\n# {header_link}{rule}# Controller::Notify_Implementation{rule}# Controller::execNotify{rule}{NO_CPP_SOURCES}"));
         assert!(!directory.join("binding-Controller__Notify_Validate.md").exists());
         fs::remove_dir_all(root).unwrap();
