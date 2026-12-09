@@ -2,6 +2,8 @@
 use unchained_sdk::Chivalry2::{Engine::FString, TBL::TBLUtilityLibrary::TBLUtility};
 
 #[cfg(feature = "server_registration")]
+pub(crate) mod permissions;
+#[cfg(feature = "server_registration")]
 pub(crate) mod rpc;
 
 #[unchained_macros_core::bind_func_detour(TBLUtility::ExecuteConsoleCommand)]
