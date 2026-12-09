@@ -45,7 +45,7 @@ pub(crate) unsafe fn initialize() -> Result<(), String> {
             return Err("Invalid native console command list".into());
         }
         for item in list.as_slice() {
-            let name = item.copy_to_string().map_err(|e| e.to_string())?;
+            let name = item.copy_to_string().map_err(|e| format!("Invalid native command name: {e:?}"))?;
             permissions.add_native(&name, side, role);
         }
     }
