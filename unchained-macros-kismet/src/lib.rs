@@ -56,7 +56,7 @@ pub unsafe trait Reflection {
     /// # Safety
     /// `slot` must be an aligned, in-bounds byte offset for this concrete class.
     unsafe fn default_object_slot(&self, _owner: &str, _slot: usize) -> Result<usize, String> {
-        Err("No default object receiver adapter".into())
+        Err("No adapter for reading the class default object’s vtable".into())
     }
 
     /// Return metadata and parameter layout from the same reflected UFunction.

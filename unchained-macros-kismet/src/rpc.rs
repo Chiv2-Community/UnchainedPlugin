@@ -1,7 +1,7 @@
 //! Discover native RPC implementation and validation slots from a reflected Windows x64 exec thunk.
 //!
 //! UE 4.25 generates an exec wrapper for each RPC. On Windows x64, `RCX` points
-//! to the receiving object at wrapper entry. The wrapper calls `_Implementation`
+//! to the object instance at wrapper entry. The wrapper calls `_Implementation`
 //! through that object's primary vtable. For a `WithValidation` RPC, it first
 //! calls `_Validate` through the same vtable and calls `_Implementation` only
 //! if validation succeeds.
@@ -11,7 +11,7 @@
 //! callsite (`_Implementation`); a `WithValidation` wrapper has two, with
 //! `_Validate` before `_Implementation`.
 //!
-//! Results are byte offsets in the receiver's primary vtable, not function addresses.
+//! Results are byte offsets in the instance's primary vtable, not function addresses.
 
 use binary_bloodhound::{BinaryMatcher, ValueOrigin};
 use iced_x86::Register;
@@ -26,7 +26,7 @@ pub struct LiveThunkAddress(pub usize);
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ImageThunkAddress(pub(crate) u64);
 
-/// Byte offsets discovered from the receiver calls in one exec thunk.
+/// Byte offsets discovered from calls through the instance's primary vtable in one exec thunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RpcSlots {
     RpcVTableOffset(usize),
@@ -71,7 +71,7 @@ async fn resolve_receiver_slots(
         }
         [_, _] => Err("Validator and implementation callsites use the same slot".into()),
         _ => Err(format!(
-            "Expected one or two primary receiver callsites, found {}",
+            "Expected one or two calls through the instance's primary vtable, found {}",
             calls.len()
         )),
     }

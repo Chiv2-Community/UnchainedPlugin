@@ -132,7 +132,7 @@ fn return_value(output: &syn::ReturnType) -> Option<&Type> {
 }
 
 fn rpc_arity(sig: &syn::Signature) -> syn::Result<usize> {
-    // Core checks the receiver's pointee; RPCs specifically require a mutable pointer.
+    // Core checks that `self` points to the implementing type; RPCs specifically require a mutable pointer.
     let mutable_pointer = sig
         .receiver()
         .is_some_and(|r| matches!(r.ty.as_ref(), Type::Ptr(p) if p.mutability.is_some()));

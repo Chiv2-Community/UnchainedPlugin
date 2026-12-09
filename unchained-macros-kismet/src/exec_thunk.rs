@@ -48,11 +48,11 @@ impl ExecEnvironment {
         unsafe { self.decode_direct_call_target(thunk, parameters) }
     }
 
-    /// Validate an explicitly verified UObject-receiver slot against the first call
+    /// Validate an explicit slot in the UObject instance’s vtable against the first call
     /// after the final parameter step. Later calls may destroy wrapper temporaries.
     /// # Safety
-    /// Both addresses must belong to the live module, and receiver provenance must
-    /// be independently verified for this thunk and build.
+    /// Both addresses must belong to the live module, and the caller must independently verify
+    /// which object instance the thunk uses in this build.
     pub(super) unsafe fn verify_virtual(
         self,
         LiveThunkAddress(thunk): LiveThunkAddress,
@@ -310,7 +310,7 @@ fn candidate(
 
         if instruction.mnemonic() == Mnemonic::Call {
             if instruction.op0_kind() != OpKind::NearBranch64 {
-                return Err("Indirect calls in exec thunks require an explicit receiver resolver".into());
+                return Err("Indirect calls in exec thunks require a resolver for the object instance".into());
             }
 
             let callee = instruction.near_branch_target() as usize;

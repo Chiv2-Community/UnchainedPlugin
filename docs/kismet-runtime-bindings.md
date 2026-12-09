@@ -32,8 +32,8 @@ impl UKismetSystemLibrary {
 ```
 
 - Methods must be empty, unsafe, non-generic declarations.
-- Match the C++ receiver, arguments, return value, ownership, and hidden return
-  storage. Static methods have no receiver; instance methods retain theirs.
+- Match the C++ arguments, return value, ownership, and hidden return storage.
+  Instance methods must also declare the `self` parameter; static methods omit it.
 - Use the exact reflected member name.
 - Keep native source links and safety requirements with the declaration.
 - The macro creates a typed resolver value with discovery name `Owner__Method`,

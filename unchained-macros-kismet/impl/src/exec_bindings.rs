@@ -102,7 +102,7 @@ pub fn expand_method(
         let FnArg::Typed(input) = input else {
             return Err(syn::Error::new_spanned(
                 input,
-                "exec declarations have explicit inputs, not Rust receivers",
+                "exec declarations take explicit inputs; omit the `self` parameter",
             ));
         };
 

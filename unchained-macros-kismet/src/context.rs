@@ -117,7 +117,7 @@ impl KismetContext {
             .ok_or_else(|| "Invalid reflected thunk address".into())
     }
 
-    /// Read the native method address from the receiver slot discovered for this thunk.
+    /// Read the native method address from the instance's vtable slot discovered for this thunk.
     pub(super) unsafe fn resolve_virtual_method_thunk_address(
         &self,
         owner: &str,
@@ -139,7 +139,9 @@ impl KismetContext {
             .map_err(Clone::clone)?;
         let slot = match *slots {
             RpcSlots::RpcVTableOffset(offset) if !with_validation && method == VirtualMethod::Implementation => offset,
-            RpcSlots::RpcVTableOffset(_) => return Err("Expected two primary receiver callsites, found one".into()),
+            RpcSlots::RpcVTableOffset(_) => {
+                return Err("Expected two calls through the instance's primary vtable, found one".into())
+            }
             RpcSlots::ValidatedRpcVTableOffsets {
                 validator,
                 implementation,
@@ -148,7 +150,7 @@ impl KismetContext {
                 VirtualMethod::Validator => validator,
             },
             RpcSlots::ValidatedRpcVTableOffsets { .. } => {
-                return Err("Expected one primary receiver callsite, found two. For a validated RPC, use #[kismet_rpc(with_validation = true)].".into());
+                return Err("Expected one call through the instance's primary vtable, found two. For a validated RPC, use #[kismet_rpc(with_validation = true)].".into());
             }
         };
         let target = unsafe { self.reflection.default_object_slot(owner, slot)? };

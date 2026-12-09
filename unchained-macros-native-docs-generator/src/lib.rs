@@ -314,7 +314,7 @@ fn native_signatures(method: &syn::ImplItemFn, source: &str, rpc: Option<bool>) 
         return vec![(name.to_string(), format!("{declaration};"))];
     };
 
-    // Replace only the identifier in the authored signature; the receiver and arguments
+    // Replace only the identifier in the authored signature; the instance pointer and arguments
     // belong to the native method, not the reflected exec wrapper.
     let end = name.span().byte_range().end - span.byte_range().start;
     let (prefix, rest) = declaration.split_at(end);
@@ -344,13 +344,12 @@ fn rpc_call_path(name: &str, validated: bool, declaration: Option<cpp::Implement
     );
     if validated {
         docs.push_str(&format!(
-            "3. `exec{name}` calls `{name}_Validate` with the unpacked arguments. If it returns `false`, \
-             `exec{name}` returns without calling `{name}_Implementation`.\n"
+            "3. `exec{name}` calls `{name}_Validate` with the unpacked arguments. Failed validation causes `{name}_Implementation` to be skipped.\n"
         ));
     }
     let handler_step = if validated { 4 } else { 3 };
     docs.push_str(&format!(
-        "{handler_step}. `{name}_Implementation` is the native handler. The exec thunk calls it through the receiver's vtable. \
+        "{handler_step}. `{name}_Implementation` is the native handler. The exec thunk calls it through the instance's vtable. \
          Calling the implementation binding directly runs the body locally without sending an RPC."
     ));
     if let Some(decl) = declaration {
@@ -1015,7 +1014,7 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
             let name = format!("Message_{suffix}");
             let binding = docs(&format!("binding-Controller__{name}"));
             assert!(binding.starts_with(&format!("Native binding to [`Controller::{name}`]")));
-            assert!(binding.contains("`execMessage` returns without calling `Message_Implementation`"));
+            assert!(binding.contains("Failed validation causes `Message_Implementation` to be skipped."));
             assert!(binding.contains(&format!("Overwritten by [`{detour}`]")));
             assert!(docs(&format!("detour-{detour}")).contains(&format!(
                 "pub unsafe fn {name}(self: *mut Self, value: i32) -> {output};"
@@ -1094,7 +1093,7 @@ define_offset_resolver!(Native__Provided);
 #[runtime_bindings]
 impl Native {
     /// # Safety
-    /// Keep the receiver alive.
+    /// Keep the instance alive.
     /// Native overload: `() const`
     #[bind_resolved_func(Native__Call)]
     pub unsafe fn Call(&self) -> &FString {}
@@ -1181,7 +1180,7 @@ impl Unannotated {
 
         assert!(binding.contains("Detours apply only when installed and enabled;"));
 
-        assert!(binding.contains("Keep the receiver alive."));
+        assert!(binding.contains("Keep the instance alive."));
 
         assert!(binding.contains("const FString& Native::Call() const { return Value; }"));
 

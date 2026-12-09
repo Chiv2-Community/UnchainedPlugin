@@ -59,7 +59,7 @@ hooks after its bindings and aliases are published. See the plugin’s
 
 ## Decoder limits
 
-Before decoding, the library checks native status and the exec pointer. RPC bindings also check the instance receiver,
+Before decoding, the library checks native status and the exec pointer. RPC bindings require an instance method and check its
 argument count, void return, network direction, and validation flag. A return
 parameter is excluded from the argument count. The reflection adapter cannot
 override the decoded native address.
@@ -86,14 +86,14 @@ the slot from the reflected thunk. The post-engine binding pass shares one Patte
 evaluation across the selected bindings. It looks up their live `UFunction`s,
 then scans each distinct exec thunk once, scoping `vtable_calls()` to its PE root.
 The validator and implementation bindings read the same ordered slots. Ordinary discovery requires exactly one call
-through the primary vtable of the entry receiver. For validated RPCs use
+through the primary vtable of the instance passed to the thunk. For validated RPCs use
 `#[kismet_rpc(with_validation = true)]` below.
 
 For independently verified context-object virtual calls, `#[kismet_virtual(0x…)]` declares
 the primary-vtable byte offset. The resolver checks the stepped thunk's call
 operand and reads the concrete entry from the class default object. An RPC
 method ending in `_Implementation` uses the reflected name without that suffix.
-Interface subobjects require a separately verified receiver.
+For interface subobjects, verify which subobject pointer the call uses.
 
 ### RPC declarations
 
