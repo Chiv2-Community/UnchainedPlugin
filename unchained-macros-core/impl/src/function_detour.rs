@@ -1,12 +1,12 @@
 use crate::{
     common::{cfg_attributes, CallbackArguments},
     docs::attach_native_documentation,
-    signature::{named_parameters, native_type, normalized_mutability, parameter_type, validate_native_signature},
+    signature::{native_type, normalized_mutability, parameter_type, validate_native_signature},
 };
 
 use proc_macro2::{Span, TokenStream as Tokens};
 use quote::{format_ident, quote, ToTokens};
-use syn::{FnArg, ItemFn, Type};
+use syn::{FnArg, ItemFn, Pat, Type};
 
 pub(super) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
     let mut function: ItemFn = syn::parse2(item)?;
@@ -113,7 +113,17 @@ pub(super) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
 
     let cfg: Vec<_> = cfg_attributes(&function.attrs).collect();
 
-    let (names, types): (Vec<_>, Vec<_>) = named_parameters(signature).unzip();
+    let (names, types): (Vec<_>, Vec<_>) = signature
+        .inputs
+        .iter()
+        .map(|input| {
+            let FnArg::Typed(arg) = input else { unreachable!() };
+
+            let Pat::Ident(pat) = &*arg.pat else { unreachable!() };
+
+            (&pat.ident, &arg.ty)
+        })
+        .unzip();
 
     let output = &signature.output;
 
