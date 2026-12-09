@@ -39,15 +39,7 @@ impl ExecEnvironment {
             ExecThunkParameters::Stepped
         };
 
-        unsafe {
-            native_body(
-                thunk,
-                self.module_base,
-                self.frame_step,
-                self.frame_step_explicit,
-                parameters,
-            )
-        }
+        unsafe { self.native_body(thunk, parameters) }
     }
 
     /// Validate an explicitly verified UObject-receiver slot against the first call
@@ -56,8 +48,8 @@ impl ExecEnvironment {
     /// Both addresses must belong to the live module, and receiver provenance must
     /// be independently verified for this thunk and build.
     pub(super) unsafe fn verify_virtual(self, thunk: usize, target: usize, slot: usize) -> Result<(), String> {
-        let code = unsafe { extent(thunk, self.module_base)? };
-        unsafe { extent(target, self.module_base)? };
+        let code = unsafe { self.extent(thunk)? };
+        unsafe { self.extent(target)? };
         let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
         let mut stepped = false;
         let mut matched = None;
@@ -87,6 +79,92 @@ impl ExecEnvironment {
         } else {
             Err(format!("Virtual exec does not call expected slot {slot:#x}"))
         }
+    }
+
+    pub(super) unsafe fn executable_range(self, address: usize, end: usize) -> bool {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+
+        let read = unsafe {
+            VirtualQuery(
+                Some(address as *const _),
+                &mut info,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+
+        read != 0
+            && info.AllocationBase as usize == self.module_base
+            && info.State == MEM_COMMIT
+            && !info.Protect.contains(PAGE_GUARD)
+            && (info.Protect.0 & (PAGE_EXECUTE_READ.0 | PAGE_EXECUTE_READWRITE.0 | PAGE_EXECUTE_WRITECOPY.0)) != 0
+            && (info.BaseAddress as usize)
+                .checked_add(info.RegionSize)
+                .is_some_and(|limit| end <= limit)
+    }
+
+    pub(super) unsafe fn extent(self, address: usize) -> Result<Range<usize>, String> {
+        let mut image = 0;
+
+        let entry = unsafe { RtlLookupFunctionEntry(address as u64, &mut image, None).as_ref() }
+            .ok_or("Code has no x64 unwind entry; leaf/no-op bodies are unsupported")?;
+
+        let start = image
+            .checked_add(u64::from(entry.BeginAddress))
+            .ok_or("Unwind address overflow")? as usize;
+
+        let end = image
+            .checked_add(u64::from(entry.EndAddress))
+            .ok_or("Unwind address overflow")? as usize;
+
+        if image as usize != self.module_base
+            || start != address
+            || end <= start
+            || !unsafe { self.executable_range(start, end) }
+        {
+            return Err("Address is not an executable function entry in the game module".into());
+        }
+
+        Ok(start..end)
+    }
+
+    unsafe fn native_body(self, thunk: usize, parameters: ExecThunkParameters) -> Result<usize, String> {
+        let mut module = MODULEINFO::default();
+
+        unsafe {
+            GetModuleInformation(
+                GetCurrentProcess(),
+                HMODULE(self.module_base as isize),
+                &mut module,
+                size_of::<MODULEINFO>() as u32,
+            )
+        }
+        .map_err(|error| error.to_string())?;
+
+        let end = self
+            .module_base
+            .checked_add(module.SizeOfImage as usize)
+            .ok_or("Module range overflow")?;
+
+        let range = unsafe { self.extent(thunk) }?;
+
+        if range.end > end {
+            return Err("Exec thunk exceeds the game module".into());
+        }
+
+        let bytes = unsafe { std::slice::from_raw_parts(range.start as *const u8, range.len()) };
+
+        let target = candidate(
+            bytes,
+            thunk,
+            self.frame_step,
+            self.frame_step_explicit,
+            self.module_base..end,
+            parameters,
+        )?;
+
+        unsafe { self.extent(target) }?;
+
+        Ok(target)
     }
 }
 
@@ -248,48 +326,6 @@ fn candidate(
     target.ok_or_else(|| "No direct native body after parameter handling; inlined thunks are unsupported".into())
 }
 
-pub(super) unsafe fn executable_range(address: usize, end: usize, module_base: usize) -> bool {
-    let mut info = MEMORY_BASIC_INFORMATION::default();
-
-    let read = unsafe {
-        VirtualQuery(
-            Some(address as *const _),
-            &mut info,
-            size_of::<MEMORY_BASIC_INFORMATION>(),
-        )
-    };
-
-    read != 0
-        && info.AllocationBase as usize == module_base
-        && info.State == MEM_COMMIT
-        && !info.Protect.contains(PAGE_GUARD)
-        && (info.Protect.0 & (PAGE_EXECUTE_READ.0 | PAGE_EXECUTE_READWRITE.0 | PAGE_EXECUTE_WRITECOPY.0)) != 0
-        && (info.BaseAddress as usize)
-            .checked_add(info.RegionSize)
-            .is_some_and(|limit| end <= limit)
-}
-
-pub(super) unsafe fn extent(address: usize, base: usize) -> Result<Range<usize>, String> {
-    let mut image = 0;
-
-    let entry = unsafe { RtlLookupFunctionEntry(address as u64, &mut image, None).as_ref() }
-        .ok_or("Code has no x64 unwind entry; leaf/no-op bodies are unsupported")?;
-
-    let start = image
-        .checked_add(u64::from(entry.BeginAddress))
-        .ok_or("Unwind address overflow")? as usize;
-
-    let end = image
-        .checked_add(u64::from(entry.EndAddress))
-        .ok_or("Unwind address overflow")? as usize;
-
-    if image as usize != base || start != address || end <= start || !unsafe { executable_range(start, end, base) } {
-        return Err("Address is not an executable function entry in the game module".into());
-    }
-
-    Ok(start..end)
-}
-
 /// # Safety
 /// `base` must identify the live game module; `step` and `explicit` must be its
 /// verified frame-step entry addresses, not Rust wrappers or trampolines.
@@ -302,35 +338,16 @@ pub unsafe fn native_body(
     explicit: usize,
     parameters: ExecThunkParameters,
 ) -> Result<usize, String> {
-    let mut module = MODULEINFO::default();
-
-    unsafe {
-        GetModuleInformation(
-            GetCurrentProcess(),
-            HMODULE(base as isize),
-            &mut module,
-            size_of::<MODULEINFO>() as u32,
-        )
-    }
-    .map_err(|error| error.to_string())?;
-
-    let end = base
-        .checked_add(module.SizeOfImage as usize)
-        .ok_or("Module range overflow")?;
-
-    let range = unsafe { extent(thunk, base) }?;
-
-    if range.end > end {
-        return Err("Exec thunk exceeds the game module".into());
-    }
-
-    let bytes = unsafe { std::slice::from_raw_parts(range.start as *const u8, range.len()) };
-
-    let target = candidate(bytes, thunk, step, explicit, base..end, parameters)?;
-
-    unsafe { extent(target, base) }?;
-
-    Ok(target)
+    let environment = ExecEnvironment {
+        module_base: base,
+        frame_step: step,
+        frame_step_explicit: explicit,
+        frame_code_offset: match parameters {
+            ExecThunkParameters::NoArguments { frame_code_offset } => frame_code_offset,
+            ExecThunkParameters::Stepped => 0,
+        },
+    };
+    unsafe { environment.native_body(thunk, parameters) }
 }
 
 #[cfg(test)]

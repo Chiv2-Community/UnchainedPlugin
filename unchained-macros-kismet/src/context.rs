@@ -1,6 +1,5 @@
 use crate::{
     exec_binding,
-    exec_thunk::{executable_range, extent},
     rpc::{self, RpcSlots},
     BindingTarget, DummyDispatch, ExecEnvironment, FunctionMetadata, KismetReflectionResolver, Reflection,
     VirtualMethod,
@@ -105,7 +104,7 @@ impl KismetContext {
     /// Translate a live exec thunk entry to the corresponding address in the scan image.
     unsafe fn resolve_thunk_address(&self, thunk: usize, image_base: u64) -> Result<u64, String> {
         let base = self.environment.module_base;
-        unsafe { extent(thunk, base)? };
+        unsafe { self.environment.extent(thunk)? };
         thunk
             .checked_sub(base)
             .and_then(|rva| image_base.checked_add(rva as u64))
@@ -144,14 +143,14 @@ impl KismetContext {
             }
         };
         let target = unsafe { self.reflection.default_object_slot(owner, slot)? };
-        match unsafe { extent(target, env.module_base) } {
+        match unsafe { env.extent(target) } {
             Ok(body) => return Ok(body.start),
             Err(error) if method != VirtualMethod::Validator => return Err(error),
             Err(_) => (),
         }
         // A validator may be a leaf stub consisting of a direct jump to the real body.
         let end = target.checked_add(5).ok_or("Invalid validator stub address")?;
-        if !unsafe { executable_range(target, end, env.module_base) } {
+        if !unsafe { env.executable_range(target, end) } {
             return Err("Invalid validated RPC target".into());
         }
         let stub = unsafe { std::slice::from_raw_parts(target as *const u8, 5) };
@@ -162,6 +161,6 @@ impl KismetContext {
         let body = end
             .checked_add_signed(offset as isize)
             .ok_or("Invalid validator jump")?;
-        Ok(unsafe { extent(body, env.module_base)? }.start)
+        Ok(unsafe { env.extent(body)? }.start)
     }
 }
