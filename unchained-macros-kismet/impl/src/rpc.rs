@@ -1,10 +1,7 @@
-use proc_macro2::TokenStream;
-use quote::quote;
-use syn::{ImplItemFn, Type};
+use syn::ImplItemFn;
 
 pub(super) struct Rpc {
     pub with_validation: bool,
-    arity: usize,
 }
 
 impl Rpc {
@@ -25,16 +22,7 @@ impl Rpc {
                 "use #[kismet_rpc] once on the registered RPC name",
             ));
         }
-        validate_signature(method)?;
-        Ok(Some(Self {
-            with_validation,
-            arity: method.sig.inputs.len() - 1,
-        }))
-    }
-
-    pub fn resolver_check(&self) -> TokenStream {
-        let Self { arity, with_validation } = self;
-        quote!(.with_rpc(#arity, #with_validation))
+        Ok(Some(Self { with_validation }))
     }
 }
 
@@ -54,25 +42,4 @@ fn validation_option(attr: &syn::Attribute) -> syn::Result<bool> {
         Ok(())
     })?;
     Ok(with_validation_opt.unwrap_or(false))
-}
-
-fn validate_signature(method: &ImplItemFn) -> syn::Result<()> {
-    let sig = &method.sig;
-    let receiver = sig
-        .receiver()
-        .ok_or_else(|| syn::Error::new_spanned(sig, "RPC requires self: *mut Self"))?;
-    let mutable_self = matches!(receiver.ty.as_ref(), Type::Ptr(ptr) if ptr.mutability.is_some()
-        && matches!(ptr.elem.as_ref(), Type::Path(path) if path.path.is_ident("Self")));
-    // Core validates the native declaration. Only the receiver and void return are RPC-specific.
-    let returns_void = match &sig.output {
-        syn::ReturnType::Default => true,
-        syn::ReturnType::Type(_, ty) => matches!(ty.as_ref(), Type::Tuple(tuple) if tuple.elems.is_empty()),
-    };
-    if !mutable_self || !returns_void {
-        return Err(syn::Error::new_spanned(
-            sig,
-            "expected a void instance RPC with self: *mut Self",
-        ));
-    }
-    Ok(())
 }
