@@ -10,7 +10,7 @@ pub mod schema;
 
 pub use context::KismetContext;
 pub use exec_binding::{DummyExecTarget, KismetExecResolver};
-use rpc::LiveThunkAddress;
+pub use rpc::LiveThunkAddress;
 use std::{
     num::NonZeroUsize,
     sync::{Mutex, OnceLock},
@@ -25,7 +25,7 @@ pub struct FunctionMetadata {
     pub is_native: bool,
     pub is_static: bool,
     pub network: NetworkRole,
-    pub exec_thunk: usize,
+    pub exec_thunk: LiveThunkAddress,
     /// Includes the return parameter, when present.
     pub num_parms: u8,
     /// `u16::MAX` means there is no return parameter.
@@ -78,7 +78,7 @@ impl FunctionMetadata {
             return Err("Reflected function is not native. Remove its native binding; use ProcessEvent to invoke its UFunction.".into());
         }
 
-        if self.exec_thunk == 0 {
+        if self.exec_thunk.0 == 0 {
             return Err("Reflected exec thunk is null".into());
         }
 
@@ -230,7 +230,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
         }
 
         let (function, arguments) = unsafe { self.metadata(context)? };
-        let thunk = LiveThunkAddress(function.exec_thunk);
+        let thunk = function.exec_thunk;
         let target = match self.target {
             BindingTarget::Exec => thunk.0,
             BindingTarget::Native => unsafe { context.environment.resolve_direct_call_target(thunk, arguments)? },
@@ -285,7 +285,7 @@ mod tests {
             is_native: true,
             is_static: true,
             network: crate::NetworkRole::Local,
-            exec_thunk: 1,
+            exec_thunk: LiveThunkAddress(1),
             num_parms,
             return_value_offset,
         }
@@ -309,11 +309,11 @@ mod tests {
 
         info.is_native = true;
 
-        info.exec_thunk = 0;
+        info.exec_thunk = LiveThunkAddress(0);
 
         assert!(info.arguments().unwrap_err().contains("null"));
 
-        info.exec_thunk = 1;
+        info.exec_thunk = LiveThunkAddress(1);
 
         info.num_parms = 0;
 
@@ -374,7 +374,7 @@ mod tests {
             }
 
             Ok(FunctionMetadata {
-                exec_thunk: 0,
+                exec_thunk: LiveThunkAddress(0),
                 ..function(1, 0)
             })
         }

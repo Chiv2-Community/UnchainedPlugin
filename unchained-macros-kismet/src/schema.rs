@@ -149,7 +149,7 @@ mod tests {
                 is_native: true,
                 is_static: true,
                 network: crate::NetworkRole::Local,
-                exec_thunk: 1,
+                exec_thunk: crate::LiveThunkAddress(1),
                 num_parms: 2,
                 return_value_offset: 8,
             },
@@ -256,7 +256,7 @@ mod tests {
                 is_native: true,
                 is_static: true,
                 network: crate::NetworkRole::Local,
-                exec_thunk: 1,
+                exec_thunk: crate::LiveThunkAddress(1),
                 num_parms: 1,
                 return_value_offset: 0,
             };

@@ -106,7 +106,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
         let properties = crate::schema::validate(&function, &schema, self.arguments, self.result)
             .map_err(|error| format!("{}::{}: {error}", self.owner, self.member))?;
 
-        let address = NonZeroUsize::new(function.exec_thunk).ok_or("Exec wrapper address is null")?;
+        let address = NonZeroUsize::new(function.exec_thunk.0).ok_or("Exec wrapper address is null")?;
 
         let parameters = properties.len();
 

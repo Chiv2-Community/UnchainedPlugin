@@ -19,7 +19,7 @@ use patternsleuth::resolvers::AsyncContext;
 
 /// Address of a reflected exec thunk in the running game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct LiveThunkAddress(pub(crate) usize);
+pub struct LiveThunkAddress(pub usize);
 
 /// Address of the same thunk in the PatternSleuth image.
 #[derive(Clone, Copy, Debug)]

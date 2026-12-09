@@ -58,7 +58,7 @@ impl KismetContext {
             };
             let (metadata, _) = unsafe { resolver.metadata(self) }.map_err(|e| format!("{}: {e}", binding.name()))?;
             function.insert(metadata);
-            let thunk = LiveThunkAddress(metadata.exec_thunk);
+            let thunk = metadata.exec_thunk;
             if let std::collections::btree_map::Entry::Vacant(entry) = thunks.entry(thunk) {
                 let image = match &mut image {
                     Some(image) => image,
