@@ -287,6 +287,49 @@ fn binding_resolver(attribute: &Attribute) -> syn::Result<(syn::Path, Option<syn
     })
 }
 
+fn native_signatures(
+    method: &syn::ImplItemFn,
+    source: &str,
+    rpc: Option<&Attribute>,
+) -> syn::Result<Vec<(String, String)>> {
+    let sig = &method.sig;
+    let span = if matches!(method.vis, syn::Visibility::Inherited) {
+        sig.span()
+    } else {
+        method.vis.span().join(sig.span()).unwrap_or(sig.span())
+    };
+    let declaration = text(source, span);
+    let name = &sig.ident;
+    let Some(rpc) = rpc else {
+        return Ok(vec![(name.to_string(), format!("{declaration};"))]);
+    };
+
+    // Replace only the identifier in the authored signature; the receiver and arguments
+    // belong to the native method, not the reflected exec wrapper.
+    let end = name.span().byte_range().end - span.byte_range().start;
+    let (prefix, rest) = declaration.split_at(end);
+    let mut signatures = vec![(
+        format!("{name}_Implementation"),
+        format!("{prefix}_Implementation{rest};"),
+    )];
+    let mut validated = false;
+    if matches!(rpc.meta, syn::Meta::List(_)) {
+        rpc.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("with_validation") {
+                return Err(meta.error("expected with_validation"));
+            }
+            validated = meta.value()?.parse::<syn::LitBool>()?.value;
+            Ok(())
+        })?;
+    }
+    if validated {
+        let args_end = sig.paren_token.span.close().byte_range().end - name.span().byte_range().end;
+        let args = &rest[..args_end];
+        signatures.push((format!("{name}_Validate"), format!("{prefix}_Validate{args} -> bool;")));
+    }
+    Ok(signatures)
+}
+
 fn native_implementation(
     source: Option<&Source>,
     target: &str,
@@ -494,7 +537,11 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
 
                         let binding = attr(&method.attrs, "bind_resolved_func");
 
-                        if binding.is_some() || runtime_owner.is_some() {
+                        if binding.is_none() && runtime_owner.is_none() {
+                            continue;
+                        }
+                        let rpc = runtime_owner.as_ref().and_then(|_| attr(&method.attrs, "kismet_rpc"));
+                        for (name, signature) in native_signatures(&method, &source, rpc)? {
                             let documentation = notes(&method.attrs);
 
                             let (resolver_name, descriptor) = if let Some(binding) = binding {
@@ -502,7 +549,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
 
                                 if let Some(descriptor) = descriptor {
                                     (
-                                        format!("{method_owner}__{}", method.sig.ident),
+                                        format!("{method_owner}__{name}"),
                                         Some(format!(
                                             "{}, {}",
                                             resolver.to_token_stream(),
@@ -513,7 +560,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                                     (resolver.segments.last().unwrap().ident.to_string(), None)
                                 }
                             } else {
-                                (format!("{method_owner}__{}", method.sig.ident), None)
+                                (format!("{method_owner}__{name}"), None)
                             };
 
                             if let Some(reflected_path) = runtime_owner.as_ref().filter(|_| descriptor.is_none()) {
@@ -531,19 +578,13 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                             }
 
                             let native_owner = resolver_name
-                                .strip_suffix(&format!("__{}", method.sig.ident))
+                                .strip_suffix(&format!("__{name}"))
                                 .unwrap_or(&method_owner);
-
-                            let signature_span = if matches!(method.vis, syn::Visibility::Inherited) {
-                                method.sig.span()
-                            } else {
-                                method.vis.span().join(method.sig.span()).unwrap_or(method.sig.span())
-                            };
 
                             let parameter_types = signature::BindingSignature::from_rust(&method.sig, native_owner);
 
                             bindings.push(Binding {
-                                target: format!("{native_owner}::{}", method.sig.ident),
+                                target: format!("{native_owner}::{name}"),
                                 overload: documentation
                                     .lines()
                                     .find_map(|line| line.strip_prefix("Native overload: "))
@@ -561,7 +602,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                                     .join("\n"),
                                 source: file_source.clone(),
                                 link: file_link(&path, method.sig.ident.span().start().line)?,
-                                signature: format!("{};", text(&source, signature_span).trim()),
+                                signature,
                                 parameter_types,
                             });
                         }
@@ -854,6 +895,57 @@ mod tests {
             assert!(docs.contains(&declaration), "{docs}");
         }
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rpc_docs_keep_the_sender_and_match_native_detour_signatures() {
+        let root = std::env::temp_dir().join(format!("native-doc-rpc-{}", std::process::id()));
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("controller.rs"),
+            r#"
+#[runtime_bindings]
+impl Controller {
+    #[bind_resolved_func(Controller__Message)]
+    pub unsafe fn Message(self: *mut Self, value: i32) {}
+}
+#[kismet_runtime_bindings("/Script/Fixture.Controller")]
+impl Controller {
+    #[kismet_rpc(with_validation = true)]
+    pub unsafe fn Message(self: *mut Self, value: i32) -> () {}
+    #[kismet_rpc]
+    pub unsafe fn Notify(self: *mut Self) {}
+}
+#[bind_func_detour(Controller::Message_Implementation)]
+unsafe fn handle_message(this: *mut Controller, value: i32) {}
+#[bind_func_detour(Controller::Message_Validate)]
+unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
+"#,
+        )
+        .unwrap();
+        generate(&[src], &root, &root).unwrap();
+        let directory = root.join("native-docs");
+        let docs = |key: &str| fs::read_to_string(directory.join(format!("{key}.md"))).unwrap();
+        let sender = docs("binding-Controller__Message");
+        assert!(sender.starts_with("Native binding to [`Controller::Message`]"));
+        assert!(!sender.contains("Reflection native body") && !sender.contains("Overwritten by"));
+        for (suffix, detour, output) in [
+            ("Implementation", "handle_message", "()"),
+            ("Validate", "validate_message", "bool"),
+        ] {
+            let name = format!("Message_{suffix}");
+            let binding = docs(&format!("binding-Controller__{name}"));
+            assert!(binding.starts_with(&format!("Native binding to [`Controller::{name}`]")));
+            assert!(binding.contains("Reflection native body: /Script/Fixture.Controller::Message\n"));
+            assert!(binding.contains(&format!("Overwritten by [`{detour}`]")));
+            assert!(docs(&format!("detour-{detour}")).contains(&format!(
+                "pub unsafe fn {name}(self: *mut Self, value: i32) -> {output};"
+            )));
+        }
+        assert!(directory.join("binding-Controller__Notify_Implementation.md").exists());
+        assert!(!directory.join("binding-Controller__Notify_Validate.md").exists());
         fs::remove_dir_all(root).unwrap();
     }
 
