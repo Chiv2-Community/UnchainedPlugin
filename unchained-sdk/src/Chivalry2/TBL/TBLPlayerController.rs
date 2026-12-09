@@ -153,6 +153,10 @@ impl ATBLPlayerController {
     #[kismet_rpc]
     pub unsafe fn ServerSetPlatformOSSUniqueId(self: *mut Self, id: *const FUniqueNetIdRepl) {}
 
+    /// Reliable server RPC: the server validates the client's autospawn request before applying it.
+    #[kismet_rpc(with_validation = true)]
+    pub unsafe fn ServerToggleAutospawn(self: *mut Self, enabled: bool, leave_current_wave: bool) {}
+
     /// Reliable client RPC: the server sends the chat message to this controller’s owning client.
     #[kismet_rpc]
     pub unsafe fn ClientReceiveChat(
