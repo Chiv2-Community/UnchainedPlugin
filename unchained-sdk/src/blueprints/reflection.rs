@@ -55,17 +55,17 @@ unsafe impl Reflection for EngineReflection {
         }
         if flags.contains(EFunctionFlags::FUNC_Static) {
             return Err(format!(
-                "{owner}.{member} is a static native method. Remove #[kismet_rpc] and declare `{member}` in the #[kismet_runtime_bindings] impl as an unsafe associated function with its native parameters and no `self` receiver."
+                "{owner}.{member} is a static native method. Remove #[kismet_rpc] and make sure `{member}` has no self parameter."
             ));
         }
         if !flags.contains(EFunctionFlags::FUNC_Net) {
             return Err(format!(
-                "{owner}.{member} is a native instance method, not a network RPC. Remove #[kismet_rpc] and keep `{member}` with its native receiver and arguments in the #[kismet_runtime_bindings] impl. If its exec thunk calls the method through the receiver's vtable, use #[kismet_virtual] instead."
+                "{owner}.{member} is a native instance method, not a network RPC. Remove the #[kismet_rpc] macro."
             ));
         }
         if (flags.bits() & directions.bits()).count_ones() != 1 {
             return Err(format!(
-                "{owner}.{member} is networked, but its reflected flags do not specify exactly one of Server, Client, or NetMulticast. No #[kismet_rpc] option can fix those flags. To bind `{member}` directly, use #[bind_resolved_func] in a #[runtime_bindings] impl with a resolver for its native wrapper."
+                "{owner}.{member} is an unsupported kismet function. Cannot discover it properly via reflection. Use #[runtime_bindings] and #[bind_resolved_func] with a resolver to bind to it."
             ));
         }
         if flags.contains(EFunctionFlags::FUNC_NetValidate) != with_validation {
