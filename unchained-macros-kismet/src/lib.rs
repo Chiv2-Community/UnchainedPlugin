@@ -80,6 +80,7 @@ pub struct ExecEnvironment {
 
 /// Game-thread reflection adapter and executable environment.
 pub struct KismetContext {
+    receiver_slots: std::collections::HashMap<usize, Result<Vec<usize>, String>>,
     image: std::cell::OnceCell<Result<patternsleuth::image::Image<'static>, String>>,
     reflection: Box<dyn Reflection>,
     dummy_dispatch: Option<DummyDispatch>,
@@ -97,11 +98,54 @@ impl KismetContext {
         Self {
             reflection: Box::new(reflection),
             image: Default::default(),
+            receiver_slots: Default::default(),
             dummy_dispatch: None,
             environment,
             observation_thread: exec_binding::current_thread_id(),
             _game_thread: std::marker::PhantomData,
         }
+    }
+
+    fn game_image(&self) -> Result<&patternsleuth::image::Image<'static>, String> {
+        self.image
+            .get_or_init(|| {
+                patternsleuth::process::internal::read_image()
+                    .map_err(|error| format!("Could not read the game image: {error}"))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// Discover virtual slots together before publishing the selected reflected bindings.
+    /// # Safety
+    /// Run on the game thread with native callers quiescent, after reflection is ready.
+    pub unsafe fn initialize_reflected_bindings<S: unchained_macros_core::Selector>(
+        &mut self,
+        selector: S,
+    ) -> Result<(), String> {
+        use unchained_macros_core::{binding_inventory_for, initialize_bindings_for};
+        let mut thunks = std::collections::BTreeMap::new();
+        for binding in binding_inventory_for::<KismetReflectionResolver<S>>().filter(|b| b.supports(selector)) {
+            let resolver = &binding.resolver.implementation;
+            if resolver.address.get().is_some()
+                || !matches!(
+                    resolver.target,
+                    BindingTarget::Discover | BindingTarget::Validated { .. }
+                )
+            {
+                continue;
+            }
+            let metadata = unsafe { resolver.metadata(self) }.map_err(|e| format!("{}: {e}", binding.name()))?;
+            if let std::collections::btree_map::Entry::Vacant(entry) = thunks.entry(metadata.exec_thunk) {
+                let address = unsafe { exec_thunk::image_address(self, metadata.exec_thunk) }
+                    .map_err(|e| format!("{}: {e}", binding.name()))?;
+                entry.insert(address);
+            }
+        }
+        if !thunks.is_empty() {
+            self.receiver_slots = rpc::discover::discover_receiver_slots(self.game_image()?, thunks);
+        }
+        unsafe { initialize_bindings_for::<KismetReflectionResolver<S>>(self, selector) }
     }
 
     /// Supply a game-thread frame adapter for verified void dummy exec entries.
@@ -174,6 +218,20 @@ enum BindingTarget {
 }
 
 impl<S> KismetReflectionResolver<S> {
+    unsafe fn metadata(&self, context: &KismetContext) -> Result<FunctionMetadata, String> {
+        if let Some((arity, with_validation)) = self.rpc {
+            let function = unsafe { context.reflection.find_rpc(self.owner, self.member, with_validation)? };
+            if usize::from(function.num_parms) != arity || function.return_value_offset != u16::MAX {
+                return Err(format!(
+                    "Expected a void RPC with {arity} arguments for {}::{}",
+                    self.owner, self.member
+                ));
+            }
+            Ok(function)
+        } else {
+            unsafe { context.reflection.find_function(self.owner, self.member) }
+        }
+    }
     pub const fn new(owner: &'static str, member: &'static str) -> Self {
         Self {
             marker: std::marker::PhantomData,
@@ -229,18 +287,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             return Ok(*address);
         }
 
-        let function = if let Some((arity, with_validation)) = self.rpc {
-            let function = unsafe { context.reflection.find_rpc(self.owner, self.member, with_validation)? };
-            if usize::from(function.num_parms) != arity || function.return_value_offset != u16::MAX {
-                return Err(format!(
-                    "Expected a void RPC with {arity} arguments for {}::{}",
-                    self.owner, self.member
-                ));
-            }
-            function
-        } else {
-            unsafe { context.reflection.find_function(self.owner, self.member)? }
-        };
+        let function = unsafe { self.metadata(context)? };
         let arguments = function
             .arguments()
             .map_err(|error| format!("{}::{}: {error}", self.owner, self.member))?;
@@ -396,6 +443,7 @@ mod tests {
         // An unusable environment ensures metadata errors never reach native decoding.
         let context = KismetContext {
             image: Default::default(),
+            receiver_slots: Default::default(),
             dummy_dispatch: None,
             reflection: Box::new(MetadataReflection {
                 reads: reads.clone(),

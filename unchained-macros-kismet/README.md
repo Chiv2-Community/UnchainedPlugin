@@ -84,9 +84,9 @@ There is **no fallback to the exec thunk**, whose ABI is different.
 Generalized VM argument marshalling and interface/vtable recovery are not included.
 For a context-object virtual call, use `#[kismet_virtual]` to discover
 the slot from the reflected thunk. The post-engine binding pass shares one PatternSleuth
-image of the game module. Each registered resolver looks up its live `UFunction`,
-converts the exec pointer to an image address and scopes `vtable_calls()` to that
-function's PE root. Ordinary discovery requires exactly one call
+evaluation across the selected bindings. It looks up their live `UFunction`s,
+then scans each distinct exec thunk once, scoping `vtable_calls()` to its PE root.
+The validator and implementation bindings read the same ordered slots. Ordinary discovery requires exactly one call
 through the primary vtable of the entry receiver. For validated RPCs use
 `#[kismet_rpc(with_validation = true)]` below.
 

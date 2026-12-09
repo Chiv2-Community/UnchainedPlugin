@@ -15,7 +15,10 @@
 
 use binary_bloodhound::{BinaryMatcher, ValueOrigin};
 use iced_x86::Register;
-use patternsleuth::image::Image;
+use patternsleuth::{
+    image::Image,
+    resolvers::{eval, AsyncContext},
+};
 
 /// The single receiver dispatch in an RPC without validation.
 #[derive(Debug, PartialEq, Eq)]
@@ -36,7 +39,11 @@ pub struct ValidatedRpcImplementation {
 impl RpcImplementation {
     /// Find the implementation slot in one complete exec thunk starting at `thunk_address`.
     pub fn discover_rpc_implementation(image: &Image<'_>, thunk_address: u64) -> Result<Self, String> {
-        match receiver_slots(image, thunk_address)?.as_slice() {
+        Self::from_slots(&eval(image, |ctx| Box::pin(receiver_slots(ctx, thunk_address)))?)
+    }
+
+    pub(crate) fn from_slots(slots: &[usize]) -> Result<Self, String> {
+        match slots {
             &[implementation] => Ok(Self { implementation }),
             slots => Err(format!("Expected one primary receiver callsite, found {}", slots.len())),
         }
@@ -46,7 +53,11 @@ impl RpcImplementation {
 impl ValidatedRpcImplementation {
     /// Find exactly two distinct slots in generated wrapper order: validator, then implementation.
     pub fn discover_validated_rpc_implementation(image: &Image<'_>, thunk_address: u64) -> Result<Self, String> {
-        match receiver_slots(image, thunk_address)?.as_slice() {
+        Self::from_slots(&eval(image, |ctx| Box::pin(receiver_slots(ctx, thunk_address)))?)
+    }
+
+    pub(crate) fn from_slots(slots: &[usize]) -> Result<Self, String> {
+        match slots {
             &[validator, implementation] if validator != implementation => Ok(Self {
                 implementation,
                 validator,
@@ -60,24 +71,35 @@ impl ValidatedRpcImplementation {
     }
 }
 
-fn receiver_slots(image: &Image<'_>, thunk_address: u64) -> Result<Vec<usize>, String> {
-    let calls = patternsleuth::resolvers::eval(image, |ctx| {
+/// Evaluate all unique thunks in one context; keep failures keyed to their live binding addresses.
+pub(crate) fn discover_receiver_slots(
+    image: &Image<'_>,
+    thunks: std::collections::BTreeMap<usize, u64>,
+) -> std::collections::HashMap<usize, Result<Vec<usize>, String>> {
+    eval(image, |ctx| {
         Box::pin(async move {
-            // vtable_calls emits this function's callsites in instruction-address order.
-            BinaryMatcher::address(thunk_address)
-                .root_functions()
-                .filter(|root| root.start == thunk_address && root.size() <= 16 * 1024)
-                .ensure_one()
-                .sub(BinaryMatcher::address(thunk_address).vtable_calls())
-                .filter(|call| {
-                    call.vptr_byte_offset == 0
-                        && call.object_instance_origin == ValueOrigin::EntryRegister(Register::RCX)
-                })
-                .resolve(ctx)
-                .await
+            let mut results = std::collections::HashMap::new();
+            for (thunk, image_address) in thunks {
+                results.insert(thunk, receiver_slots(ctx, image_address).await);
+            }
+            results
         })
     })
-    .map_err(|error| error.to_string())?;
+}
+
+pub(crate) async fn receiver_slots(ctx: &AsyncContext<'_>, thunk_address: u64) -> Result<Vec<usize>, String> {
+    // vtable_calls emits this function's callsites in instruction-address order.
+    let calls = BinaryMatcher::address(thunk_address)
+        .root_functions()
+        .filter(|root| root.start == thunk_address && root.size() <= 16 * 1024)
+        .ensure_one()
+        .sub(BinaryMatcher::address(thunk_address).vtable_calls())
+        .filter(|call| {
+            call.vptr_byte_offset == 0 && call.object_instance_origin == ValueOrigin::EntryRegister(Register::RCX)
+        })
+        .resolve(ctx)
+        .await
+        .map_err(|error| error.to_string())?;
     Ok(calls.iter().map(|call| call.slot_byte_offset).collect())
 }
 
@@ -115,6 +137,14 @@ mod tests {
         }
         bytes.push(0xc3);
         bytes
+    }
+
+    #[test]
+    fn batch_keeps_an_invalid_root_from_masking_a_valid_result() {
+        let bytes = wrapper(&[24]);
+        let results = discover_receiver_slots(&fixture(&bytes), [(0x9000, 0x1000), (0x9001, 0x1001)].into());
+        assert_eq!(results[&0x9000], Ok(vec![24]));
+        assert!(results[&0x9001].is_err());
     }
 
     #[test]

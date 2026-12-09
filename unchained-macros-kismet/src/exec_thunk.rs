@@ -174,6 +174,16 @@ fn candidate(
     target.ok_or_else(|| "No direct native body after parameter handling; inlined thunks are unsupported".into())
 }
 
+pub(super) unsafe fn image_address(context: &crate::KismetContext, thunk: usize) -> Result<u64, String> {
+    let base = context.environment.module_base;
+    unsafe { extent(thunk, base)? };
+    let image = context.game_image()?;
+    thunk
+        .checked_sub(base)
+        .and_then(|rva| image.base_address.checked_add(rva as u64))
+        .ok_or_else(|| "Invalid reflected thunk address".into())
+}
+
 /// Resolve virtual calls by tracing the receiver; no VM frame or step addresses are needed.
 pub(crate) unsafe fn virtual_target(
     context: &crate::KismetContext,
@@ -182,29 +192,25 @@ pub(crate) unsafe fn virtual_target(
     validated: Option<bool>,
 ) -> Result<usize, String> {
     let env = context.environment;
-    // Verify the live entry belongs to this module before converting it to an image address.
-    unsafe { extent(thunk, env.module_base)? };
-    let image = context
-        .image
-        .get_or_init(|| {
-            patternsleuth::process::internal::read_image()
-                .map_err(|error| format!("Could not read the game image: {error}"))
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
-    // Reflection gives a relocated process pointer. PatternSleuth uses the PE's image base.
-    let start = thunk
-        .checked_sub(env.module_base)
-        .and_then(|rva| image.base_address.checked_add(rva as u64))
-        .ok_or("Invalid reflected thunk address")?;
+    let standalone;
+    let slots = if let Some(result) = context.receiver_slots.get(&thunk) {
+        result.as_ref().map_err(Clone::clone)?
+    } else {
+        // Direct resolver callers do not run the inventory batch.
+        let address = unsafe { image_address(context, thunk)? };
+        standalone = patternsleuth::resolvers::eval(context.game_image()?, |ctx| {
+            Box::pin(crate::rpc::discover::receiver_slots(ctx, address))
+        })?;
+        &standalone
+    };
     let slot = match validated {
-        None => RpcImplementation::discover_rpc_implementation(image, start)?.implementation,
+        None => RpcImplementation::from_slots(slots)?.implementation,
         Some(validator) => {
-            let slots = ValidatedRpcImplementation::discover_validated_rpc_implementation(image, start)?;
+            let pair = ValidatedRpcImplementation::from_slots(slots)?;
             if validator {
-                slots.validator
+                pair.validator
             } else {
-                slots.implementation
+                pair.implementation
             }
         }
     };
