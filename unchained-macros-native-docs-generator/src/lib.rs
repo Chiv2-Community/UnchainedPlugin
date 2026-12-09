@@ -343,11 +343,30 @@ struct RpcPipeline {
     notes: String,
 }
 
+fn atx_heading(line: &str) -> Option<(&str, &str)> {
+    let heading = line.trim_start_matches(' ');
+    if line.len() - heading.len() > 3 {
+        return None;
+    }
+    let (marker, title) = heading.split_at(heading.bytes().take_while(|&b| b == b'#').count());
+    if !(1..=6).contains(&marker.len()) || !title.starts_with([' ', '\t']) {
+        return None;
+    }
+    let title = title.trim();
+    let before_hashes = title.trim_end_matches('#');
+    let title = if before_hashes.ends_with([' ', '\t']) {
+        before_hashes.trim_end()
+    } else {
+        title
+    };
+    Some((marker, title))
+}
+
 impl RpcPipeline {
     fn render(&self, sources: &mut cpp::SourceIndex, watches: &mut BTreeSet<PathBuf>) -> Result<String> {
         let sender = &self.members[0];
         let mut docs = format!("{}::{sender} RPC Pipeline", self.owner);
-        let mut notes = vec![Vec::new(); self.members.len()];
+        let mut sections = vec![("#", Vec::new()); self.members.len()];
         let mut section = 0;
         let mut fence = None;
         for line in self.notes.lines() {
@@ -364,18 +383,18 @@ impl RpcPipeline {
                 }
             }
             if fence.is_none() {
-                if let Some(index) = line
-                    .strip_prefix("# ")
-                    .and_then(|heading| self.members.iter().position(|m| m == heading.trim()))
-                {
-                    section = index;
-                    continue;
+                if let Some((marker, title)) = atx_heading(line) {
+                    if let Some(index) = self.members.iter().position(|member| member == title) {
+                        section = index;
+                        sections[index].0 = marker;
+                        continue;
+                    }
                 }
             }
-            notes[section].push(line);
+            sections[section].1.push(line);
         }
         let mut missing = Vec::new();
-        for (member, notes) in self.members.iter().zip(notes) {
+        for (member, (marker, notes)) in self.members.iter().zip(sections) {
             let target = format!("{}::{member}", self.owner);
             let source = self.source.as_ref();
             let original = native_implementation(source, &target, false, watches, sources, None).or_else(|| {
@@ -396,7 +415,7 @@ impl RpcPipeline {
                     .map(|s| s.url.clone())
             };
             let heading = url.map_or_else(|| target.clone(), |url| linked(&target, &url));
-            docs.push_str(&format!("\n\n# {heading}"));
+            docs.push_str(&format!("\n\n{marker} {heading}"));
             let notes = notes.join("\n");
             if !notes.trim().is_empty() {
                 docs.push_str(&format!("\n\n{}", notes.trim()));
@@ -1053,11 +1072,11 @@ mod tests {
 impl Controller {
     /// # Message
     /// Send the request.
-    /// # execMessage
+    /// ### execMessage
     /// Unpack the arguments.
-    /// # Message_Validate
+    /// ###### Message_Validate ######
     /// Check the arguments.
-    /// # Message_Implementation
+    /// ## Message_Implementation
     /// Apply the request.
     #[kismet_rpc(with_validation = true)]
     pub unsafe fn Message(self: *mut Self, value: i32) -> () {}
@@ -1088,8 +1107,11 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
                 "pub unsafe fn {name}(self: *mut Self, value: i32) -> {output};"
             )));
         }
-        let sections: Vec<_> = sender.split("\n\n# ").skip(1).collect();
+        let sections: Vec<_> = sender.split("\n\n#").skip(1).collect();
         assert_eq!(sections.len(), 4);
+        for (section, remaining_marker) in sections.iter().zip([" ", "##### ", "# ", "## "]) {
+            assert!(section.starts_with(remaining_marker), "{section}");
+        }
         let header = root.join("Public/Controller.h");
         let cpp = root.join("Controller.gen.cpp");
         for (section, path, line) in [(0, &header, 2), (2, &cpp, 2), (3, &cpp, 1)] {
