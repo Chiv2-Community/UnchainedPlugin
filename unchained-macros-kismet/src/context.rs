@@ -35,6 +35,7 @@ impl KismetContext {
     }
 
     /// Discover virtual slots together before publishing the selected reflected bindings.
+    /// Discovery requires the configured module to be the process executable.
     /// # Safety
     /// Run on the game thread with native callers quiescent, after reflection is ready.
     pub unsafe fn initialize_reflected_bindings<S: unchained_macros_core::Selector>(
@@ -63,8 +64,8 @@ impl KismetContext {
                 let image = match &mut image {
                     Some(image) => image,
                     None => image.insert(
-                        patternsleuth::process::internal::read_image()
-                            .map_err(|e| format!("{}: could not read the game image: {e}", binding.name()))?,
+                        read_discovery_image(self.environment.module_base)
+                            .map_err(|e| format!("{}: {e}", binding.name()))?,
                     ),
                 };
                 let address = unsafe { self.resolve_thunk_address(thunk, image.base_address) }
@@ -175,6 +176,16 @@ impl KismetContext {
     }
 }
 
+fn read_discovery_image(module_base: usize) -> Result<patternsleuth::image::Image<'static>, String> {
+    // PatternSleuth reads the main executable and reports its preferred PE base.
+    let executable = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None) }
+        .map_err(|e| format!("could not find the main executable: {e}"))?;
+    if module_base != executable.0 as usize {
+        return Err("virtual slot discovery requires the main executable module".into());
+    }
+    patternsleuth::process::internal::read_image().map_err(|e| format!("could not read the game image: {e}"))
+}
+
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64"))]
 mod tests {
     use super::*;
@@ -210,6 +221,16 @@ mod tests {
             assert_eq!(slot, 8);
             Ok(self.0)
         }
+    }
+
+    #[test]
+    fn discovery_rejects_a_loaded_dll() {
+        let dll = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(windows::core::w!("kernel32.dll")) }
+            .unwrap();
+        assert_eq!(
+            read_discovery_image(dll.0 as usize).err().as_deref(),
+            Some("virtual slot discovery requires the main executable module")
+        );
     }
 
     #[test]
