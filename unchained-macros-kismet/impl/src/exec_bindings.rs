@@ -51,8 +51,15 @@ pub fn expand_method(
 ) -> syn::Result<(Vec<syn::ImplItem>, Tokens)> {
     let signature = &method.sig;
 
-    unchained_macros_support::validate_native_declaration(signature)?;
-    if !signature.generics.params.is_empty() || !method.block.stmts.is_empty() {
+    if signature.unsafety.is_none()
+        || signature.abi.is_some()
+        || signature.asyncness.is_some()
+        || signature.constness.is_some()
+        || signature.variadic.is_some()
+        || !signature.generics.params.is_empty()
+        || signature.generics.where_clause.is_some()
+        || !method.block.stmts.is_empty()
+    {
         return Err(syn::Error::new_spanned(
             method,
             "use an empty unsafe non-generic exec declaration without an ABI",

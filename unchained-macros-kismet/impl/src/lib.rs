@@ -4,8 +4,6 @@ use quote::{format_ident, quote};
 use std::collections::HashSet;
 use syn::{Ident, ImplItem, ImplItemFn, ItemImpl, LitStr, Type};
 
-use unchained_macros_support::{associated_names, cfg_attributes, is_binding_attribute, validate_inherent_impl};
-
 mod exec_bindings;
 mod rpc;
 
@@ -16,6 +14,12 @@ pub fn kismet_runtime_bindings(args: TokenStream, item: TokenStream) -> TokenStr
     expand(args.into(), item.into())
         .unwrap_or_else(|error| error.to_compile_error())
         .into()
+}
+
+fn cfg_attributes(attributes: &[syn::Attribute]) -> impl Iterator<Item = &syn::Attribute> {
+    attributes
+        .iter()
+        .filter(|attribute| attribute.path().is_ident("cfg") || attribute.path().is_ident("cfg_attr"))
 }
 
 fn class_path(args: Tokens) -> syn::Result<(syn::LitStr, Tokens)> {
@@ -48,8 +52,6 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
 
     let mut implementation: ItemImpl = syn::parse2(item)?;
 
-    validate_inherent_impl(&implementation, "kismet_runtime_bindings")?;
-
     let Type::Path(ty) = implementation.self_ty.as_ref() else {
         return Err(syn::Error::new_spanned(
             &implementation.self_ty,
@@ -65,7 +67,15 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         class,
         owner: &owner,
         filter: &filter,
-        names: associated_names(&implementation),
+        names: implementation
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                ImplItem::Fn(method) => Some(method.sig.ident.to_string()),
+                ImplItem::Const(item) => Some(item.ident.to_string()),
+                _ => None,
+            })
+            .collect(),
         items: Vec::new(),
         declarations: Vec::new(),
     };
@@ -166,7 +176,12 @@ struct Bindings<'a> {
 
 impl Bindings<'_> {
     fn expand_method(&mut self, mut method: ImplItemFn) -> syn::Result<()> {
-        if method.attrs.iter().any(is_binding_attribute) {
+        if method.attrs.iter().any(|attr| {
+            attr.path()
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "bind_resolved_func")
+        }) {
             return Err(syn::Error::new_spanned(
                 method,
                 "Kismet methods cannot also declare an address binding",
