@@ -40,7 +40,7 @@ async fn resolve_receiver_slots(ctx: &AsyncContext<'_>, thunk_address: u64) -> R
     // vtable_calls emits this function's callsites in instruction-address order.
     let calls = BinaryMatcher::address(thunk_address)
         .root_functions()
-        .filter(|root| root.start == thunk_address && root.size() <= 16 * 1024)
+        .filter(|root| root.start == thunk_address)
         .ensure_one()
         .sub(BinaryMatcher::address(thunk_address).vtable_calls())
         .filter(|call| {
