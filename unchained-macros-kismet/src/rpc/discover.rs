@@ -16,7 +16,8 @@
 //! Results are **byte offsets in the receiver's primary vtable**, not function addresses.
 //! The runtime resolver reads the selected slot from the class default object's vtable.
 
-use iced_x86::{FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
+use binary_bloodhound::{ValueOrigin, VtableCallTracker};
+use iced_x86::{FlowControl, Instruction, InstructionInfoFactory, Mnemonic, Register};
 use std::ops::Range;
 
 /// The single receiver dispatch in an RPC without validation.
@@ -59,90 +60,31 @@ impl ValidatedRpcImplementation {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Value {
-    Unknown,
-    Context,
-    PrimaryTable,
-}
-
 type CallSite = (u64, usize);
+const CONTROLLER: ValueOrigin = ValueOrigin::EntryRegister(Register::RCX);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 struct State {
-    registers: [Value; 16],
+    tracker: VtableCallTracker,
     phase: Phase,
 }
 
 impl State {
-    fn value(&self, register: Register) -> Value {
-        if register.is_gpr64() {
-            self.registers[register.number()]
-        } else {
-            Value::Unknown
-        }
+    // Only the original controller and its primary table affect RPC classification.
+    // Paths may compute unrelated temporaries (including call returns) differently.
+    fn controller_fact(&self, register: Register) -> Option<&ValueOrigin> {
+        self.tracker.origin(register).filter(|origin| match origin {
+            ValueOrigin::FieldLoad { base, byte_offset: 0 } => **base == CONTROLLER,
+            origin => **origin == CONTROLLER,
+        })
     }
 
-    fn call(&mut self, op: &Instruction) -> Result<Option<CallSite>, String> {
-        let call = if op.flow_control() == FlowControl::IndirectCall && self.value(Register::RCX) == Value::Context {
-            let offset = op.memory_displacement64();
-            if self.phase == Phase::Done
-                || op.op0_kind() != OpKind::Memory
-                || self.value(op.memory_base()) != Value::PrimaryTable
-                || op.memory_index() != Register::None
-                || op.segment_prefix() != Register::None
-                || offset > i32::MAX as u64
-                || offset % 8 != 0
-            {
-                return Err("Unsupported or ambiguous context dispatch".into());
-            }
-            Some((op.ip(), offset as usize))
-        } else if self.phase != Phase::Done && op.flow_control() == FlowControl::IndirectCall {
-            return Err("Unexpected call before context dispatch".into());
-        } else {
-            None
-        };
-        for register in [
-            Register::RAX,
-            Register::RCX,
-            Register::RDX,
-            Register::R8,
-            Register::R9,
-            Register::R10,
-            Register::R11,
-        ] {
-            self.registers[register.number()] = Value::Unknown;
-        }
-        Ok(call)
-    }
-
-    fn update(&mut self, op: &Instruction, factory: &mut InstructionInfoFactory) {
-        let value = match (op.mnemonic(), op.op1_kind()) {
-            (Mnemonic::Mov, OpKind::Register) => self.value(op.op1_register()),
-            (Mnemonic::Mov, OpKind::Memory)
-                if self.value(op.memory_base()) == Value::Context
-                    && op.memory_index() == Register::None
-                    && op.memory_displacement64() == 0
-                    && op.segment_prefix() == Register::None =>
-            {
-                Value::PrimaryTable
-            }
-            _ => Value::Unknown,
-        };
-        for used in factory.info(op).used_registers() {
-            let register = used.register().full_register();
-            if register.is_gpr64()
-                && matches!(
-                    used.access(),
-                    OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
-                )
-            {
-                self.registers[register.number()] = Value::Unknown;
-            }
-        }
-        if op.mnemonic() == Mnemonic::Mov && op.op0_kind() == OpKind::Register && op.op0_register().is_gpr64() {
-            self.registers[op.op0_register().number()] = value;
-        }
+    fn agrees_with(&self, other: &Self) -> bool {
+        self.phase == other.phase
+            && Register::values()
+                .skip(Register::RAX as usize)
+                .take(16)
+                .all(|reg| self.controller_fact(reg) == other.controller_fact(reg))
     }
 }
 
@@ -207,9 +149,10 @@ impl DispatchWalk {
         if !self.code.contains(&ip) {
             return Err("Virtual exec path leaves the function".into());
         }
-        if self.incoming.insert(ip, state).is_some_and(|prior| prior != state) {
+        if self.incoming.get(&ip).is_some_and(|prior| !prior.agrees_with(&state)) {
             return Err("Inconsistent receiver or dispatch across exec paths".into());
         }
+        self.incoming.insert(ip, state);
         Ok(())
     }
 
@@ -227,7 +170,9 @@ impl DispatchWalk {
         {
             return Err("Backward virtual exec branch".into());
         }
-        let mut state = *self.incoming.get(&op.ip()).ok_or("Unexpected exec path")?;
+        let mut state = self.incoming.get(&op.ip()).ok_or("Unexpected exec path")?.clone();
+        let controller = state.tracker.origin(Register::RCX) == Some(&CONTROLLER);
+        let call = state.tracker.observe(op, &mut self.registers);
         match state.phase {
             Phase::TestVerdict => {
                 if op.mnemonic() != Mnemonic::Test
@@ -244,7 +189,13 @@ impl DispatchWalk {
                     Mnemonic::Jne => Phase::Accepted,
                     _ => return Err("Expected branch on validator's bool result".into()),
                 };
-                self.edge(op.near_branch_target(), State { phase: taken, ..state })?;
+                self.edge(
+                    op.near_branch_target(),
+                    State {
+                        phase: taken,
+                        ..state.clone()
+                    },
+                )?;
                 state.phase = if taken == Phase::Done {
                     Phase::Accepted
                 } else {
@@ -255,7 +206,15 @@ impl DispatchWalk {
                 FlowControl::Return if state.phase == Phase::Done => return Ok(()),
                 FlowControl::Return => return Err("Path returns without required context dispatch".into()),
                 FlowControl::Call | FlowControl::IndirectCall => {
-                    if let Some(site) = state.call(op)? {
+                    if op.flow_control() == FlowControl::IndirectCall && controller {
+                        let call = call
+                            .filter(|call| {
+                                call.vptr_byte_offset == 0
+                                    && call.object_instance_origin == CONTROLLER
+                                    && state.phase != Phase::Done
+                            })
+                            .ok_or("Unsupported or ambiguous context dispatch")?;
+                        let site = (call.site.0, call.slot_byte_offset);
                         let slot = if self.validated && state.phase == Phase::FirstCall {
                             state.phase = Phase::TestVerdict;
                             &mut self.slots.validator
@@ -266,12 +225,13 @@ impl DispatchWalk {
                         if slot.replace(site).is_some_and(|prior| prior != site) {
                             return Err("Paths select different virtual calls".into());
                         }
+                    } else if op.flow_control() == FlowControl::IndirectCall && state.phase != Phase::Done {
+                        return Err("Unexpected call before context dispatch".into());
                     }
                 }
-                FlowControl::Next => state.update(op, &mut self.registers),
+                FlowControl::Next => (),
                 FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch => {
-                    state.update(op, &mut self.registers);
-                    self.edge(op.near_branch_target(), state)?;
+                    self.edge(op.near_branch_target(), state.clone())?;
                     if op.flow_control() == FlowControl::UnconditionalBranch {
                         return Ok(());
                     }
@@ -288,11 +248,10 @@ fn discover_slots(bytes: &[u8], thunk: usize, validated: bool) -> Result<Slots, 
     use patternsleuth::resolvers::ResolveError;
     let start = thunk as u64;
     let image = function_image(bytes, start)?;
-    let mut entry = State {
-        registers: [Value::Unknown; 16],
+    let entry = State {
+        tracker: VtableCallTracker::default(),
         phase: Phase::FirstCall,
     };
-    entry.registers[Register::RCX.number()] = Value::Context;
     let analysis = std::sync::Mutex::new(DispatchWalk {
         code: start..start + bytes.len() as u64,
         decoded_bytes: vec![false; bytes.len()],

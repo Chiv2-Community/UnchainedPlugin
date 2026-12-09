@@ -328,7 +328,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 [[package]]
 name = "binary_bloodhound"
 version = "0.1.0"
-source = "git+https://github.com/Jacoby6000/binarybloodhound?rev=4f188fd5dec3d8310351b3dab33d29c74e0ac799#4f188fd5dec3d8310351b3dab33d29c74e0ac799"
+source = "git+https://github.com/Jacoby6000/binarybloodhound?rev=17fccd618bf7e88e9f05b43298e6196eb69dbda9#17fccd618bf7e88e9f05b43298e6196eb69dbda9"
 dependencies = [
  "futures",
  "iced-x86",

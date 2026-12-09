@@ -86,9 +86,9 @@ For a context-object virtual call, use `#[kismet_virtual]` to discover
 the slot from the reflected thunk. Discovery follows forward branches and
 uses BinaryBloodhound’s `walk_disassembly` to check instruction boundaries
 and trace receiver dispatch in one pass. The only code in the PatternSleuth
-image is the unwind-bounded thunk. The visitor tracks the Windows x64 `this` register
-across copies and calls without identifying frame-step functions or counting
-unpacked arguments.
+image is the unwind-bounded thunk. BinaryBloodhound’s `VtableCallTracker` supplies
+the callsite, slot offset and object origin. Kismet accepts primary-table calls on
+the original receiver and checks the validation branch without counting VM arguments.
 All returning paths must agree on one call through the receiver’s primary
 vtable. Unsupported shapes, including multiple calls on the receiver, fail ordinary virtual
 discovery. For validated RPCs use `#[kismet_rpc(with_validation = true)]` below.
