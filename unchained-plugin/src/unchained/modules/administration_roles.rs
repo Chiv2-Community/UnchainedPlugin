@@ -1,83 +1,104 @@
-//! Role command dispatch and authorization.
-use super::administration::RoleCommand;
-use crate::unchained::features::{
-    administration::permissions::{self, Permissions},
-    tokio_runtime::TOKIO_RUNTIME,
+//! Host role edits dispatched by the shared command framework.
+use crate::unchained::{
+    commands::Command,
+    events::models::{ActorIdentity, CommandRequest},
+    features::{
+        administration::permissions::{self, Permissions},
+        tokio_runtime::TOKIO_RUNTIME,
+    },
 };
+use async_trait::async_trait;
 use clap::Parser;
+use unchained_plugin_proc_macros::game_command;
 
-pub(crate) enum RoleActor {
-    #[cfg(any(feature = "cli_commands", feature = "rcon_commands", test))]
-    ServerConsole,
-    VerifiedPlayer(String),
+static QUEUE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+
+#[game_command(input = [chat, console], role = "superadmin", name = "add-role", about = "Grant a role to a PlayFab account")]
+#[derive(Parser)]
+pub(crate) struct AddRoleArgs {
+    role: String,
+    playfabid: String,
 }
 
-impl RoleCommand {
-    pub(crate) fn authorized(&self, grants: &Permissions, actor: &RoleActor) -> bool {
-        match actor {
-            #[cfg(any(feature = "cli_commands", feature = "rcon_commands", test))]
-            RoleActor::ServerConsole => true,
-            RoleActor::VerifiedPlayer(id) => self
-                .required_role()
-                .is_some_and(|role| grants.effective_roles(id).contains(role)),
-        }
-    }
+#[game_command(input = [chat, console], role = "superadmin", name = "remove-role", about = "Remove a role from a PlayFab account")]
+#[derive(Parser)]
+pub(crate) struct RemoveRoleArgs {
+    role: String,
+    playfabid: String,
+}
 
-    pub(crate) fn apply(self, grants: &mut Permissions, actor: &RoleActor) -> Result<(), String> {
-        if !self.authorized(grants, actor) {
-            return Err(format!(
-                "This command requires the {} role",
-                self.required_role().unwrap_or("declared")
-            ));
-        }
-        match self {
-            Self::Add { role, playfabid } => grants.set_role(&playfabid, &role, true),
-            Self::Remove { role, playfabid } => grants.set_role(&playfabid, &role, false),
-        }
+pub(crate) struct AddRole;
+pub(crate) struct RemoveRole;
+
+#[async_trait]
+impl Command<AddRoleArgs> for AddRole {
+    async fn execute(&self, args: AddRoleArgs, request: &CommandRequest) {
+        queue_edit(request, args.playfabid, args.role, true);
     }
 }
 
-/// Resolve the caller from verified player state, never from chat text.
-pub(crate) fn handle_chat(message: &str, verified_account: impl FnOnce() -> Option<String>) -> bool {
-    let Some(line) = message.strip_prefix('!').filter(|line| is_role_command(line)) else {
-        return false;
+#[async_trait]
+impl Command<RemoveRoleArgs> for RemoveRole {
+    async fn execute(&self, args: RemoveRoleArgs, request: &CommandRequest) {
+        queue_edit(request, args.playfabid, args.role, false);
+    }
+}
+
+pub(crate) fn is_role_command(name: &str) -> bool {
+    name.eq_ignore_ascii_case("add-role") || name.eq_ignore_ascii_case("remove-role")
+}
+
+/// Recheck under the file lock: another edit may have revoked the actor since RPC validation.
+pub(crate) fn apply_edit(
+    grants: &mut Permissions,
+    actor: Option<&str>,
+    target: &str,
+    role: &str,
+    add: bool,
+) -> Result<(), String> {
+    if actor.is_some_and(|id| !grants.effective_roles(id).contains("superadmin")) {
+        return Err("Role updates require superadmin".into());
+    }
+    grants.set_role(target, role, add)
+}
+
+fn queue_edit(request: &CommandRequest, target: String, role: String, add: bool) {
+    let actor = match &request.actor.identity {
+        ActorIdentity::ServerConsole => None,
+        ActorIdentity::AuthorizedRpcPlayer {
+            verified_account: Some(account),
+            ..
+        } => Some(account.clone()),
+        _ => return,
     };
-    if let Some(actor) = verified_account() {
-        dispatch(line, RoleActor::VerifiedPlayer(actor));
-    }
-    true
-}
-
-#[cfg(any(feature = "cli_commands", feature = "rcon_commands"))]
-pub(crate) fn handle_server_console(line: &str) -> bool {
-    if !is_role_command(line) {
-        return false;
-    }
-    dispatch(line, RoleActor::ServerConsole);
-    true
-}
-
-fn is_role_command(line: &str) -> bool {
-    line.split_whitespace().next().is_some_and(RoleCommand::recognizes)
-}
-
-fn dispatch(line: &str, actor: RoleActor) {
-    let command = shlex::split(line)
-        .and_then(|args| RoleCommand::try_parse_from(std::iter::once("roles".to_owned()).chain(args)).ok());
-    let Some(command) = command else { return };
-    if !permissions::snapshot().is_some_and(|grants| command.authorized(&grants, &actor)) {
+    let Ok(permit) = QUEUE.try_acquire() else {
+        swarn!("Role update queue is full");
         return;
-    }
-    // Bound outstanding updates without stalling the game thread.
-    static QUEUE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
-    if let Ok(permit) = QUEUE.try_acquire() {
-        TOKIO_RUNTIME.spawn_blocking(move || {
-            let _permit = permit;
-            if let Err(error) = permissions::edit(|grants| command.apply(grants, &actor)) {
-                swarn!("Role update failed: {error}");
-            } else {
-                sinfo!("Permissions file updated");
-            }
-        });
+    };
+    TOKIO_RUNTIME.spawn_blocking(move || {
+        let _permit = permit;
+        if let Err(error) = permissions::edit(|grants| apply_edit(grants, actor.as_deref(), &target, &role, add)) {
+            swarn!("Role update failed: {error}");
+        } else {
+            sinfo!("Permissions file updated");
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::unchained::commands::{CommandHandler, ErasedCommand, RpcRole};
+
+    #[test]
+    fn both_commands_require_superadmin_and_accept_chat_and_console() {
+        let add = CommandHandler::new(AddRole);
+        let remove = CommandHandler::new(RemoveRole);
+        for handler in [&add as &dyn ErasedCommand, &remove] {
+            let declaration = handler.declaration().unwrap();
+            assert_eq!(declaration.rpc, Some(RpcRole::Required("superadmin")));
+            assert!(declaration.sources.chat && declaration.sources.console && declaration.sources.server_console);
+            assert!(!declaration.sources.discord);
+        }
     }
 }

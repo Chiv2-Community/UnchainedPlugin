@@ -38,8 +38,9 @@ when checking role commands.
 
 Players with the effective `superadmin` role can use
 `!add-role <role-name> <playfabid>` and `!remove-role <role-name> <playfabid>`
-in game chat. By default, `dev` inherits `superadmin`. These commands are not
-broadcast.
+in all-chat, or the same commands without `!` in the client console. Both routes
+use native server authorization. By default, `dev` inherits `superadmin`. Role
+commands in chat are not broadcast.
 
 Server console and RCON can run `add-role` and `remove-role` without the `!`
 prefix or a player role. Use either to seed the first privileged account.

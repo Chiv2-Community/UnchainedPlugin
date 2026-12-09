@@ -191,6 +191,7 @@ unsafe fn publish(controller: *mut ATBLPlayerController, line: &str, d: &Command
             actor: CommandActor {
                 identity: ActorIdentity::AuthorizedRpcPlayer {
                     player_id: player.base.player_id as u64,
+                    verified_account: crate::unchained::runtime_modifications::hosting::permissions::tracked_account(player),
                     command_type: (d.args)(),
                 },
                 permissions: ActorPermissions { flags },

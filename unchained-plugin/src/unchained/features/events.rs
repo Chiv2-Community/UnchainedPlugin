@@ -98,6 +98,12 @@ pub async fn initialize_subscribers() {
         command_subscriber.register(SayCommand::new(broadcast_message_publisher));
         command_subscriber.register(DumpModsCommand);
         command_subscriber.register(GameInfoCommand);
+        #[cfg(feature = "server_registration")]
+        {
+            use crate::unchained::modules::administration_roles::{AddRole, RemoveRole};
+            command_subscriber.register(AddRole);
+            command_subscriber.register(RemoveRole);
+        }
         command_subscriber.register(ListModsCommand);
         command_subscriber.register(ListModMapsCommand);
     }

@@ -48,15 +48,7 @@ pub(crate) unsafe fn broadcast_chat_detour(
     if let Some(player) =
         unsafe { AActor::from_ptr(sender).and_then(|actor| actor_player_state(actor)) }
     {
-        #[cfg(feature = "server_registration")]
-        if crate::unchained::tools::hook_globals::cli_args().is_server()
-            && (unsafe { message.as_ref() })
-                .and_then(|text| text.copy_to_string_bounded(512).ok())
-                .is_some_and(|text| crate::unchained::runtime_modifications::hosting::permissions::handle_chat(player, &text))
-        {
-            return;
-        }
-        capture_chat(player, message, chat_type);
+        if capture_chat(player, message, chat_type) { return; }
     }
     unsafe {
         this.BroadcastChat(sender, message, chat_type, override_color);
@@ -110,25 +102,35 @@ pub(crate) unsafe fn actor_player_state(sender: &AActor) -> Option<&ATBLPlayerSt
     }
 }
 
-pub(crate) fn capture_chat(player: &ATBLPlayerState, message: *const FString, chat_type: u32) {
+/// Returns true when a private command should be withheld from the native broadcast.
+pub(crate) fn capture_chat(player: &ATBLPlayerState, message: *const FString, chat_type: u32) -> bool {
     let Some(message) = (unsafe { message.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
-        return;
+        return false;
     };
     let Some(chat_type) = u8::try_from(chat_type)
         .ok()
         .and_then(|value| EChatType::try_from(value).ok())
     else {
         swarn!("Invalid native chat type: {chat_type}");
-        return;
+        return false;
     };
+    #[cfg(feature = "server_registration")]
+    let private = crate::unchained::tools::hook_globals::cli_args().is_server()
+        && message.strip_prefix('!').and_then(|line| line.split_whitespace().next())
+            .is_some_and(crate::unchained::modules::administration_roles::is_role_command);
     let Ok(sender) = player.base.player_name_private.copy_to_string() else {
-        return;
+        #[cfg(feature = "server_registration")]
+        return private;
+        #[cfg(not(feature = "server_registration"))]
+        return false;
     };
     let command = player_command_event(&sender, &message, chat_type);
     #[cfg(feature = "server_registration")]
     let command = command.filter(|_| {
         !crate::unchained::runtime_modifications::commands::rpc::handle_chat(player, message.strip_prefix('!').unwrap_or(&message), has_authority())
     });
+    #[cfg(feature = "server_registration")]
+    if private { return true; }
     EVENT_SYSTEM
         .game_event_publisher
         .publish(GameEvent::GameChatMessageEvent(GameChatMessage {
@@ -142,6 +144,7 @@ pub(crate) fn capture_chat(player: &ATBLPlayerState, message: *const FString, ch
     if let Some(event) = command {
         EVENT_SYSTEM.game_event_publisher.publish(event);
     }
+    false
 }
 
 fn player_command_event(sender: &str, message: &str, chat_type: EChatType) -> Option<GameEvent> {

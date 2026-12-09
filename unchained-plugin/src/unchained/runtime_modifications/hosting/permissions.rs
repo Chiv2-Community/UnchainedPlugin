@@ -14,7 +14,7 @@ thread_local! {
     static APPLIED: RefCell<Option<Arc<Permissions>>> = const { RefCell::new(None) };
 }
 
-fn tracked_account(player: *const ATBLPlayerState) -> Option<String> {
+pub(crate) fn tracked_account(player: *const ATBLPlayerState) -> Option<String> {
     let objects = unsafe { &*GUObjectArray.read() };
     PLAYERS.with_borrow(|players| {
         players.iter().find_map(|(weak, id)| {
@@ -92,8 +92,4 @@ pub(crate) fn apply_reload() {
             true
         })
     });
-}
-
-pub(crate) fn handle_chat(player: &ATBLPlayerState, message: &str) -> bool {
-    crate::unchained::modules::administration_roles::handle_chat(message, || tracked_account(player))
 }

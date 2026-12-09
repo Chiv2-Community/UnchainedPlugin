@@ -183,13 +183,6 @@ pub fn spawn_cli_handler() {
         let is_server = crate::cli_args().is_server();
         let source = if is_server { CommandSource::ServerConsole } else { CommandSource::ClientConsole };
         while input_source.read_line(&mut buffer).is_ok_and(|count| count != 0) {
-            #[cfg(feature = "server_registration")]
-            if crate::cli_args().is_server()
-                && crate::unchained::modules::administration_roles::handle_server_console(&buffer)
-            {
-                buffer.clear();
-                continue;
-            }
             let line = buffer.trim();
             if !is_server {
                 #[cfg(feature = "server_registration")]

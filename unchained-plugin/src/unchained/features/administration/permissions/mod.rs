@@ -274,32 +274,26 @@ pub(crate) fn snapshot() -> Option<Arc<Permissions>> {
 }
 
 #[cfg(test)]
-use crate::unchained::modules::{administration::RoleCommand, administration_roles::RoleActor};
-#[cfg(test)]
-use clap::Parser;
-
-#[cfg(test)]
-fn update(path: &Path, actor: &RoleActor, command: RoleCommand) -> Result<(), String> {
-    edit_at(path, |grants| command.apply(grants, actor))
+fn update(path: &Path, actor: Option<&str>, target: &str, role: &str, add: bool) -> Result<(), String> {
+    edit_at(path, |grants| crate::unchained::modules::administration_roles::apply_edit(grants, actor, target, role, add))
 }
+
 #[cfg(test)]
 #[test]
 fn updates_authorize_against_the_locked_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("permissions.json");
     fs::write(&path, r#"{"abc":["superadmin"],"def":["admin"],"fed":["dev"]}"#).unwrap();
-    let player = |id: &str| RoleActor::VerifiedPlayer(id.to_owned());
-    let add = || RoleCommand::try_parse_from(["roles", "add-role", "limitedadmin", "A1"]).unwrap();
-    assert!(update(&path, &player("DEF"), add()).is_err());
+    let add = |actor| update(&path, Some(actor), "A1", "limitedadmin", true);
+    assert!(add("DEF").is_err());
     let lock = File::create(dir.path().join("permissions.json.lock")).unwrap();
     lock.lock().unwrap();
-    assert!(update(&path, &player("ABC"), add()).is_err());
+    assert!(add("ABC").is_err());
     drop(lock);
-    update(&path, &player("FED"), add()).unwrap();
+    add("FED").unwrap();
     assert!(read(&path).unwrap().0.user_roles["A1"].contains("limitedadmin"));
-    let remove = RoleCommand::try_parse_from(["roles", "remove-role", "superadmin", "ABC"]).unwrap();
-    update(&path, &player("ABC"), remove).unwrap();
-    assert!(update(&path, &player("ABC"), add()).is_err());
+    update(&path, Some("ABC"), "ABC", "superadmin", false).unwrap();
+    assert!(add("ABC").is_err());
 }
 
 #[cfg(test)]
@@ -307,9 +301,7 @@ fn updates_authorize_against_the_locked_file() {
 fn server_console_can_seed_roles_without_an_existing_grant() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("permissions.json");
-    let add = RoleCommand::try_parse_from(["roles", "add-role", "superadmin", "ABC"]).unwrap();
-    assert_eq!(add.required_role(), Some("superadmin"));
-    update(&path, &RoleActor::ServerConsole, add).unwrap();
+    update(&path, None, "ABC", "superadmin", true).unwrap();
     assert!(read(&path).unwrap().0.user_roles["ABC"].contains("superadmin"));
 }
 
@@ -365,8 +357,7 @@ fn custom_inheritance_follows_chains_and_stops_at_cycles() {
         permissions.effective_roles("ABC"),
         BTreeSet::from(["owner".into(), "senior".into(), "audit".into(), "superadmin".into(),])
     );
-    let command = RoleCommand::try_parse_from(["roles", "add-role", "test", "ABC"]).unwrap();
-    assert!(command.authorized(&permissions, &RoleActor::VerifiedPlayer("ABC".into())));
+
 }
 
 #[cfg(test)]
@@ -388,8 +379,7 @@ fn role_updates_preserve_an_explicitly_empty_inheritance_map() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("permissions.json");
     fs::write(&path, r#"{"user_roles":{},"role_inheritence":{}}"#).unwrap();
-    let add = RoleCommand::try_parse_from(["roles", "add-role", "dev", "ABC"]).unwrap();
-    update(&path, &RoleActor::ServerConsole, add).unwrap();
+    update(&path, None, "ABC", "dev", true).unwrap();
     let (stored, needs_write) = read(&path).unwrap();
     assert!(!needs_write);
     assert!(stored.role_inheritence.is_empty());
