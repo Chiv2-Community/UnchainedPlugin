@@ -97,8 +97,7 @@ pub struct KismetReflectionResolver<S = ()> {
     pub owner: &'static str,
     pub member: &'static str,
     target: BindingTarget,
-    rpc_arity: Option<usize>,
-    rpc_validation: Option<bool>,
+    rpc: Option<(usize, bool)>,
     address: OnceLock<NonZeroUsize>,
     lock: Mutex<()>,
 }
@@ -128,18 +127,7 @@ impl<S> KismetReflectionResolver<S> {
 
     fn validate(&self, function: &FunctionMetadata) -> Result<u8, String> {
         let arguments = function.arguments()?;
-        if function.is_static
-            && matches!(
-                self.target,
-                BindingTarget::Discover(VirtualMethod::Implementation) | BindingTarget::Explicit(_)
-            )
-            && self.rpc_validation.is_none()
-        {
-            return Err(
-                "Static native method. Remove #[kismet_virtual] and declare it without a self parameter.".into(),
-            );
-        }
-        if let Some(expected) = self.rpc_validation {
+        if let Some((arity, expected_validation)) = self.rpc {
             if function.is_static {
                 return Err("Static native method. Remove #[kismet_rpc] and the self parameter.".into());
             }
@@ -148,7 +136,7 @@ impl<S> KismetReflectionResolver<S> {
                 NetworkRole::InvalidDirection => return Err("Expected exactly one RPC direction. Use #[runtime_bindings] and #[bind_resolved_func] with a resolver for this function.".into()),
                 NetworkRole::Rpc { with_validation } => with_validation,
             };
-            if expected != with_validation {
+            if expected_validation != with_validation {
                 let attribute = if with_validation {
                     "#[kismet_rpc(with_validation = true)]"
                 } else {
@@ -158,8 +146,6 @@ impl<S> KismetReflectionResolver<S> {
                     "RPC declaration disagrees with FUNC_NetValidate. Use {attribute}."
                 ));
             }
-        }
-        if let Some(arity) = self.rpc_arity {
             if function.return_value_offset != u16::MAX {
                 return Err("Expected a void RPC; UFunction returns a value.".into());
             }
@@ -168,6 +154,15 @@ impl<S> KismetReflectionResolver<S> {
                     "Declaration has {arity} arguments; UFunction has {arguments}. Correct the native parameter list."
                 ));
             }
+        } else if function.is_static
+            && matches!(
+                self.target,
+                BindingTarget::Discover(VirtualMethod::Implementation) | BindingTarget::Explicit(_)
+            )
+        {
+            return Err(
+                "Static native method. Remove #[kismet_virtual] and declare it without a self parameter.".into(),
+            );
         }
         Ok(arguments)
     }
@@ -177,8 +172,7 @@ impl<S> KismetReflectionResolver<S> {
             owner,
             member,
             target: BindingTarget::Native,
-            rpc_arity: None,
-            rpc_validation: None,
+            rpc: None,
             address: OnceLock::new(),
             lock: Mutex::new(()),
         }
@@ -206,8 +200,7 @@ impl<S> KismetReflectionResolver<S> {
         resolver
     }
     pub const fn with_rpc(mut self, arity: usize, with_validation: bool) -> Self {
-        self.rpc_validation = Some(with_validation);
-        self.rpc_arity = Some(arity);
+        self.rpc = Some((arity, with_validation));
         self
     }
     pub const fn exec(owner: &'static str, member: &'static str) -> Self {
@@ -243,7 +236,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
                     self.owner,
                     thunk,
                     method,
-                    self.rpc_validation == Some(true),
+                    matches!(self.rpc, Some((_, true))),
                 )?
             },
         };
