@@ -62,7 +62,7 @@ impl ValidatedRpcImplementation {
 fn receiver_slots(bytes: &[u8], thunk: usize) -> Result<Vec<usize>, String> {
     let start = thunk as u64;
     let image = function_image(bytes, start)?;
-    patternsleuth::resolvers::eval(&image, |ctx| {
+    let calls = patternsleuth::resolvers::eval(&image, |ctx| {
         Box::pin(async move {
             // vtable_calls emits this function's callsites in instruction-address order.
             BinaryMatcher::address(start)
@@ -73,10 +73,10 @@ fn receiver_slots(bytes: &[u8], thunk: usize) -> Result<Vec<usize>, String> {
                 })
                 .resolve(ctx)
                 .await
-                .map(|calls| calls.into_iter().map(|call| call.slot_byte_offset).collect())
         })
     })
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    Ok(calls.iter().map(|call| call.slot_byte_offset).collect())
 }
 
 /// Supply the walker's PE root lookup with one runtime function covering the verified bytes.
