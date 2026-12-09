@@ -196,15 +196,14 @@ pub(crate) unsafe fn virtual_target(
     with_validation: bool,
 ) -> Result<usize, String> {
     let env = context.environment;
-    let standalone;
-    let slots = if let Some(result) = context.receiver_slots.get(&thunk) {
-        result.as_ref().map_err(Clone::clone)?
-    } else {
-        // Direct resolver callers do not run the inventory batch.
-        let address = unsafe { image_address(context, thunk)? };
-        standalone = crate::rpc::receiver_slots(context.game_image()?, address)?;
-        &standalone
-    };
+    let slots = context
+        .receiver_slots
+        .get(&thunk)
+        .ok_or_else(|| {
+            format!("No prepared virtual slots for {owner} at {thunk:#x}; call initialize_reflected_bindings first")
+        })?
+        .as_ref()
+        .map_err(Clone::clone)?;
     let slot = match method {
         VirtualMethod::Implementation if with_validation => {
             ValidatedRpcImplementation::discover_validated_rpc_implementation(slots)?.implementation

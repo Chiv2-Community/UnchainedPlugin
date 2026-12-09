@@ -15,10 +15,7 @@
 
 use binary_bloodhound::{BinaryMatcher, ValueOrigin};
 use iced_x86::Register;
-use patternsleuth::{
-    image::Image,
-    resolvers::{eval, AsyncContext},
-};
+use patternsleuth::resolvers::AsyncContext;
 
 /// The single receiver dispatch in an RPC without validation.
 #[derive(Debug, PartialEq, Eq)]
@@ -37,7 +34,7 @@ pub struct ValidatedRpcImplementation {
 }
 
 impl RpcImplementation {
-    /// Identify the implementation in the callsite-ordered offsets returned by [`receiver_slots`].
+    /// Identify the implementation in the callsite-ordered offsets of the entry receiver.
     pub fn discover_rpc_implementation(slots: &[usize]) -> Result<Self, String> {
         match slots {
             &[implementation] => Ok(Self { implementation }),
@@ -48,7 +45,7 @@ impl RpcImplementation {
 }
 
 impl ValidatedRpcImplementation {
-    /// Identify the validator and implementation in the callsite-ordered offsets returned by [`receiver_slots`].
+    /// Identify the validator and implementation in the callsite-ordered offsets of the entry receiver.
     pub fn discover_validated_rpc_implementation(slots: &[usize]) -> Result<Self, String> {
         match slots {
             &[validator, implementation] if validator != implementation => Ok(Self {
@@ -65,24 +62,15 @@ impl ValidatedRpcImplementation {
 }
 
 /// Evaluate all unique thunks in one context; keep failures keyed to their live binding addresses.
-pub(crate) fn discover_receiver_slots(
-    image: &Image<'_>,
+pub(crate) async fn resolve_thunks(
+    ctx: &AsyncContext<'_>,
     thunks: std::collections::BTreeMap<usize, u64>,
 ) -> std::collections::HashMap<usize, Result<Vec<usize>, String>> {
-    eval(image, |ctx| {
-        Box::pin(async move {
-            let mut results = std::collections::HashMap::new();
-            for (thunk, image_address) in thunks {
-                results.insert(thunk, resolve_receiver_slots(ctx, image_address).await);
-            }
-            results
-        })
-    })
-}
-
-/// Scan one exec thunk for primary-vtable calls on its entry receiver, in callsite order.
-pub fn receiver_slots(image: &Image<'_>, thunk_address: u64) -> Result<Vec<usize>, String> {
-    eval(image, |ctx| Box::pin(resolve_receiver_slots(ctx, thunk_address)))
+    let mut results = std::collections::HashMap::new();
+    for (thunk, image_address) in thunks {
+        results.insert(thunk, resolve_receiver_slots(ctx, image_address).await);
+    }
+    results
 }
 
 async fn resolve_receiver_slots(ctx: &AsyncContext<'_>, thunk_address: u64) -> Result<Vec<usize>, String> {
@@ -104,6 +92,7 @@ async fn resolve_receiver_slots(ctx: &AsyncContext<'_>, thunk_address: u64) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use patternsleuth::{image::Image, resolvers::eval};
 
     fn fixture(bytes: &[u8]) -> Image<'_> {
         use object::SectionKind;
@@ -140,7 +129,9 @@ mod tests {
     #[test]
     fn batch_keeps_an_invalid_root_from_masking_a_valid_result() {
         let bytes = wrapper(&[24]);
-        let results = discover_receiver_slots(&fixture(&bytes), [(0x9000, 0x1000), (0x9001, 0x1001)].into());
+        let results = eval(&fixture(&bytes), |ctx| {
+            Box::pin(resolve_thunks(ctx, [(0x9000, 0x1000), (0x9001, 0x1001)].into()))
+        });
         assert_eq!(results[&0x9000], Ok(vec![24]));
         assert!(results[&0x9001].is_err());
     }
@@ -178,6 +169,7 @@ mod tests {
             0x48, 0x89, 0xf1, 0x48, 0x8b, 0x46, 8, 0xff, 0x50, 16, // secondary table on this
         ];
         bytes.extend_from_slice(&wrapper(&[24])[3..]);
-        assert_eq!(receiver_slots(&fixture(&bytes), 0x1000), Ok(vec![24]));
+        let slots = eval(&fixture(&bytes), |ctx| Box::pin(resolve_receiver_slots(ctx, 0x1000)));
+        assert_eq!(slots, Ok(vec![24]));
     }
 }

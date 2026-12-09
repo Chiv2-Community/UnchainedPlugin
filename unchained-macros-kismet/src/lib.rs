@@ -150,7 +150,8 @@ impl KismetContext {
             }
         }
         if !thunks.is_empty() {
-            self.receiver_slots = rpc::discover_receiver_slots(self.game_image()?, thunks);
+            self.receiver_slots =
+                patternsleuth::resolvers::eval(self.game_image()?, |ctx| Box::pin(rpc::resolve_thunks(ctx, thunks)));
         }
         self.prepared_functions = functions;
         let result = unsafe { initialize_selected_bindings(self, bindings) };
