@@ -169,9 +169,15 @@ pub struct KismetReflectionResolver<S = ()> {
     pub owner: &'static str,
     pub member: &'static str,
     exec: bool,
-    slot: Option<usize>,
+    slot: Option<VirtualSlot>,
     address: OnceLock<NonZeroUsize>,
     lock: Mutex<()>,
+}
+
+#[derive(Clone, Copy)]
+enum VirtualSlot {
+    Explicit(usize),
+    Discover,
 }
 
 impl<S> KismetReflectionResolver<S> {
@@ -191,7 +197,14 @@ impl<S> KismetReflectionResolver<S> {
     /// at this verified byte offset, with the declared native ABI.
     pub const unsafe fn virtual_slot(owner: &'static str, member: &'static str, slot: usize) -> Self {
         let mut resolver = Self::new(owner, member);
-        resolver.slot = Some(slot);
+        resolver.slot = Some(VirtualSlot::Explicit(slot));
+        resolver
+    }
+    /// # Safety
+    /// The declaration must match the native ABI of the reflected context-object method.
+    pub const unsafe fn discover_virtual(owner: &'static str, member: &'static str) -> Self {
+        let mut resolver = Self::new(owner, member);
+        resolver.slot = Some(VirtualSlot::Discover);
         resolver
     }
     pub const fn exec(owner: &'static str, member: &'static str) -> Self {
@@ -214,7 +227,13 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
 
         let address = if let Some(slot) = self.slot {
             let function = unsafe { context.reflection.find_function(self.owner, self.member)? };
-            function.arguments()?;
+            let arguments = function.arguments()?;
+            let slot = match slot {
+                VirtualSlot::Explicit(slot) => slot,
+                VirtualSlot::Discover => unsafe {
+                    exec_thunk::discover_slot(function.exec_thunk, arguments, context.environment)?
+                },
+            };
             let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
             unsafe { exec_thunk::verify_virtual(function.exec_thunk, target, slot, context.environment)? };
             unchained_log4rs::sinfo!(

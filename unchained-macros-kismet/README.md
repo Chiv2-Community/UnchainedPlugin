@@ -81,7 +81,14 @@ branches before the native call, and contradictory frame-step calls.
 Inlined bodies and shipping-folded leaf stubs are unsupported.
 There is **no fallback to the exec thunk**, whose ABI is different.
 Generalized VM argument marshalling and interface/vtable recovery are not included.
-For verified context-object virtual calls, `#[kismet_virtual(0x…)]` declares
+For a stepped context-object virtual call, use `#[kismet_virtual]` to discover
+the slot from the reflected thunk. Discovery follows forward branches and
+tracks the Windows x64 `this` register through copies and parameter steps.
+All returning paths must agree on one call through the receiver’s primary
+vtable. Unsupported shapes, including separate validation and implementation
+calls on the same receiver, fail resolution.
+
+For independently verified context-object virtual calls, `#[kismet_virtual(0x…)]` declares
 the primary-vtable byte offset. The resolver checks the stepped thunk's call
 operand and reads the concrete entry from the class default object. An RPC
 method ending in `_Implementation` uses the reflected name without that suffix.

@@ -106,7 +106,12 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         }
 
         let slot = if let Some(index) = method.attrs.iter().position(|a| a.path().is_ident("kismet_virtual")) {
-            Some(method.attrs.remove(index).parse_args::<syn::LitInt>()?)
+            let attribute = method.attrs.remove(index);
+            Some(if matches!(attribute.meta, syn::Meta::Path(_)) {
+                None
+            } else {
+                Some(attribute.parse_args::<syn::LitInt>()?)
+            })
         } else {
             None
         };
@@ -169,7 +174,10 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         }
 
         let constructor = match slot {
-            Some(slot) => {
+            Some(None) => {
+                quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::discover_virtual(#owner, #member) })
+            }
+            Some(Some(slot)) => {
                 quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::virtual_slot(#owner, #member, #slot) })
             }
             None => quote!(::unchained_macros_kismet::KismetReflectionResolver::new(#owner, #member)),
@@ -219,6 +227,23 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn bare_virtual_uses_the_registered_rpc_name_without_a_slot_literal() {
+        let result = expand(
+            quote!("/Script/Game.Controller"),
+            quote! {
+                impl Controller {
+                    #[kismet_virtual]
+                    unsafe fn Message_Implementation(self: *mut Self, id: u64) {}
+                }
+            },
+        )
+        .unwrap()
+        .to_string();
+        assert!(result.contains("discover_virtual (\"/Script/Game.Controller\" , \"Message\")"));
+        assert!(result.contains("fn execMessage "));
+    }
 
     #[test]
     fn runtime_bindings_emit_typed_descriptors_not_resolver_declarations() {

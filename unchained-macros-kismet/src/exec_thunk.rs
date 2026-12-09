@@ -174,6 +174,14 @@ fn candidate(
     target.ok_or_else(|| "No direct native body after parameter handling; inlined thunks are unsupported".into())
 }
 
+mod virtual_dispatch;
+
+pub(crate) unsafe fn discover_slot(thunk: usize, arguments: u8, env: crate::ExecEnvironment) -> Result<usize, String> {
+    let code = unsafe { extent(thunk, env.module_base)? };
+    let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
+    virtual_dispatch::slot(bytes, thunk, arguments, [env.frame_step, env.frame_step_explicit])
+}
+
 /// Validate an explicitly verified UObject-receiver slot against the first call
 /// after the final parameter step. Later calls may destroy wrapper temporaries.
 /// # Safety
