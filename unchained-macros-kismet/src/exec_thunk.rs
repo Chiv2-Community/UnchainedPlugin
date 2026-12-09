@@ -197,14 +197,15 @@ pub(crate) unsafe fn virtual_target(
         }
     };
     let target = unsafe { context.reflection.default_object_slot(owner, slot)? };
-    if let Ok(body) = unsafe { extent(target, env.module_base) } {
-        return Ok(body.start);
+    match unsafe { extent(target, env.module_base) } {
+        Ok(body) => return Ok(body.start),
+        Err(error) if validated != Some(true) => return Err(error),
+        Err(_) => (),
     }
     // A validator may be a leaf stub consisting of a direct jump to the real body.
     let end = target.checked_add(5).ok_or("Invalid validator stub address")?;
     let mut info = MEMORY_BASIC_INFORMATION::default();
-    if validated != Some(true)
-        || !unsafe { executable_range(target, end) }
+    if !unsafe { executable_range(target, end) }
         || unsafe {
             VirtualQuery(
                 Some(target as *const _),
@@ -489,7 +490,7 @@ fn function_instructions(bytes: &[u8], thunk: usize) -> Result<Vec<Instruction>,
                 .resolve(ctx)
                 .await
                 .map_err(|error| error.to_string())?;
-            Ok::<_, String>((*matched.value).clone())
+            Ok::<_, String>(std::sync::Arc::unwrap_or_clone(matched.value))
         })
     })?;
     ops.sort_unstable_by_key(Instruction::ip);
@@ -512,9 +513,6 @@ fn walk(ops: &[Instruction], verdict: Option<bool>) -> Result<(Option<CallSite>,
     let mut factory = InstructionInfoFactory::new();
     for (index, op) in ops.iter().enumerate() {
         let Some(mut state) = incoming[index] else { continue };
-        if op.is_invalid() {
-            return Err("Invalid virtual exec instruction".into());
-        }
         match op.flow_control() {
             FlowControl::Return => {
                 let dispatch = state.dispatch.ok_or("Path returns without a context dispatch")?;
@@ -558,10 +556,7 @@ fn walk(ops: &[Instruction], verdict: Option<bool>) -> Result<(Option<CallSite>,
         if ops.get(index + 1).map(Instruction::ip) != Some(op.next_ip()) {
             return Err("Missing fallthrough instruction".into());
         }
-        merge(
-            incoming.get_mut(index + 1).ok_or("Unterminated virtual exec thunk")?,
-            state,
-        )?;
+        merge(&mut incoming[index + 1], state)?;
     }
     result.ok_or_else(|| "No context dispatch found".into())
 }

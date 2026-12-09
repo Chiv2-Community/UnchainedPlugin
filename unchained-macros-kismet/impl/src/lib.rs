@@ -178,7 +178,7 @@ impl Bindings<'_> {
                 &format_ident!("__UNCHAINED_TARGET_{}", method.sig.ident),
                 "binding metadata",
             )?;
-            let (metadata, helpers) = exec_bindings::expand_method(self.owner, self.filter, self.class, &mut method)?;
+            let (metadata, helpers) = exec_bindings::expand_method(self.owner, self.filter, self.class, &method)?;
             self.items.extend(metadata);
             self.declarations.push(helpers);
         } else if rpc.is_some_and(|rpc| rpc.with_validation) {

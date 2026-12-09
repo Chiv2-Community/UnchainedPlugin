@@ -60,20 +60,15 @@ fn validate_signature(method: &ImplItemFn) -> syn::Result<()> {
         .ok_or_else(|| syn::Error::new_spanned(sig, "RPC requires self: *mut Self"))?;
     let mutable_self = matches!(receiver.ty.as_ref(), Type::Ptr(ptr) if ptr.mutability.is_some()
         && matches!(ptr.elem.as_ref(), Type::Path(path) if path.path.is_ident("Self")));
-    if !mutable_self
-        || sig.unsafety.is_none()
-        || sig.asyncness.is_some()
-        || sig.constness.is_some()
-        || sig.abi.is_some()
-        || sig.variadic.is_some()
-        || !sig.generics.params.is_empty()
-        || sig.generics.where_clause.is_some()
-        || !matches!(sig.output, syn::ReturnType::Default)
-        || !method.block.stmts.is_empty()
-    {
+    // Core validates the native declaration. Only the receiver and void return are RPC-specific.
+    let returns_void = match &sig.output {
+        syn::ReturnType::Default => true,
+        syn::ReturnType::Type(_, ty) => matches!(ty.as_ref(), Type::Tuple(tuple) if tuple.elems.is_empty()),
+    };
+    if !mutable_self || !returns_void {
         return Err(syn::Error::new_spanned(
             sig,
-            "expected an empty unsafe void instance RPC declaration with self: *mut Self",
+            "expected a void instance RPC with self: *mut Self",
         ));
     }
     Ok(())

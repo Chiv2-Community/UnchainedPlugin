@@ -109,26 +109,6 @@ impl KismetContext {
         self.dummy_dispatch = Some(dispatch);
         self
     }
-
-    unsafe fn resolve_native(&self, owner: &str, member: &str) -> Result<NonZeroUsize, String> {
-        let function = unsafe { self.reflection.find_function(owner, member) }?;
-
-        let arguments = function
-            .arguments()
-            .map_err(|error| format!("{owner}::{member}: {error}"))?;
-
-        let target = unsafe { decode_native(function.exec_thunk, arguments, self.environment) }?;
-
-        unchained_log4rs::sinfo!(
-            "Reflected {}::{}: thunk {:#x}, native {:#x}",
-            owner,
-            member,
-            function.exec_thunk,
-            target
-        );
-
-        NonZeroUsize::new(target).ok_or_else(|| "Reflected native address is null".into())
-    }
 }
 
 impl FunctionMetadata {
@@ -175,15 +155,16 @@ pub struct KismetReflectionResolver<S = ()> {
     marker: std::marker::PhantomData<S>,
     pub owner: &'static str,
     pub member: &'static str,
-    exec: bool,
-    slot: Option<VirtualSlot>,
+    target: BindingTarget,
     rpc: Option<(usize, bool)>,
     address: OnceLock<NonZeroUsize>,
     lock: Mutex<()>,
 }
 
 #[derive(Clone, Copy)]
-enum VirtualSlot {
+enum BindingTarget {
+    Native,
+    Exec,
     Explicit(usize),
     Discover,
     Validated { validator: bool },
@@ -195,8 +176,7 @@ impl<S> KismetReflectionResolver<S> {
             marker: std::marker::PhantomData,
             owner,
             member,
-            exec: false,
-            slot: None,
+            target: BindingTarget::Native,
             rpc: None,
             address: OnceLock::new(),
             lock: Mutex::new(()),
@@ -207,21 +187,21 @@ impl<S> KismetReflectionResolver<S> {
     /// at this verified byte offset, with the declared native ABI.
     pub const unsafe fn virtual_slot(owner: &'static str, member: &'static str, slot: usize) -> Self {
         let mut resolver = Self::new(owner, member);
-        resolver.slot = Some(VirtualSlot::Explicit(slot));
+        resolver.target = BindingTarget::Explicit(slot);
         resolver
     }
     /// # Safety
     /// The declaration must match the native ABI of the reflected context-object method.
     pub const unsafe fn discover_virtual(owner: &'static str, member: &'static str) -> Self {
         let mut resolver = Self::new(owner, member);
-        resolver.slot = Some(VirtualSlot::Discover);
+        resolver.target = BindingTarget::Discover;
         resolver
     }
     /// # Safety
     /// The native ABI must match the selected method of this validated RPC.
     pub const unsafe fn validated_rpc(owner: &'static str, member: &'static str, validator: bool) -> Self {
         let mut resolver = Self::new(owner, member);
-        resolver.slot = Some(VirtualSlot::Validated { validator });
+        resolver.target = BindingTarget::Validated { validator };
         resolver
     }
     pub const fn with_rpc(mut self, arity: usize, with_validation: bool) -> Self {
@@ -230,7 +210,7 @@ impl<S> KismetReflectionResolver<S> {
     }
     pub const fn exec(owner: &'static str, member: &'static str) -> Self {
         let mut resolver = Self::new(owner, member);
-        resolver.exec = true;
+        resolver.target = BindingTarget::Exec;
         resolver
     }
 }
@@ -246,51 +226,45 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             return Ok(*address);
         }
 
-        let find_function = || unsafe {
-            if let Some((arity, with_validation)) = self.rpc {
-                let function = context.reflection.find_rpc(self.owner, self.member, with_validation)?;
-                if usize::from(function.num_parms) != arity || function.return_value_offset != u16::MAX {
-                    return Err(format!(
-                        "Expected a void RPC with {arity} arguments for {}::{}",
-                        self.owner, self.member
-                    ));
-                }
-                Ok(function)
-            } else {
-                context.reflection.find_function(self.owner, self.member)
+        let function = if let Some((arity, with_validation)) = self.rpc {
+            let function = unsafe { context.reflection.find_rpc(self.owner, self.member, with_validation)? };
+            if usize::from(function.num_parms) != arity || function.return_value_offset != u16::MAX {
+                return Err(format!(
+                    "Expected a void RPC with {arity} arguments for {}::{}",
+                    self.owner, self.member
+                ));
             }
+            function
+        } else {
+            unsafe { context.reflection.find_function(self.owner, self.member)? }
         };
-        let address = if let Some(slot) = self.slot {
-            let function = find_function()?;
-            function.arguments()?;
-            let target = match slot {
-                VirtualSlot::Explicit(slot) => {
-                    let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
-                    unsafe { exec_thunk::verify_virtual(function.exec_thunk, target, slot, context.environment)? };
-                    target
-                }
-                VirtualSlot::Discover => unsafe {
-                    exec_thunk::virtual_target(context, self.owner, function.exec_thunk, None)?
-                },
-                VirtualSlot::Validated { validator } => unsafe {
-                    exec_thunk::virtual_target(context, self.owner, function.exec_thunk, Some(validator))?
-                },
-            };
+        let arguments = function
+            .arguments()
+            .map_err(|error| format!("{}::{}: {error}", self.owner, self.member))?;
+        let thunk = function.exec_thunk;
+        let target = match self.target {
+            BindingTarget::Exec => thunk,
+            BindingTarget::Native => unsafe { decode_native(thunk, arguments, context.environment)? },
+            BindingTarget::Explicit(slot) => {
+                let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
+                unsafe { exec_thunk::verify_virtual(thunk, target, slot, context.environment)? };
+                target
+            }
+            BindingTarget::Discover => unsafe { exec_thunk::virtual_target(context, self.owner, thunk, None)? },
+            BindingTarget::Validated { validator } => unsafe {
+                exec_thunk::virtual_target(context, self.owner, thunk, Some(validator))?
+            },
+        };
+        if !matches!(self.target, BindingTarget::Exec) {
             unchained_log4rs::sinfo!(
                 "Reflected {}::{}: thunk {:#x}, native {:#x}",
                 self.owner,
                 self.member,
-                function.exec_thunk,
+                thunk,
                 target
             );
-            NonZeroUsize::new(target).ok_or("Null virtual target")?
-        } else if self.exec {
-            let function = find_function()?;
-            function.arguments()?;
-            NonZeroUsize::new(function.exec_thunk).ok_or("Null exec thunk")?
-        } else {
-            unsafe { context.resolve_native(self.owner, self.member)? }
-        };
+        }
+        let address = NonZeroUsize::new(target).ok_or("Null reflected target")?;
 
         self.address
             .set(address)
@@ -347,6 +321,44 @@ mod tests {
         info.num_parms = 0;
 
         assert!(info.arguments().unwrap_err().contains("parameter count"));
+    }
+
+    #[test]
+    fn rpc_metadata_is_checked_before_resolving_any_target() {
+        struct WrongArity;
+        unsafe impl Reflection for WrongArity {
+            unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
+                panic!("RPCs must use checked RPC lookup")
+            }
+
+            unsafe fn find_rpc(&self, _: &str, _: &str, validated: bool) -> Result<FunctionMetadata, String> {
+                assert!(validated);
+                Ok(function(2, u16::MAX))
+            }
+        }
+        let context = unsafe {
+            KismetContext::new(
+                WrongArity,
+                ExecEnvironment {
+                    module_base: 0,
+                    frame_step: 0,
+                    frame_step_explicit: 0,
+                    frame_code_offset: 0,
+                },
+            )
+        };
+        type Resolver = KismetReflectionResolver<()>;
+        let class = "/Script/Fixture.Native";
+        for binding in [
+            Resolver::exec(class, "Call"),
+            unsafe { Resolver::validated_rpc(class, "Call", false) },
+            unsafe { Resolver::validated_rpc(class, "Call", true) },
+        ] {
+            let binding = binding.with_rpc(3, true);
+            assert!(unsafe { binding.resolve(&context) }
+                .unwrap_err()
+                .contains("3 arguments"));
+        }
     }
 
     struct MetadataReflection {

@@ -38,7 +38,8 @@ For another game, pass these two arguments to `KismetContext::new`:
 - **`Reflection`:** Implement `find_function(owner, member)` to look up a `UFunction` and return
   its native flag, exec address, parameter count, and return offset. For `#[dummy]` listeners,
   also implement `find_exec_schema` to return that metadata and the parameter layout from the
-  same `UFunction`. See the SDK’s [reflection adapter](../unchained-sdk/src/blueprints/reflection.rs).
+  same `UFunction`. For `#[kismet_rpc]`, implement `find_rpc` to check network and validation
+  flags. Virtual bindings also need `default_object_slot`. See the SDK’s [reflection adapter](../unchained-sdk/src/blueprints/reflection.rs).
 - **`ExecEnvironment`:** Supply the module base, the offset of `FFrame::Code`, and the original
   entry addresses of `FFrame::Step` and `FFrame::StepExplicitProperty`. Ordinary native bindings
   use those addresses to decode the exec thunk; they do not require either Step detour.
@@ -88,8 +89,8 @@ the thunk's unwind-bounded bytes. It tracks the Windows x64 `this` register
 across copies and calls without identifying frame-step functions or counting
 unpacked arguments.
 All returning paths must agree on one call through the receiver’s primary
-vtable. Unsupported shapes, including separate validation and implementation
-calls on the same receiver, fail resolution.
+vtable. Unsupported shapes, including multiple calls on the receiver, fail ordinary virtual
+discovery. For validated RPCs use `#[kismet_rpc(with_validation = true)]` below.
 
 For independently verified context-object virtual calls, `#[kismet_virtual(0x…)]` declares
 the primary-vtable byte offset. The resolver checks the stepped thunk's call
@@ -114,8 +115,8 @@ This generates `execServerSetPlatformOSSUniqueId` (VM ABI) and
 Call the game's native RPC wrapper to send; the macro leaves that name available
 for a separate binding. Binding checks native instance/network flags, void
 return and argument count. The unsafe declaration supplies the native argument
-types; the generated native methods reuse them verbatim. The implementation uses virtual thunk
-discovery; `#[kismet_virtual(offset)]` can select an independently verified slot.
+types; the generated native methods reuse them verbatim. RPCs without validation can also use
+`#[kismet_virtual(offset)]` to select an independently verified slot.
 
 Use `#[kismet_rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
 This also generates `Name_Validate` with the native implementation’s arguments

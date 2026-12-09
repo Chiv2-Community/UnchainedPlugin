@@ -8,18 +8,18 @@ struct CommandArgs;
 
 // The native RPC wrapper may already have its own SDK binding.
 impl Controller {
-    unsafe fn ServerCommand(self: *mut Self, _: *const CommandArgs) {}
+    unsafe fn ServerCommand(self: *mut Self, _: &CommandArgs) {}
 }
 
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/Game.Controller")]
 impl Controller {
     #[kismet_rpc(with_validation = true)]
-    unsafe fn ServerCommand(self: *mut Self, line: *const CommandArgs) {}
+    unsafe fn ServerCommand<'a>(self: *mut Self, line: &'a CommandArgs) -> () {}
 }
 
 #[test]
 fn validated_rpc_has_separate_implementation_and_verdict() {
-    let _: unsafe fn(*mut Controller, *const CommandArgs) = Controller::ServerCommand;
-    let _: unsafe fn(*mut Controller, *const CommandArgs) = Controller::ServerCommand_Implementation;
-    let _: unsafe fn(*mut Controller, *const CommandArgs) -> bool = Controller::ServerCommand_Validate;
+    let _: unsafe fn(*mut Controller, &CommandArgs) = Controller::ServerCommand;
+    let _: unsafe fn(*mut Controller, &CommandArgs) = Controller::ServerCommand_Implementation;
+    let _: unsafe fn(*mut Controller, &CommandArgs) -> bool = Controller::ServerCommand_Validate;
 }
