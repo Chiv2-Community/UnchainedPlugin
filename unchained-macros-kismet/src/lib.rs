@@ -106,6 +106,7 @@ pub struct KismetReflectionResolver<S = ()> {
 enum BindingTarget {
     Native,
     Exec,
+    Sender,
     Explicit(usize),
     Discover(VirtualMethod),
 }
@@ -203,6 +204,13 @@ impl<S> KismetReflectionResolver<S> {
         self.rpc = Some((arity, with_validation));
         self
     }
+    /// # Safety
+    /// The declared native ABI must match this RPC sender.
+    pub const unsafe fn rpc_sender(owner: &'static str, member: &'static str, arity: usize, validated: bool) -> Self {
+        let mut resolver = Self::new(owner, member).with_rpc(arity, validated);
+        resolver.target = BindingTarget::Sender;
+        resolver
+    }
     pub const fn exec(owner: &'static str, member: &'static str) -> Self {
         let mut resolver = Self::new(owner, member);
         resolver.target = BindingTarget::Exec;
@@ -225,6 +233,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
         let thunk = function.exec_thunk;
         let target = match self.target {
             BindingTarget::Exec => thunk.0,
+            BindingTarget::Sender => unsafe { context.sender_address(self.member)? },
             BindingTarget::Native => unsafe { context.environment.resolve_direct_call_target(thunk, arguments)? },
             BindingTarget::Explicit(slot) => {
                 let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };

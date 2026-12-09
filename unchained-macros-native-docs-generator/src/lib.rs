@@ -318,10 +318,13 @@ fn native_signatures(method: &syn::ImplItemFn, source: &str, rpc: Option<bool>) 
     // belong to the native method, not the reflected exec wrapper.
     let end = name.span().byte_range().end - span.byte_range().start;
     let (prefix, rest) = declaration.split_at(end);
-    let mut signatures = vec![(
-        format!("{name}_Implementation"),
-        format!("{prefix}_Implementation{rest};"),
-    )];
+    let mut signatures = vec![
+        (name.to_string(), format!("{declaration};")),
+        (
+            format!("{name}_Implementation"),
+            format!("{prefix}_Implementation{rest};"),
+        ),
+    ];
     if validated {
         let args_end = sig.paren_token.span.close().byte_range().end - name.span().byte_range().end;
         let args = &rest[..args_end];
@@ -632,10 +635,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                             .and_then(|_| attr(&method.attrs, "kismet_rpc"))
                             .map(with_validation)
                             .transpose()?;
-                        let mut signatures = native_signatures(&method, &source, rpc);
-                        if rpc.is_some() && binding.is_some() {
-                            signatures.extend(native_signatures(&method, &source, None));
-                        }
+                        let signatures = native_signatures(&method, &source, rpc);
                         if let Some(validated) = rpc {
                             let name = method.sig.ident.to_string();
                             let mut members = vec![name.clone()];
@@ -1047,11 +1047,6 @@ mod tests {
         fs::write(
             src.join("controller.rs"),
             r#"//! Native source: <https://github.com/Chiv2-Community/ArgonSDK/blob/main/Public/Controller.h>.
-#[runtime_bindings]
-impl Controller {
-    #[bind_resolved_func(Controller__Message)]
-    pub unsafe fn Message(self: *mut Self, value: i32) {}
-}
 #[kismet_runtime_bindings("/Script/Fixture.Controller")]
 impl Controller {
     /// # Message
@@ -1065,7 +1060,6 @@ impl Controller {
     #[kismet_rpc(with_validation = true)]
     pub unsafe fn Message(self: *mut Self, value: i32) -> () {}
     #[kismet_rpc]
-    #[bind_resolved_func(Controller__Notify)]
     pub unsafe fn Notify(self: *mut Self) {}
 }
 #[bind_func_detour(Controller::Message_Implementation)]

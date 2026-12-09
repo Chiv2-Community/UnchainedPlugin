@@ -6,11 +6,6 @@ pub type BindingSelector = ();
 struct Controller;
 struct CommandArgs;
 
-// The native RPC wrapper may already have its own SDK binding.
-impl Controller {
-    unsafe fn ServerCommand(self: *mut Self, _: &CommandArgs) {}
-}
-
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/Game.Controller")]
 impl Controller {
     #[kismet_rpc(with_validation = true)]

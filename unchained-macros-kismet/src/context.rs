@@ -9,6 +9,7 @@ use std::collections::HashMap;
 /// Game-thread reflection adapter and executable environment.
 pub struct KismetContext {
     prepared_functions: HashMap<(&'static str, &'static str), FunctionMetadata>,
+    sender_offsets: HashMap<&'static str, Result<u64, String>>,
     receiver_slots: HashMap<LiveThunkAddress, Result<RpcSlots, String>>,
     pub(super) reflection: Box<dyn Reflection>,
     pub(super) dummy_dispatch: Option<DummyDispatch>,
@@ -26,6 +27,7 @@ impl KismetContext {
         Self {
             reflection: Box::new(reflection),
             prepared_functions: HashMap::new(),
+            sender_offsets: Default::default(),
             receiver_slots: Default::default(),
             dummy_dispatch: None,
             environment,
@@ -47,39 +49,84 @@ impl KismetContext {
         let mut functions = HashMap::new();
         let mut thunks = std::collections::BTreeMap::new();
         let mut image = None;
+        let mut senders = std::collections::BTreeMap::new();
         for binding in &bindings {
             let resolver = &binding.resolver.implementation;
-            if resolver.address.get().is_some() || !matches!(resolver.target, BindingTarget::Discover(_)) {
+            if resolver.address.get().is_some() {
                 continue;
             }
-            let std::collections::hash_map::Entry::Vacant(function) =
-                functions.entry((resolver.owner, resolver.member))
-            else {
-                continue;
+            match resolver.target {
+                BindingTarget::Sender => {
+                    if senders
+                        .insert(resolver.member, resolver.owner)
+                        .is_some_and(|owner| owner != resolver.owner)
+                    {
+                        return Err(binding.format_error("RPC sender name is shared by multiple reflected classes"));
+                    }
+                }
+                BindingTarget::Discover(_) => (),
+                _ => continue,
+            }
+            let metadata = match functions.entry((resolver.owner, resolver.member)) {
+                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::hash_map::Entry::Vacant(entry) => *entry.insert(
+                    unsafe { resolver.metadata(self) }
+                        .map_err(|e| binding.format_error(e))?
+                        .0,
+                ),
             };
-            let (metadata, _) = unsafe { resolver.metadata(self) }.map_err(|e| binding.format_error(e))?;
-            function.insert(metadata);
+            let image = match &mut image {
+                Some(image) => image,
+                None => image
+                    .insert(read_discovery_image(self.environment.module_base).map_err(|e| binding.format_error(e))?),
+            };
             let thunk = metadata.exec_thunk;
-            if let std::collections::btree_map::Entry::Vacant(entry) = thunks.entry(thunk) {
-                let image = match &mut image {
-                    Some(image) => image,
-                    None => image.insert(
-                        read_discovery_image(self.environment.module_base).map_err(|e| binding.format_error(e))?,
-                    ),
-                };
-                let address = unsafe { self.resolve_thunk_address(thunk, image.base_address) }
-                    .map_err(|e| binding.format_error(e))?;
-                entry.insert(address);
+            if matches!(resolver.target, BindingTarget::Discover(_)) {
+                if let std::collections::btree_map::Entry::Vacant(entry) = thunks.entry(thunk) {
+                    let address = unsafe { self.resolve_thunk_address(thunk, image.base_address) }
+                        .map_err(|e| binding.format_error(e))?;
+                    entry.insert(address);
+                }
             }
         }
         if let Some(image) = image {
-            self.receiver_slots =
-                patternsleuth::resolvers::eval(&image, |ctx| Box::pin(rpc::resolve_thunks(ctx, thunks)));
+            let senders = senders.into_keys().collect();
+            let (slots, offsets) = patternsleuth::resolvers::eval(&image, |ctx| {
+                Box::pin(async {
+                    (
+                        rpc::resolve_thunks(ctx, thunks).await,
+                        rpc::sender_offsets(ctx, &senders).await,
+                    )
+                })
+            });
+            self.receiver_slots = slots;
+            self.sender_offsets = offsets.unwrap_or_else(|error| {
+                senders
+                    .into_iter()
+                    .map(|member| (member, Err(error.to_string())))
+                    .collect()
+            });
         }
         self.prepared_functions = functions;
         let result = unsafe { initialize_selected_bindings(self, bindings) };
         self.prepared_functions.clear();
         result
+    }
+
+    pub(super) unsafe fn sender_address(&self, member: &str) -> Result<usize, String> {
+        let offset = self
+            .sender_offsets
+            .get(member)
+            .ok_or("RPC sender discovery was not prepared")?
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let offset = usize::try_from(*offset).map_err(|_| "Invalid RPC sender offset")?;
+        let target = self
+            .environment
+            .module_base
+            .checked_add(offset)
+            .ok_or("Invalid RPC sender address")?;
+        Ok(unsafe { self.environment.extent(target)? }.start)
     }
 
     /// Supply a game-thread frame adapter for verified void dummy exec entries.

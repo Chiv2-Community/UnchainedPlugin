@@ -157,41 +157,35 @@ impl Bindings<'_> {
     fn expand_method(&mut self, mut method: ImplItemFn) -> syn::Result<()> {
         let rpc = rpc::Rpc::take(&mut method)?;
         let resolution = NativeTargetResolution::take(&mut method, rpc.is_some())?;
-        let sender_binding = method.attrs.iter().position(|attr| {
+        if method.attrs.iter().any(|attr| {
             attr.path()
                 .segments
                 .last()
                 .is_some_and(|s| s.ident == "bind_resolved_func")
-        });
-        if let Some(index) = sender_binding {
-            if rpc.is_none() {
-                return Err(syn::Error::new_spanned(
-                    method,
-                    "Kismet methods cannot also declare an address binding",
-                ));
-            }
-            self.items.push(ImplItem::Fn(method.clone()));
-            method.attrs.remove(index);
+        }) {
+            return Err(syn::Error::new_spanned(
+                method,
+                "Kismet methods cannot also declare an address binding",
+            ));
         }
         let name = method.sig.ident.to_string();
         let member = match resolution {
             NativeTargetResolution::DirectCall => &name,
             NativeTargetResolution::VirtualCall { .. } => name.strip_suffix("_Implementation").unwrap_or(&name),
         };
-        if rpc.is_some() {
-            let span = if sender_binding.is_some() {
-                proc_macro2::Span::mixed_site()
-            } else {
-                method.sig.ident.span()
-            };
-            method.sig.ident = format_ident!("{}_Implementation", method.sig.ident, span = span);
-        }
         let dummy = method.attrs.iter().any(|attr| attr.path().is_ident("dummy"));
         let mut check = Tokens::new();
         if let Some(rpc) = rpc {
             let arity = rpc_arity(&method.sig)?;
             let validated = rpc.with_validation;
             check = quote!(.with_rpc(#arity, #validated));
+            let owner = self.owner;
+            self.emit_binding(
+                method.clone(),
+                quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::rpc_sender(#owner, #member, #arity, #validated) }),
+                &Tokens::new(),
+            );
+            method.sig.ident = format_ident!("{member}_Implementation", span = proc_macro2::Span::mixed_site());
             if validated {
                 if matches!(
                     resolution,
@@ -207,7 +201,6 @@ impl Bindings<'_> {
                 let mut validator = method.clone();
                 validator.sig.ident = format_ident!("{member}_Validate");
                 validator.sig.output = syn::parse_quote!(-> bool);
-                let owner = self.owner;
                 let constructor = quote!(unsafe {
                     ::unchained_macros_kismet::KismetReflectionResolver::rpc_validator(#owner, #member, #arity)
                 });
@@ -304,7 +297,7 @@ mod tests {
             .unwrap();
             syn::parse2::<syn::File>(expanded.clone()).unwrap();
             let expanded = expanded.to_string();
-            assert!(!expanded.contains("fn Message ("));
+            assert!(expanded.contains("fn Message (self : * mut Self , text : * const FString"));
             assert!(expanded.contains("fn Message_Implementation (self : * mut Self , text : * const FString"));
             assert_eq!(expanded.matches("discover_virtual").count(), 1);
             assert_eq!(expanded.matches("with_rpc").count(), 2);

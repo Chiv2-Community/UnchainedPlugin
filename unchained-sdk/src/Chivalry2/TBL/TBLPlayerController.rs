@@ -16,59 +16,38 @@ use binary_bloodhound::BinaryMatcher;
 use patternsleuth::MemoryTrait;
 use std::os::raw::c_void;
 
-// Native senders load their registered FName before dispatching through ProcessEvent.
-macro_rules! rpc_sender {
-    ($name:literal, $prefix:expr) => {{
-        BinaryMatcher::capture_patterns([
-            "41 B8 01 00 00 00 48 8D 15 [ ?? ?? ?? ?? ] 48 8D 0D [ ?? ?? ?? ?? ] E9 ?? ?? ?? ??",
-        ])?
-        .with_context()
-        .try_map_filter(|(ctx, node)| {
-            let name = ctx.image().memory.read_wstring(node.captures[0].rip4()?)?;
-            if name != $name {
-                return Ok(None);
-            }
-            Ok(Some(node.captures[1].rip4()?))
-        })
-        .try_flat_map(|node| {
-            let cache = *node.value;
-            Ok(
-                BinaryMatcher::capture_patterns(["48 8B 15 [ ?? ?? ?? ?? ]"])?.try_map_filter(move |reference| {
-                    Ok((reference.captures[0].rip4()? == cache).then_some(reference.captures[0].address - 3))
-                }),
-            )
-        })
-        .root_functions()
-        .addresses()
-        .with_context()
-        .try_map_filter(|(ctx, node)| {
-            let prefix = ctx.image().memory.array::<3>(*node.value)?;
-            Ok((prefix == $prefix).then_some(*node.value))
-        })
-        .ensure_one()
-    }};
-}
-
-define_custom_resolver!(
-    ATBLPlayerController__ServerSubmitIdToken,
-    rpc_sender!("ServerSubmitIdToken", [0x4c, 0x8b, 0xdc])
-);
-define_custom_resolver!(
-    ATBLPlayerController__ServerSetPlatformOSSUniqueId,
-    rpc_sender!("ServerSetPlatformOSSUniqueId", [0x48, 0x89, 0x5c])
-);
-define_custom_resolver!(
-    ATBLPlayerController__ServerToggleAutospawn,
-    rpc_sender!("ServerToggleAutospawn", [0x48, 0x89, 0x5c])
-);
-define_custom_resolver!(
-    ATBLPlayerController__ClientReceiveChat,
-    rpc_sender!("ClientReceiveChat", [0x4c, 0x8b, 0xdc])
-);
-define_custom_resolver!(
-    ATBLPlayerController__ClientReceiveLocalizedChat,
-    rpc_sender!("ClientReceiveLocalizedChat", [0x48, 0x89, 0x5c])
-);
+// The client RPC wrapper dispatches through the controller's ProcessEvent
+// override; intercepting UObject::ProcessEvent is too late to prevent sending.
+// Resolve its FName cache from the registered name, then the wrapper reference.
+define_custom_resolver!(ATBLPlayerController__ServerSubmitIdToken, {
+    BinaryMatcher::capture_patterns([
+        "41 B8 01 00 00 00 48 8D 15 [ ?? ?? ?? ?? ] 48 8D 0D [ ?? ?? ?? ?? ] E9 ?? ?? ?? ??",
+    ])?
+    .with_context()
+    .try_map_filter(|(ctx, node)| {
+        let name = ctx.image().memory.read_wstring(node.captures[0].rip4()?)?;
+        if name != "ServerSubmitIdToken" {
+            return Ok(None);
+        }
+        Ok(Some(node.captures[1].rip4()?))
+    })
+    .try_flat_map(|node| {
+        let cache = *node.value;
+        Ok(
+            BinaryMatcher::capture_patterns(["48 8B 15 [ ?? ?? ?? ?? ]"])?.try_map_filter(move |reference| {
+                Ok((reference.captures[0].rip4()? == cache).then_some(reference.captures[0].address - 3))
+            }),
+        )
+    })
+    .root_functions()
+    .addresses()
+    .with_context()
+    .try_map_filter(|(ctx, node)| {
+        let prefix = ctx.image().memory.array::<3>(*node.value)?;
+        Ok((prefix == [0x4c, 0x8b, 0xdc]).then_some(*node.value))
+    })
+    .ensure_one()
+});
 
 // The reflected exec wrapper tail-jumps to ListPlayers; Kismet recovery rejects external tail branches.
 define_pattern_resolver!(ATBLPlayerController__ListPlayers, [
@@ -172,12 +151,10 @@ impl ATBLPlayerController {
 impl ATBLPlayerController {
     #[cfg(feature = "server_registration")]
     #[kismet_rpc]
-    #[bind_resolved_func(ATBLPlayerController__ServerSetPlatformOSSUniqueId)]
     pub unsafe fn ServerSetPlatformOSSUniqueId(self: *mut Self, id: *const FUniqueNetIdRepl) {}
 
     /// Reliable server RPC: the server validates the client's autospawn request before applying it.
     #[kismet_rpc(with_validation = true)]
-    #[bind_resolved_func(ATBLPlayerController__ServerToggleAutospawn)]
     pub unsafe fn ServerToggleAutospawn(self: *mut Self, enabled: bool, leave_current_wave: bool) {}
 
     /// # ClientReceiveChat
@@ -186,7 +163,6 @@ impl ATBLPlayerController {
     /// # ClientReceiveChat_Implementation
     /// Adds the message to the client's chat overlay.
     #[kismet_rpc]
-    #[bind_resolved_func(ATBLPlayerController__ClientReceiveChat)]
     pub unsafe fn ClientReceiveChat(
         self: *mut Self,
         sender: *mut ATBLPlayerState,
@@ -198,6 +174,5 @@ impl ATBLPlayerController {
     }
 
     #[kismet_rpc]
-    #[bind_resolved_func(ATBLPlayerController__ClientReceiveLocalizedChat)]
     pub unsafe fn ClientReceiveLocalizedChat(self: *mut Self, message: *const FText, channel: u32) {}
 }
