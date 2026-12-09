@@ -214,16 +214,10 @@ pub struct KismetReflectionResolver<S = ()> {
     pub owner: &'static str,
     pub member: &'static str,
     target: BindingTarget,
-    signature: Option<MethodSignature>,
+    rpc_arity: Option<usize>,
     rpc_validation: Option<bool>,
     address: OnceLock<NonZeroUsize>,
     lock: Mutex<()>,
-}
-
-struct MethodSignature {
-    is_static: bool,
-    arity: std::ops::RangeInclusive<usize>,
-    returns_value: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -285,30 +279,13 @@ impl<S> KismetReflectionResolver<S> {
                 ));
             }
         }
-        if let Some(sig) = &self.signature {
-            if sig.is_static != function.is_static {
-                return Err(if function.is_static {
-                    "Static native method. Remove the self parameter."
-                } else {
-                    "Instance method. Add a self receiver to the declaration."
-                }
-                .into());
+        if let Some(arity) = self.rpc_arity {
+            if function.return_value_offset != u16::MAX {
+                return Err("Expected a void RPC; UFunction returns a value.".into());
             }
-            let returns_value = function.return_value_offset != u16::MAX;
-            if sig.returns_value != returns_value {
-                return Err(if returns_value {
-                    "UFunction returns a value. Declare its native return type."
-                } else {
-                    "UFunction returns void. Remove the declared return type."
-                }
-                .into());
-            }
-            // A returning native binding may explicitly declare the ABI's hidden return buffer.
-            let reflected = usize::from(arguments);
-            if !sig.arity.contains(&reflected) {
+            if arity != usize::from(arguments) {
                 return Err(format!(
-                    "Declaration has {} arguments; UFunction has {reflected}. Correct the native parameter list.",
-                    sig.arity.end()
+                    "Declaration has {arity} arguments; UFunction has {arguments}. Correct the native parameter list."
                 ));
             }
         }
@@ -320,7 +297,7 @@ impl<S> KismetReflectionResolver<S> {
             owner,
             member,
             target: BindingTarget::Native,
-            signature: None,
+            rpc_arity: None,
             rpc_validation: None,
             address: OnceLock::new(),
             lock: Mutex::new(()),
@@ -353,22 +330,10 @@ impl<S> KismetReflectionResolver<S> {
         });
         resolver
     }
-    pub const fn with_signature(
-        mut self,
-        is_static: bool,
-        arity: std::ops::RangeInclusive<usize>,
-        returns_value: bool,
-    ) -> Self {
-        self.signature = Some(MethodSignature {
-            is_static,
-            arity,
-            returns_value,
-        });
-        self
-    }
     pub const fn with_rpc(mut self, arity: usize, with_validation: bool) -> Self {
         self.rpc_validation = Some(with_validation);
-        self.with_signature(false, arity..=arity, false)
+        self.rpc_arity = Some(arity);
+        self
     }
     pub const fn exec(owner: &'static str, member: &'static str) -> Self {
         let mut resolver = Self::new(owner, member);
@@ -449,18 +414,6 @@ mod tests {
     #[test_case::test_case(2, u16::MAX, 2; "two arguments without return")]
     fn return_storage_is_not_an_argument(num_parms: u8, return_offset: u16, arguments: u8) {
         assert_eq!(function(num_parms, return_offset).arguments().unwrap(), arguments);
-    }
-
-    #[test_case::test_case(false, 0, false, "Remove the self parameter"; "receiver mismatch")]
-    #[test_case::test_case(true, 0, true, "Remove the declared return type"; "return mismatch")]
-    #[test_case::test_case(true, 1, false, "Correct the native parameter list"; "argument count mismatch")]
-    fn ordinary_signature_reports_the_correction(is_static: bool, arity: usize, returns_value: bool, fix: &str) {
-        let binding = KismetReflectionResolver::<()>::new("Class", "Call").with_signature(
-            is_static,
-            arity..=arity,
-            returns_value,
-        );
-        assert!(binding.validate(&function(0, u16::MAX)).unwrap_err().contains(fix));
     }
 
     #[test]
