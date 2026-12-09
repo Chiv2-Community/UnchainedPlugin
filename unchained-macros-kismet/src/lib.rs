@@ -243,7 +243,7 @@ impl<S> KismetReflectionResolver<S> {
             && self.rpc_validation.is_none()
         {
             return Err(
-                "Static native method. Remove #[kismet_virtual] and declare it without a self receiver.".into(),
+                "Static native method. Remove #[kismet_virtual] and declare it without a self parameter.".into(),
             );
         }
         if let Some(expected) = self.rpc_validation {
