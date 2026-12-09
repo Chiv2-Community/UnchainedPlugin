@@ -72,15 +72,19 @@ pub unsafe trait Reflection {
     }
 }
 
+impl LiveThunkAddress {
+    fn nonzero(self) -> Result<NonZeroUsize, String> {
+        NonZeroUsize::new(self.0).ok_or_else(|| "Reflected exec thunk is null".into())
+    }
+}
+
 impl FunctionMetadata {
     fn arguments(&self) -> Result<u8, String> {
         if !self.is_native {
             return Err("Reflected function is not native. Remove its native binding; use ProcessEvent to invoke its UFunction.".into());
         }
 
-        if self.exec_thunk.0 == 0 {
-            return Err("Reflected exec thunk is null".into());
-        }
+        self.exec_thunk.nonzero()?;
 
         self.num_parms
             .checked_sub(u8::from(self.return_value_offset != u16::MAX))
@@ -269,9 +273,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
 
 mod exec_thunk;
 
-#[doc(hidden)]
-pub use exec_thunk::decode_direct_call_target as native_body;
-pub use exec_thunk::{decode_direct_call_target, ExecEnvironment, ExecThunkParameters};
+pub use exec_thunk::{ExecEnvironment, ExecThunkParameters};
 
 #[cfg(test)]
 mod tests {

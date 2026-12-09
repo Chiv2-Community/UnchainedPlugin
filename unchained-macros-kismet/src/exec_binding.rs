@@ -1,4 +1,4 @@
-use crate::{schema::Parameter, KismetContext};
+use crate::{schema::Parameter, KismetContext, LiveThunkAddress};
 use std::{
     num::NonZeroUsize,
     sync::{Mutex, OnceLock},
@@ -20,7 +20,7 @@ pub struct KismetExecResolver<S = ()> {
 }
 
 struct ResolvedExec {
-    address: NonZeroUsize,
+    thunk: LiveThunkAddress,
     properties: Box<[usize]>,
     observation_thread: u32,
     dispatch: Option<crate::DummyDispatch>,
@@ -92,7 +92,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
         let _guard = self.lock.lock().map_err(|_| "Exec resolver lock poisoned")?;
 
         if let Some(state) = self.resolved.get() {
-            return Ok(state.address);
+            return state.thunk.nonzero();
         }
 
         let thread = context.observation_thread;
@@ -106,13 +106,13 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
         let properties = crate::schema::validate(&function, &schema, self.arguments, self.result)
             .map_err(|error| format!("{}::{}: {error}", self.owner, self.member))?;
 
-        let address = NonZeroUsize::new(function.exec_thunk.0).ok_or("Exec wrapper address is null")?;
+        let address = function.exec_thunk.nonzero()?;
 
         let parameters = properties.len();
 
         self.resolved
             .set(ResolvedExec {
-                address,
+                thunk: function.exec_thunk,
                 properties: properties.into_boxed_slice(),
                 observation_thread: thread,
                 dispatch: context.dummy_dispatch,

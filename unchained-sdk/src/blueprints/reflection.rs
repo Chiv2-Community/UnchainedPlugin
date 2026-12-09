@@ -7,7 +7,7 @@ use crate::Chivalry2::Engine::{EFunctionFlags, UClass, UObject};
 use crate::Chivalry2::Engine::{FProperty, UFunction};
 use std::ptr;
 use unchained_macros_kismet::schema::{FunctionSchema, PropertyKind, PropertyMetadata, PARM};
-use unchained_macros_kismet::{FunctionMetadata, LiveThunkAddress, NetworkRole, Reflection};
+use unchained_macros_kismet::{FunctionMetadata, NetworkRole, Reflection};
 use widestring::U16CString;
 
 pub(crate) struct EngineReflection;
@@ -43,8 +43,7 @@ unsafe fn metadata(function: *const UFunction) -> FunctionMetadata {
         } else {
             NetworkRole::InvalidDirection
         },
-        // Read storage directly; a null pointer must not become an invalid Rust fn value.
-        exec_thunk: LiveThunkAddress(unsafe { ptr::addr_of!((*function).func).cast::<usize>().read() }),
+        exec_thunk: unsafe { (*function).func },
         num_parms: unsafe { (*function).num_parms },
         return_value_offset: unsafe { (*function).return_value_offset },
     }

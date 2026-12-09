@@ -17,7 +17,8 @@ use binary_bloodhound::{BinaryMatcher, ValueOrigin};
 use iced_x86::Register;
 use patternsleuth::resolvers::AsyncContext;
 
-/// Address of a reflected exec thunk in the running game.
+/// Address of a reflected exec thunk in the running game. May be zero before validation.
+#[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LiveThunkAddress(pub usize);
 

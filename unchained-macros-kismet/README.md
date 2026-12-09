@@ -64,7 +64,7 @@ argument count, void return, network direction, and validation flag. A return
 parameter is excluded from the argument count. The reflection adapter cannot
 override the decoded native address.
 
-`decode_direct_call_target(thunk, module_base, frame_step, frame_step_explicit, parameters)` is Windows x64 only.
+`ExecEnvironment::decode_direct_call_target(thunk, parameters)` is Windows x64 only.
 It uses unwind metadata to bound the thunk and checks executable mappings.
 `ExecThunkParameters::Stepped` discovers the first direct call after the last
 recognized frame-step call. For functions with no non-return parameters,

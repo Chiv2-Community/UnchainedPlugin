@@ -138,9 +138,13 @@ impl ExecEnvironment {
         Ok(start..end)
     }
 
-    unsafe fn decode_direct_call_target(
+    /// Decode the direct call following parameter handling and return its live target address.
+    /// # Safety
+    /// The environment and thunk must belong to the live game module. The step addresses
+    /// and parameter convention must match the independently verified native declaration.
+    pub unsafe fn decode_direct_call_target(
         self,
-        LiveThunkAddress(thunk): LiveThunkAddress,
+        thunk: LiveThunkAddress,
         parameters: ExecThunkParameters,
     ) -> Result<usize, String> {
         let mut module = MODULEINFO::default();
@@ -160,7 +164,7 @@ impl ExecEnvironment {
             .checked_add(module.SizeOfImage as usize)
             .ok_or("Module range overflow")?;
 
-        let range = unsafe { self.extent(thunk) }?;
+        let range = unsafe { self.extent(thunk.0) }?;
 
         if range.end > end {
             return Err("Exec thunk exceeds the game module".into());
@@ -272,7 +276,7 @@ fn no_argument_advance(instructions: &[Instruction], offset: usize) -> Result<u6
 
 fn candidate(
     bytes: &[u8],
-    thunk: usize,
+    LiveThunkAddress(thunk): LiveThunkAddress,
     step: usize,
     explicit: usize,
     module: Range<usize>,
@@ -341,36 +345,10 @@ fn candidate(
     target.ok_or_else(|| "No direct native body after parameter handling; inlined thunks are unsupported".into())
 }
 
-/// Decode the direct native call after parameter handling and return its target address.
-///
-/// # Safety
-/// `base` must identify the live game module; `step` and `explicit` must be its
-/// verified frame-step entry addresses, not Rust wrappers or trampolines.
-/// Only use with independently verified direct-call native declarations.
-/// `parameters` must match reflection metadata; a return value is not an argument.
-pub unsafe fn decode_direct_call_target(
-    thunk: usize,
-    base: usize,
-    step: usize,
-    explicit: usize,
-    parameters: ExecThunkParameters,
-) -> Result<usize, String> {
-    let environment = ExecEnvironment {
-        module_base: base,
-        frame_step: step,
-        frame_step_explicit: explicit,
-        frame_code_offset: match parameters {
-            ExecThunkParameters::NoArguments { frame_code_offset } => frame_code_offset,
-            ExecThunkParameters::Stepped => 0,
-        },
-    };
-    unsafe { environment.decode_direct_call_target(LiveThunkAddress(thunk), parameters) }
-}
-
 #[cfg(test)]
 mod tests {
 
-    use super::{candidate, ExecThunkParameters};
+    use super::{candidate, ExecThunkParameters, LiveThunkAddress};
 
     fn call(bytes: &mut Vec<u8>, target: usize) {
         let next = 0x1000 + bytes.len() + 5;
@@ -397,7 +375,7 @@ mod tests {
         assert_eq!(
             candidate(
                 &bytes,
-                0x1000,
+                LiveThunkAddress(0x1000),
                 0x1100,
                 0x1200,
                 0x1000..0x2000,
@@ -432,7 +410,7 @@ mod tests {
     fn no_arguments(bytes: &[u8]) -> Result<usize, String> {
         candidate(
             bytes,
-            0x1000,
+            LiveThunkAddress(0x1000),
             0x1100,
             0x1200,
             0x1000..0x2000,
@@ -458,7 +436,7 @@ mod tests {
 
         assert!(candidate(
             &bytes,
-            0x1000,
+            LiveThunkAddress(0x1000),
             0x1100,
             0x1200,
             0x1000..0x2000,
@@ -468,7 +446,7 @@ mod tests {
 
         assert!(candidate(
             &bytes,
-            0x1000,
+            LiveThunkAddress(0x1000),
             0x1100,
             0x1200,
             0x1000..0x2000,
@@ -568,7 +546,15 @@ mod tests {
                 frame_code_offset: 0x20,
             },
         ] {
-            assert!(candidate(bytes, 0x1000, 0x1100, 0x1200, 0x1000..0x2000, parameters).is_err());
+            assert!(candidate(
+                bytes,
+                LiveThunkAddress(0x1000),
+                0x1100,
+                0x1200,
+                0x1000..0x2000,
+                parameters
+            )
+            .is_err());
         }
     }
 }

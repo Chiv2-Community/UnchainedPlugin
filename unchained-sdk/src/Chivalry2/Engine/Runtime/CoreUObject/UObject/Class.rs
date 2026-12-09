@@ -5,6 +5,7 @@ use crate::Chivalry2::Engine::TArray;
 use crate::Chivalry2::Engine::UObject;
 use crate::Chivalry2::Engine::*;
 use std::ffi::c_void;
+use unchained_macros_kismet::LiveThunkAddress;
 
 define_pattern_resolver!(UClass__GetConfigName, [
     "48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 70 48 8D B9 E8 00 00 00 48 8B DA 48 8B F1 BA 1F 00 00 00 8B 0F E8 ?? ?? ?? ?? 83 7F 04 00 41 0F 94 C0 44 84 C0 74 15 33 C0 48 89 03 48 8B 3D ?? ?? ?? ?? 48 8B"
@@ -258,9 +259,5 @@ pub struct UFunction {
     pub first_property_to_init: *const FProperty,
     pub event_graph_function: *const UFunction,
     pub event_graph_call_offset: i32,
-    pub func: unsafe extern "system" fn(
-        *mut UObject,
-        *mut crate::Chivalry2::Engine::Runtime::CoreUObject::UObject::Stack::FFrame,
-        *mut c_void,
-    ),
+    pub func: LiveThunkAddress,
 }
