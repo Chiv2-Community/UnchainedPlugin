@@ -122,6 +122,10 @@ and a `bool` return. The default is `false`; the setting must match the reflecte
 slots. It uses the supported Unreal wrapper layout: the validator callsite appears
 first in address order, followed by the implementation. It does not decode the verdict test.
 
+For manually constructed resolvers, use `rpc_validator(owner, member, arity)` for
+`_Validate` and `discover_virtual(owner, member).with_rpc(arity, true)` for
+`_Implementation`. Both check the reflected RPC's void return and argument count.
+
 ## Dummy entry listeners
 
 Verified native bodies use core’s `NativeTarget` with replacement, entry, and

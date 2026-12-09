@@ -199,15 +199,10 @@ impl<S> KismetReflectionResolver<S> {
         resolver
     }
     /// # Safety
-    /// The native ABI must match the selected method of this validated RPC.
-    pub const unsafe fn validated_rpc(owner: &'static str, member: &'static str, validator: bool) -> Self {
-        let mut resolver = Self::new(owner, member);
-        resolver.rpc_validation = Some(true);
-        resolver.target = BindingTarget::Discover(if validator {
-            VirtualMethod::Validator
-        } else {
-            VirtualMethod::Implementation
-        });
+    /// The native ABI must match the validator of this RPC.
+    pub const unsafe fn rpc_validator(owner: &'static str, member: &'static str, arity: usize) -> Self {
+        let mut resolver = Self::new(owner, member).with_rpc(arity, true);
+        resolver.target = BindingTarget::Discover(VirtualMethod::Validator);
         resolver
     }
     pub const fn with_rpc(mut self, arity: usize, with_validation: bool) -> Self {
@@ -348,11 +343,10 @@ mod tests {
         type Resolver = KismetReflectionResolver<()>;
         let class = "/Script/Fixture.Native";
         for binding in [
-            Resolver::exec(class, "Call"),
-            unsafe { Resolver::validated_rpc(class, "Call", false) },
-            unsafe { Resolver::validated_rpc(class, "Call", true) },
+            Resolver::exec(class, "Call").with_rpc(3, true),
+            unsafe { Resolver::discover_virtual(class, "Call") }.with_rpc(3, true),
+            unsafe { Resolver::rpc_validator(class, "Call", 3) },
         ] {
-            let binding = binding.with_rpc(3, true);
             assert!(unsafe { binding.resolve(&context) }
                 .unwrap_err()
                 .contains("3 arguments"));

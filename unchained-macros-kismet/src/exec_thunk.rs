@@ -114,10 +114,16 @@ impl ExecEnvironment {
     }
 
     pub(super) unsafe fn extent(self, address: usize) -> Result<Range<usize>, String> {
+        unsafe { self.unwind_extent(address)? }
+            .ok_or_else(|| "Code has no x64 unwind entry; leaf/no-op bodies are unsupported".into())
+    }
+
+    pub(super) unsafe fn unwind_extent(self, address: usize) -> Result<Option<Range<usize>>, String> {
         let mut image = 0;
 
-        let entry = unsafe { RtlLookupFunctionEntry(address as u64, &mut image, None).as_ref() }
-            .ok_or("Code has no x64 unwind entry; leaf/no-op bodies are unsupported")?;
+        let Some(entry) = (unsafe { RtlLookupFunctionEntry(address as u64, &mut image, None).as_ref() }) else {
+            return Ok(None);
+        };
 
         let start = image
             .checked_add(u64::from(entry.BeginAddress))
@@ -135,7 +141,7 @@ impl ExecEnvironment {
             return Err("Address is not an executable function entry in the game module".into());
         }
 
-        Ok(start..end)
+        Ok(Some(start..end))
     }
 
     /// Decode the direct call following parameter handling and return its live target address.

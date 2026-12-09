@@ -152,10 +152,11 @@ impl KismetContext {
             }
         };
         let target = unsafe { self.reflection.default_object_slot(owner, slot)? };
-        match unsafe { env.extent(target) } {
-            Ok(body) => return Ok(body.start),
-            Err(error) if method != VirtualMethod::Validator => return Err(error),
-            Err(_) => (),
+        if method != VirtualMethod::Validator {
+            return Ok(unsafe { env.extent(target)? }.start);
+        }
+        if let Some(body) = unsafe { env.unwind_extent(target)? } {
+            return Ok(body.start);
         }
         // A validator may be a leaf stub consisting of a direct jump to the real body.
         let end = target.checked_add(5).ok_or("Invalid validator stub address")?;
@@ -171,5 +172,75 @@ impl KismetContext {
             .checked_add_signed(offset as isize)
             .ok_or("Invalid validator jump")?;
         Ok(unsafe { env.extent(body)? }.start)
+    }
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+
+    // Both jumps have the same valid destination. Only the standalone leaf may be followed.
+    core::arch::global_asm!(
+        ".text",
+        ".globl kismet_test_body, kismet_test_interior, kismet_test_leaf",
+        ".seh_proc kismet_test_body",
+        "kismet_test_body:",
+        ".seh_endprologue",
+        "ret",
+        "kismet_test_interior:",
+        ".byte 0xe9",
+        ".long kismet_test_body - . - 4",
+        ".seh_endproc",
+        "kismet_test_leaf:",
+        ".byte 0xe9",
+        ".long kismet_test_body - . - 4",
+    );
+    unsafe extern "C" {
+        fn kismet_test_body();
+        fn kismet_test_interior();
+        fn kismet_test_leaf();
+    }
+
+    struct Slot(usize);
+    unsafe impl Reflection for Slot {
+        unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
+            unreachable!()
+        }
+        unsafe fn default_object_slot(&self, _: &str, slot: usize) -> Result<usize, String> {
+            assert_eq!(slot, 8);
+            Ok(self.0)
+        }
+    }
+
+    #[test]
+    fn validator_follows_only_unwindless_jumps() {
+        use windows::Win32::System::Diagnostics::Debug::RtlLookupFunctionEntry;
+        let body = kismet_test_body as *const () as usize;
+        let mut image = 0;
+        assert!(!unsafe { RtlLookupFunctionEntry(body as u64, &mut image, None) }.is_null());
+        let env = ExecEnvironment {
+            module_base: image as usize,
+            frame_step: 0,
+            frame_step_explicit: 0,
+            frame_code_offset: 0,
+        };
+        let thunk = LiveThunkAddress(body);
+        let resolve = |target| {
+            let mut context = unsafe { KismetContext::new(Slot(target), env) };
+            context.receiver_slots.insert(
+                thunk,
+                Ok(RpcSlots::ValidatedRpcVTableOffsets {
+                    validator: 8,
+                    implementation: 16,
+                }),
+            );
+            unsafe { context.resolve_virtual_method_thunk_address("Fixture", thunk, VirtualMethod::Validator, true) }
+        };
+        assert_eq!(resolve(body), Ok(body));
+        assert_eq!(resolve(kismet_test_leaf as *const () as usize), Ok(body));
+        assert_eq!(
+            resolve(kismet_test_interior as *const () as usize).unwrap_err(),
+            "Address is not an executable function entry in the game module"
+        );
     }
 }

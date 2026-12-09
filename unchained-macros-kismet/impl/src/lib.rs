@@ -131,7 +131,7 @@ fn return_value(output: &syn::ReturnType) -> Option<&Type> {
     }
 }
 
-fn rpc_signature(sig: &syn::Signature, rpc: &rpc::Rpc) -> syn::Result<Tokens> {
+fn rpc_arity(sig: &syn::Signature) -> syn::Result<usize> {
     // Core checks the receiver's pointee; RPCs specifically require a mutable pointer.
     let mutable_pointer = sig
         .receiver()
@@ -142,9 +142,7 @@ fn rpc_signature(sig: &syn::Signature, rpc: &rpc::Rpc) -> syn::Result<Tokens> {
             "expected a void instance RPC with self: *mut Self",
         ));
     }
-    let arity = sig.inputs.len() - 1;
-    let validated = rpc.with_validation;
-    Ok(quote!(.with_rpc(#arity, #validated)))
+    Ok(sig.inputs.len() - 1)
 }
 
 struct Bindings<'a> {
@@ -179,37 +177,39 @@ impl Bindings<'_> {
             method.sig.ident = format_ident!("{}_Implementation", method.sig.ident);
         }
         let dummy = method.attrs.iter().any(|attr| attr.path().is_ident("dummy"));
-        let check = match &rpc {
-            Some(rpc) => rpc_signature(&method.sig, rpc)?,
-            None => Tokens::new(),
-        };
+        let mut check = Tokens::new();
+        if let Some(rpc) = rpc {
+            let arity = rpc_arity(&method.sig)?;
+            let validated = rpc.with_validation;
+            check = quote!(.with_rpc(#arity, #validated));
+            if validated {
+                if matches!(
+                    resolution,
+                    NativeTargetResolution::VirtualCall {
+                        explicit_offset: Some(_)
+                    }
+                ) {
+                    return Err(syn::Error::new_spanned(
+                        method,
+                        "validated RPCs discover both slots; omit the explicit slot",
+                    ));
+                }
+                let mut validator = method.clone();
+                validator.sig.ident = format_ident!("{member}_Validate");
+                validator.sig.output = syn::parse_quote!(-> bool);
+                let owner = self.owner;
+                let constructor = quote!(unsafe {
+                    ::unchained_macros_kismet::KismetReflectionResolver::rpc_validator(#owner, #member, #arity)
+                });
+                self.emit_binding(validator, constructor, &Tokens::new());
+            }
+        }
         self.emit_exec(&method, member, &check);
         if dummy {
             let (metadata, helpers) = exec_bindings::expand_method(self.owner, self.filter, self.class, &method)?;
             self.items.extend(metadata);
             self.declarations.push(helpers);
             return Ok(());
-        }
-        if rpc.is_some_and(|rpc| rpc.with_validation) {
-            if matches!(
-                resolution,
-                NativeTargetResolution::VirtualCall {
-                    explicit_offset: Some(_)
-                }
-            ) {
-                return Err(syn::Error::new_spanned(
-                    method,
-                    "validated RPCs discover both slots; omit the explicit slot",
-                ));
-            }
-            let mut validator = method.clone();
-            validator.sig.ident = format_ident!("{member}_Validate");
-            validator.sig.output = syn::parse_quote!(-> bool);
-            let owner = self.owner;
-            let constructor = quote!(unsafe {
-                ::unchained_macros_kismet::KismetReflectionResolver::validated_rpc(#owner, #member, true)
-            });
-            self.emit_binding(validator, constructor, &check);
         }
         self.emit_binding(method, resolution.resolver(self.owner, member), &check);
         Ok(())
@@ -269,7 +269,7 @@ mod tests {
             syn::parse_quote!(unsafe fn Message(self: *const Self)),
             syn::parse_quote!(unsafe fn Message(self: *mut Self) -> bool),
         ] {
-            assert!(rpc_signature(&signature, &rpc::Rpc { with_validation: false }).is_err());
+            assert!(rpc_arity(&signature).is_err());
         }
     }
 
@@ -293,7 +293,11 @@ mod tests {
             assert!(!expanded.contains("fn Message ("));
             assert!(expanded.contains("fn Message_Implementation (self : * mut Self , text : * const FString"));
             assert_eq!(expanded.matches("discover_virtual").count(), 1);
-            assert_eq!(expanded.matches("with_rpc").count(), if enabled { 3 } else { 2 });
+            assert_eq!(expanded.matches("with_rpc").count(), 2);
+            assert_eq!(
+                expanded.contains("rpc_validator (\"/Script/Game.Controller\" , \"Message\" , 1usize)"),
+                enabled
+            );
             assert_eq!(
                 expanded.contains("fn Message_Validate (self : * mut Self , text : * const FString) -> bool"),
                 enabled
