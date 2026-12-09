@@ -65,9 +65,6 @@ define_custom_resolver!(ATBLPlayerController__ServerSubmitIdToken, {
     })
     .ensure_one()
 });
-define_pattern_resolver!(ATBLPlayerController__ServerSetPlatformOSSUniqueId_Implementation, [
-    "48 89 5C 24 08 57 48 83 EC 20 48 8B 99 60 02 00 00 48 8B FA 48 85 DB 74 2F E8 ?? ?? ?? ?? 48 8B 4B 10 4C 8D 40 30"
-]);
 
 // The reflected exec wrapper tail-jumps to ListPlayers; Kismet recovery rejects external tail branches.
 define_pattern_resolver!(ATBLPlayerController__ListPlayers, [
@@ -140,9 +137,6 @@ impl ATBLPlayerController {
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__LookupAdminCommandRole)]
     pub unsafe fn LookupAdminCommandRole(command: *const FString, role: *mut FString, special: *mut bool) -> bool {}
 
-    #[cfg(feature = "server_registration")]
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSetPlatformOSSUniqueId_Implementation)]
-    pub unsafe fn ServerSetPlatformOSSUniqueId_Implementation(self: *mut Self, id: *const FUniqueNetIdRepl) {}
     /// # Safety
     /// Call on the game thread with a live controller.
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ListPlayers)]
@@ -186,6 +180,11 @@ impl ATBLPlayerController {
 
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
 impl ATBLPlayerController {
+    // Steam and EGS step the ID, then call this slot on the controller.
+    #[cfg(feature = "server_registration")]
+    #[kismet_virtual(0x1440)]
+    pub unsafe fn ServerSetPlatformOSSUniqueId_Implementation(self: *mut Self, id: *const FUniqueNetIdRepl) {}
+
     #[kismet_virtual(0x1248)]
     pub unsafe fn ClientReceiveChat_Implementation(
         self: *mut Self,
