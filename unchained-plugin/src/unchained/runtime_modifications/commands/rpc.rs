@@ -21,31 +21,24 @@ const MAX_UNITS: usize = 8192;
 
 #[unchained_macros_core::bind_func_detour(ATBLPlayerController::LookupAdminCommandRole)]
 unsafe fn lookup_role(command: *const FString, role: *mut FString, server: *mut bool) -> bool {
+    if role.is_null() || server.is_null() {
+        return false;
+    }
     let Some(line) = (unsafe { command.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
         return false;
     };
     let Some(permission) = CommandPermissions::get().and_then(|p| p.native_lookup(&line, cli_args().is_server()))
     else {
+        return unsafe { ATBLPlayerController::LookupAdminCommandRole(command, role, server) };
+    };
+    let Some(required) = permission.role else {
         return false;
     };
-    let (Some(required), Some(role), Some(server)) =
-        (permission.role, unsafe { role.as_mut() }, unsafe { server.as_mut() })
-    else {
-        return false;
-    };
-    *role = FString::from(required);
-    *server = permission.side == Side::Server;
+    unsafe {
+        *role = FString::from(required);
+        *server = permission.side == Side::Server;
+    }
     true
-}
-
-#[unchained_macros_core::bind_func_detour(ATBLPlayerController::ServerAdminCmd_Validate, || cli_args().is_server())]
-unsafe fn validate(controller: *mut ATBLPlayerController, command: *const FString) -> bool {
-    let Some(line) = (unsafe { command.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
-        return false;
-    };
-    server_permission(&line).is_some_and(|permission| unsafe {
-        authorize(controller, command, &line, permission, &CommandSource::ClientConsole)
-    })
 }
 
 #[unchained_macros_core::bind_func_detour(ATBLPlayerController::ServerAdminCmd_Implementation, || cli_args().is_server())]
