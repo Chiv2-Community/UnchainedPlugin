@@ -13,7 +13,6 @@ unchained-build-plan.workspace = true
 [dependencies]
 binary_bloodhound.workspace = true
 patternsleuth.workspace = true
-object.workspace = true
 unchained-log4rs.workspace = true
 unchained-macros-core = { workspace = true }
 unchained-macros-kismet-impl = { workspace = true }
@@ -22,6 +21,7 @@ iced-x86 = { workspace = true }
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [dev-dependencies]
+object.workspace = true
 log.workspace = true
 test-case = { workspace = true }
 

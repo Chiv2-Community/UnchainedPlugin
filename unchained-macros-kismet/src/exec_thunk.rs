@@ -182,12 +182,25 @@ pub(crate) unsafe fn virtual_target(
     validated: Option<bool>,
 ) -> Result<usize, String> {
     let env = context.environment;
-    let code = unsafe { extent(thunk, env.module_base)? };
-    let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
+    // Verify the live entry belongs to this module before converting it to an image address.
+    unsafe { extent(thunk, env.module_base)? };
+    let image = context
+        .image
+        .get_or_init(|| {
+            patternsleuth::process::internal::read_image()
+                .map_err(|error| format!("Could not read the game image: {error}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    // Reflection gives a relocated process pointer. PatternSleuth uses the PE's image base.
+    let start = thunk
+        .checked_sub(env.module_base)
+        .and_then(|rva| image.base_address.checked_add(rva as u64))
+        .ok_or("Invalid reflected thunk address")?;
     let slot = match validated {
-        None => RpcImplementation::discover_rpc_implementation(bytes, thunk)?.implementation,
+        None => RpcImplementation::discover_rpc_implementation(image, start)?.implementation,
         Some(validator) => {
-            let slots = ValidatedRpcImplementation::discover_validated_rpc_implementation(bytes, thunk)?;
+            let slots = ValidatedRpcImplementation::discover_validated_rpc_implementation(image, start)?;
             if validator {
                 slots.validator
             } else {

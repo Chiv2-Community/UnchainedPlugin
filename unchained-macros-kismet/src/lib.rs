@@ -80,6 +80,7 @@ pub struct ExecEnvironment {
 
 /// Game-thread reflection adapter and executable environment.
 pub struct KismetContext {
+    image: std::cell::OnceCell<Result<patternsleuth::image::Image<'static>, String>>,
     reflection: Box<dyn Reflection>,
     dummy_dispatch: Option<DummyDispatch>,
     environment: ExecEnvironment,
@@ -95,6 +96,7 @@ impl KismetContext {
     pub unsafe fn new(reflection: impl Reflection + 'static, environment: ExecEnvironment) -> Self {
         Self {
             reflection: Box::new(reflection),
+            image: Default::default(),
             dummy_dispatch: None,
             environment,
             observation_thread: exec_binding::current_thread_id(),
@@ -393,6 +395,7 @@ mod tests {
 
         // An unusable environment ensures metadata errors never reach native decoding.
         let context = KismetContext {
+            image: Default::default(),
             dummy_dispatch: None,
             reflection: Box::new(MetadataReflection {
                 reads: reads.clone(),

@@ -15,6 +15,7 @@
 
 use binary_bloodhound::{BinaryMatcher, ValueOrigin};
 use iced_x86::Register;
+use patternsleuth::image::Image;
 
 /// The single receiver dispatch in an RPC without validation.
 #[derive(Debug, PartialEq, Eq)]
@@ -34,8 +35,8 @@ pub struct ValidatedRpcImplementation {
 
 impl RpcImplementation {
     /// Find the implementation slot in one complete exec thunk starting at `thunk`.
-    pub fn discover_rpc_implementation(bytes: &[u8], thunk: usize) -> Result<Self, String> {
-        match receiver_slots(bytes, thunk)?.as_slice() {
+    pub fn discover_rpc_implementation(image: &Image<'_>, thunk: u64) -> Result<Self, String> {
+        match receiver_slots(image, thunk)?.as_slice() {
             &[implementation] => Ok(Self { implementation }),
             slots => Err(format!("Expected one primary receiver callsite, found {}", slots.len())),
         }
@@ -44,8 +45,8 @@ impl RpcImplementation {
 
 impl ValidatedRpcImplementation {
     /// Find exactly two distinct slots in generated wrapper order: validator, then implementation.
-    pub fn discover_validated_rpc_implementation(bytes: &[u8], thunk: usize) -> Result<Self, String> {
-        match receiver_slots(bytes, thunk)?.as_slice() {
+    pub fn discover_validated_rpc_implementation(image: &Image<'_>, thunk: u64) -> Result<Self, String> {
+        match receiver_slots(image, thunk)?.as_slice() {
             &[validator, implementation] if validator != implementation => Ok(Self {
                 implementation,
                 validator,
@@ -59,14 +60,15 @@ impl ValidatedRpcImplementation {
     }
 }
 
-fn receiver_slots(bytes: &[u8], thunk: usize) -> Result<Vec<usize>, String> {
-    let start = thunk as u64;
-    let image = function_image(bytes, start)?;
-    let calls = patternsleuth::resolvers::eval(&image, |ctx| {
+fn receiver_slots(image: &Image<'_>, thunk: u64) -> Result<Vec<usize>, String> {
+    let calls = patternsleuth::resolvers::eval(image, |ctx| {
         Box::pin(async move {
             // vtable_calls emits this function's callsites in instruction-address order.
-            BinaryMatcher::address(start)
-                .vtable_calls()
+            BinaryMatcher::address(thunk)
+                .root_functions()
+                .filter(|root| root.start == thunk && root.size() <= 16 * 1024)
+                .ensure_one()
+                .sub(BinaryMatcher::address(thunk).vtable_calls())
                 .filter(|call| {
                     call.vptr_byte_offset == 0
                         && call.object_instance_origin == ValueOrigin::EntryRegister(Register::RCX)
@@ -79,41 +81,33 @@ fn receiver_slots(bytes: &[u8], thunk: usize) -> Result<Vec<usize>, String> {
     Ok(calls.iter().map(|call| call.slot_byte_offset).collect())
 }
 
-/// Supply the walker's PE root lookup with one runtime function covering the verified bytes.
-fn function_image(bytes: &[u8], start: u64) -> Result<patternsleuth::image::Image<'_>, String> {
-    use object::SectionKind;
-    use patternsleuth::{
-        image::{pe::PEImage, Image, ImageType},
-        Memory, NamedMemorySection,
-    };
-    if bytes.is_empty() || bytes.len() > 16 * 1024 {
-        return Err("Expected a bounded virtual exec thunk".into());
-    }
-    let size = bytes.len() as u32;
-    start
-        .checked_add(u64::from(size) + 16)
-        .ok_or("Function range overflow")?;
-    let end = start + u64::from(size);
-    let pdata: Vec<_> = [0, size, size + 12].into_iter().flat_map(u32::to_le_bytes).collect();
-    let sections = vec![
-        NamedMemorySection::new(".text".into(), start, SectionKind::Text, bytes),
-        NamedMemorySection::new(".pdata".into(), end, SectionKind::ReadOnlyData, pdata),
-        NamedMemorySection::new(".xdata".into(), end + 12, SectionKind::ReadOnlyData, &[1, 0, 0, 0][..]),
-    ];
-    Ok(Image::from_memory(
-        start,
-        Memory::from_sections(sections),
-        ImageType::PEImage(PEImage {
-            exception_directory_range: end..end + 12,
-            exception_children_cache: Default::default(),
-        }),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn fixture(bytes: &[u8]) -> Image<'_> {
+        use object::SectionKind;
+        use patternsleuth::{
+            image::{pe::PEImage, ImageType},
+            Memory, NamedMemorySection,
+        };
+        let start = 0x1000;
+        let size = bytes.len() as u32;
+        let end = start + u64::from(size);
+        let pdata: Vec<_> = [0, size, size + 12].into_iter().flat_map(u32::to_le_bytes).collect();
+        Image::from_memory(
+            start,
+            Memory::from_sections(vec![
+                NamedMemorySection::new(".text".into(), start, SectionKind::Text, bytes),
+                NamedMemorySection::new(".pdata".into(), end, SectionKind::ReadOnlyData, pdata),
+                NamedMemorySection::new(".xdata".into(), end + 12, SectionKind::ReadOnlyData, &[1, 0, 0, 0][..]),
+            ]),
+            ImageType::PEImage(PEImage {
+                exception_directory_range: end..end + 12,
+                exception_children_cache: Default::default(),
+            }),
+        )
+    }
     fn wrapper(slots: &[u8]) -> Vec<u8> {
         let mut bytes = vec![0x48, 0x89, 0xce]; // mov rsi,rcx: preserve this across calls
         for &slot in slots {
@@ -126,7 +120,7 @@ mod tests {
     #[test]
     fn validated_roles_follow_callsite_order_not_slot_order() {
         assert_eq!(
-            ValidatedRpcImplementation::discover_validated_rpc_implementation(&wrapper(&[48, 24]), 0x1000),
+            ValidatedRpcImplementation::discover_validated_rpc_implementation(&fixture(&wrapper(&[48, 24])), 0x1000),
             Ok(ValidatedRpcImplementation {
                 validator: 48,
                 implementation: 24
@@ -137,16 +131,18 @@ mod tests {
     #[test]
     fn validated_roles_require_two_distinct_slots() {
         for slots in [&[24][..], &[24, 24], &[24, 32, 40]] {
-            assert!(
-                ValidatedRpcImplementation::discover_validated_rpc_implementation(&wrapper(slots), 0x1000).is_err()
-            );
+            assert!(ValidatedRpcImplementation::discover_validated_rpc_implementation(
+                &fixture(&wrapper(slots)),
+                0x1000
+            )
+            .is_err());
         }
     }
 
     #[test]
     fn ordinary_binding_requires_one_receiver_callsite() {
         for slots in [&[][..], &[24, 32]] {
-            assert!(RpcImplementation::discover_rpc_implementation(&wrapper(slots), 0x1000).is_err());
+            assert!(RpcImplementation::discover_rpc_implementation(&fixture(&wrapper(slots)), 0x1000).is_err());
         }
     }
 
@@ -159,7 +155,7 @@ mod tests {
         ];
         bytes.extend_from_slice(&wrapper(&[24])[3..]);
         assert_eq!(
-            RpcImplementation::discover_rpc_implementation(&bytes, 0x1000),
+            RpcImplementation::discover_rpc_implementation(&fixture(&bytes), 0x1000),
             Ok(RpcImplementation { implementation: 24 })
         );
     }
