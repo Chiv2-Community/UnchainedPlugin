@@ -1,7 +1,8 @@
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
-use syn::{ItemImpl, Type};
+use std::collections::HashSet;
+use syn::{Ident, ImplItem, ImplItemFn, ItemImpl, LitStr, Type};
 
 mod exec_bindings;
 mod rpc;
@@ -72,212 +73,30 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
 
     let implementation_cfg: Vec<_> = cfg_attributes(&implementation.attrs).cloned().collect();
 
-    let mut declarations = Vec::new();
-
-    let mut names: std::collections::HashSet<_> = implementation
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            syn::ImplItem::Fn(method) => Some(method.sig.ident.to_string()),
-            syn::ImplItem::Const(item) => Some(item.ident.to_string()),
-            _ => None,
-        })
-        .collect();
-
-    let mut items = Vec::new();
-
-    for mut item in std::mem::take(&mut implementation.items) {
-        let syn::ImplItem::Fn(method) = &mut item else {
-            items.push(item);
-
-            continue;
-        };
-
-        if method.attrs.iter().any(|attribute| {
-            attribute
-                .path()
-                .segments
-                .last()
-                .is_some_and(|segment| segment.ident == "bind_resolved_func")
-        }) {
-            return Err(syn::Error::new_spanned(
-                method,
-                "Kismet methods cannot also declare an address binding",
-            ));
-        }
-
-        let mut with_validation = false;
-        let rpc = if let Some(index) = method.attrs.iter().position(|a| a.path().is_ident("kismet_rpc")) {
-            let attr = method.attrs.remove(index);
-            if !matches!(attr.meta, syn::Meta::Path(_)) {
-                let mut option = None;
-                attr.parse_nested_meta(|meta| {
-                    if !meta.path.is_ident("with_validation") || option.is_some() {
-                        return Err(meta.error("expected with_validation = true or false once"));
-                    }
-                    option = Some(meta.value()?.parse::<syn::LitBool>()?.value);
-                    Ok(())
-                })?;
-                with_validation =
-                    option.ok_or_else(|| syn::Error::new_spanned(&attr, "expected with_validation = true or false"))?;
-            }
-            if method
-                .attrs
-                .iter()
-                .any(|a| a.path().is_ident("dummy") || a.path().is_ident("kismet_rpc"))
-                || method.sig.ident.to_string().ends_with("_Implementation")
-            {
-                return Err(syn::Error::new_spanned(
-                    attr,
-                    "use #[kismet_rpc] once on the registered RPC name",
-                ));
-            }
-            let parameters = rpc::parameters(method)?;
-            method.sig.ident = format_ident!("{}_Implementation", method.sig.ident);
-            if !names.insert(method.sig.ident.to_string()) {
-                return Err(syn::Error::new_spanned(
-                    method,
-                    "generated RPC implementation name conflicts with an associated item",
-                ));
-            }
-            Some(parameters)
-        } else {
-            None
-        };
-        let rpc_check = rpc
-            .as_ref()
-            .map(|parameters| quote!(.with_rpc(#parameters, #with_validation)));
-        let slot = if let Some(index) = method.attrs.iter().position(|a| a.path().is_ident("kismet_virtual")) {
-            let attribute = method.attrs.remove(index);
-            Some(if matches!(attribute.meta, syn::Meta::Path(_)) {
-                None
-            } else {
-                Some(attribute.parse_args::<syn::LitInt>()?)
+    let mut bindings = Bindings {
+        class,
+        owner: &owner,
+        filter: &filter,
+        names: implementation
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                ImplItem::Fn(method) => Some(method.sig.ident.to_string()),
+                ImplItem::Const(item) => Some(item.ident.to_string()),
+                _ => None,
             })
-        } else {
-            rpc.as_ref().map(|_| None)
-        };
-        let native_name = method.sig.ident.to_string();
-        // Unreal registers RPC implementations without their C++ implementation suffix.
-        let member = if slot.is_some() {
-            native_name.strip_suffix("_Implementation").unwrap_or(&native_name)
-        } else {
-            &native_name
-        };
-        let exec = format_ident!("exec{}", member);
-        if !names.insert(exec.to_string()) {
-            return Err(syn::Error::new_spanned(
-                method,
-                "generated exec method conflicts with an associated item",
-            ));
-        }
-        let exec_resolver = format_ident!("__UNCHAINED_RAW_EXEC_{}", method.sig.ident);
-        let key = format!("{class}__{exec}");
-
-        let vis = &method.vis;
-        let guards: Vec<_> = cfg_attributes(&method.attrs).collect();
-        declarations.push(quote! {
-            #(#guards)*
-            #[allow(non_upper_case_globals)]
-            static #exec_resolver: ::unchained_macros_core::Resolver<::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>> = {
-                ::unchained_macros_core::__private::inventory::submit! {
-                    &#exec_resolver as &dyn ::unchained_macros_core::__private::ResolverInfo
-                }
-                ::unchained_macros_core::Resolver {
-                    name: #key, filter: #filter,
-                    implementation: ::unchained_macros_kismet::KismetReflectionResolver::exec(#owner, #member)#rpc_check,
-                }
-            };
-        });
-        items.push(syn::parse_quote! {
-            #(#guards)*
-            #[allow(non_snake_case)]
-            #[doc = "# Safety"]
-            #[doc = "Pass the live UObject context, FFrame and result storage for this reflected invocation. The wrapper consumes the frame."]
-            #[bind_resolved_func(::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>, &#exec_resolver)]
-            #vis unsafe fn #exec(context: *mut ::core::ffi::c_void, frame: *mut ::core::ffi::c_void, result: *mut ::core::ffi::c_void) {}
-        });
-
-        if method.attrs.iter().any(|attribute| attribute.path().is_ident("dummy")) {
-            if !names.insert(format!("__UNCHAINED_TARGET_{}", method.sig.ident)) {
-                return Err(syn::Error::new_spanned(
-                    method,
-                    "generated binding metadata conflicts with an associated item",
-                ));
-            }
-
-            let (metadata, helpers) = exec_bindings::expand_method(&owner, &filter, class, method)?;
-
-            items.extend(metadata);
-
-            declarations.push(helpers);
-
-            continue;
-        }
-
-        if with_validation && matches!(slot, Some(Some(_))) {
-            return Err(syn::Error::new_spanned(
-                method,
-                "validated RPCs discover both slots; omit the explicit slot",
-            ));
-        }
-        let constructor = match slot {
-            _ if with_validation => {
-                quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::validated_rpc(#owner, #member, false) })
-            }
-            Some(None) => {
-                quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::discover_virtual(#owner, #member) })
-            }
-            Some(Some(slot)) => {
-                quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::virtual_slot(#owner, #member, #slot) })
-            }
-            None => quote!(::unchained_macros_kismet::KismetReflectionResolver::new(#owner, #member)),
-        };
-
-        let mut bindings = vec![(method.clone(), constructor)];
-        if with_validation {
-            let mut validator = method.clone();
-            validator.sig.ident = format_ident!("{member}_Validate");
-            validator.sig.output = syn::parse_quote!(-> bool);
-            if !names.insert(validator.sig.ident.to_string()) {
-                return Err(syn::Error::new_spanned(
-                    method,
-                    "generated RPC validator conflicts with an associated item",
-                ));
-            }
-            bindings.push((validator, quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::validated_rpc(#owner, #member, true) })));
-        }
-        for (mut native, constructor) in bindings {
-            let resolver_name = format!("{}__{}", class, native.sig.ident);
-
-            let resolver = format_ident!("__UNCHAINED_KISMET_RESOLVER_{}", native.sig.ident);
-
-            let cfg: Vec<_> = cfg_attributes(&native.attrs).cloned().collect();
-
-            declarations.push(quote! {
-                #(#cfg)*
-                #[allow(non_upper_case_globals)]
-                static #resolver: ::unchained_macros_core::Resolver<::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>> = {
-                    ::unchained_macros_core::__private::inventory::submit! {
-                        &#resolver as &dyn ::unchained_macros_core::__private::ResolverInfo
-                    }
-                    ::unchained_macros_core::Resolver {
-                        name: #resolver_name,
-                        implementation: (#constructor)#rpc_check,
-                        filter: #filter,
-                    }
-                };
-            });
-
-            native.attrs.push(syn::parse_quote!(#[bind_resolved_func(
-                ::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>, &#resolver
-            )]));
-
-            items.push(syn::ImplItem::Fn(native));
+            .collect(),
+        items: Vec::new(),
+        declarations: Vec::new(),
+    };
+    for item in std::mem::take(&mut implementation.items) {
+        match item {
+            ImplItem::Fn(method) => bindings.expand_method(method)?,
+            other => bindings.items.push(other),
         }
     }
-
-    implementation.items = items;
+    implementation.items = bindings.items;
+    let declarations = bindings.declarations;
 
     Ok(quote! {
         #(#implementation_cfg)*
@@ -287,6 +106,167 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
             #implementation
         };
     })
+}
+
+enum Dispatch {
+    Direct,
+    Discover,
+    Slot(syn::LitInt),
+}
+
+impl Dispatch {
+    fn take(method: &mut ImplItemFn, rpc: bool) -> syn::Result<Self> {
+        let Some(index) = method.attrs.iter().position(|a| a.path().is_ident("kismet_virtual")) else {
+            return Ok(if rpc { Self::Discover } else { Self::Direct });
+        };
+        let attr = method.attrs.remove(index);
+        if matches!(attr.meta, syn::Meta::Path(_)) {
+            Ok(Self::Discover)
+        } else {
+            attr.parse_args().map(Self::Slot)
+        }
+    }
+
+    fn resolver(&self, owner: &LitStr, member: &str) -> Tokens {
+        let resolver = quote!(::unchained_macros_kismet::KismetReflectionResolver);
+        match self {
+            Self::Direct => quote!(#resolver::new(#owner, #member)),
+            Self::Discover => quote!(unsafe { #resolver::discover_virtual(#owner, #member) }),
+            Self::Slot(slot) => quote!(unsafe { #resolver::virtual_slot(#owner, #member, #slot) }),
+        }
+    }
+}
+
+struct Bindings<'a> {
+    class: &'a Ident,
+    owner: &'a LitStr,
+    filter: &'a Tokens,
+    names: HashSet<String>,
+    declarations: Vec<Tokens>,
+    items: Vec<ImplItem>,
+}
+
+impl Bindings<'_> {
+    fn expand_method(&mut self, mut method: ImplItemFn) -> syn::Result<()> {
+        if method.attrs.iter().any(|attr| {
+            attr.path()
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "bind_resolved_func")
+        }) {
+            return Err(syn::Error::new_spanned(
+                method,
+                "Kismet methods cannot also declare an address binding",
+            ));
+        }
+        let rpc = rpc::Rpc::take(&mut method)?;
+        let dispatch = Dispatch::take(&mut method, rpc.is_some())?;
+        let name = method.sig.ident.to_string();
+        let member = match dispatch {
+            Dispatch::Direct => &name,
+            _ => name.strip_suffix("_Implementation").unwrap_or(&name),
+        };
+        if rpc.is_some() {
+            method.sig.ident = format_ident!("{}_Implementation", method.sig.ident);
+            self.reserve(&method, &method.sig.ident, "RPC implementation name")?;
+        }
+        let check = rpc.as_ref().map(rpc::Rpc::resolver_check).unwrap_or_default();
+        self.emit_exec(&method, member, &check)?;
+        if method.attrs.iter().any(|attr| attr.path().is_ident("dummy")) {
+            self.reserve(
+                &method,
+                &format_ident!("__UNCHAINED_TARGET_{}", method.sig.ident),
+                "binding metadata",
+            )?;
+            let (metadata, helpers) = exec_bindings::expand_method(self.owner, self.filter, self.class, &mut method)?;
+            self.items.extend(metadata);
+            self.declarations.push(helpers);
+        } else if rpc.is_some_and(|rpc| rpc.with_validation) {
+            if matches!(dispatch, Dispatch::Slot(_)) {
+                return Err(syn::Error::new_spanned(
+                    method,
+                    "validated RPCs discover both slots; omit the explicit slot",
+                ));
+            }
+            self.emit_validated_rpc(method, member, &check)?;
+        } else {
+            self.emit_native(method, dispatch.resolver(self.owner, member), &check);
+        }
+        Ok(())
+    }
+
+    fn reserve(&mut self, method: &ImplItemFn, name: &Ident, kind: &str) -> syn::Result<()> {
+        if self.names.insert(name.to_string()) {
+            Ok(())
+        } else {
+            Err(syn::Error::new_spanned(
+                method,
+                format!("generated {kind} conflicts with an associated item"),
+            ))
+        }
+    }
+
+    fn emit_validated_rpc(&mut self, method: ImplItemFn, member: &str, check: &Tokens) -> syn::Result<()> {
+        let mut validator = method.clone();
+        validator.sig.ident = format_ident!("{member}_Validate");
+        validator.sig.output = syn::parse_quote!(-> bool);
+        self.reserve(&method, &validator.sig.ident, "RPC validator")?;
+        let owner = self.owner;
+        for (method, is_validator) in [(method, false), (validator, true)] {
+            let constructor = quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::validated_rpc(#owner, #member, #is_validator) });
+            self.emit_native(method, constructor, check);
+        }
+        Ok(())
+    }
+
+    fn emit_exec(&mut self, method: &ImplItemFn, member: &str, check: &Tokens) -> syn::Result<()> {
+        let exec = format_ident!("exec{}", member);
+        self.reserve(method, &exec, "exec method")?;
+        let resolver = format_ident!("__UNCHAINED_RAW_EXEC_{}", method.sig.ident);
+        let owner = self.owner;
+        self.emit_resolver(
+            method,
+            &exec,
+            &resolver,
+            quote!(::unchained_macros_kismet::KismetReflectionResolver::exec(#owner, #member)#check),
+        );
+        let vis = &method.vis;
+        let guards = cfg_attributes(&method.attrs);
+        self.items.push(syn::parse_quote! {
+            #(#guards)*
+            #[allow(non_snake_case)]
+            #[doc = "# Safety"]
+            #[doc = "Pass the live UObject context, FFrame and result storage for this reflected invocation. The wrapper consumes the frame."]
+            #[bind_resolved_func(::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>, &#resolver)]
+            #vis unsafe fn #exec(context: *mut ::core::ffi::c_void, frame: *mut ::core::ffi::c_void, result: *mut ::core::ffi::c_void) {}
+        });
+        Ok(())
+    }
+
+    fn emit_native(&mut self, mut method: ImplItemFn, constructor: Tokens, check: &Tokens) {
+        let resolver = format_ident!("__UNCHAINED_KISMET_RESOLVER_{}", method.sig.ident);
+        self.emit_resolver(&method, &method.sig.ident, &resolver, quote!((#constructor)#check));
+        method.attrs.push(syn::parse_quote!(#[bind_resolved_func(
+            ::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>, &#resolver
+        )]));
+        self.items.push(ImplItem::Fn(method));
+    }
+
+    fn emit_resolver(&mut self, method: &ImplItemFn, name: &Ident, resolver: &Ident, constructor: Tokens) {
+        let key = format!("{}__{name}", self.class);
+        let filter = self.filter;
+        let guards = cfg_attributes(&method.attrs);
+        self.declarations.push(quote! {
+            #(#guards)*
+            #[allow(non_upper_case_globals)]
+            static #resolver: ::unchained_macros_core::Resolver<::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>> = {
+                ::unchained_macros_core::__private::inventory::submit! {
+                    &#resolver as &dyn ::unchained_macros_core::__private::ResolverInfo
+                }
+                ::unchained_macros_core::Resolver { name: #key, filter: #filter, implementation: #constructor }
+            };
+        });
+    }
 }
 
 #[cfg(test)]
