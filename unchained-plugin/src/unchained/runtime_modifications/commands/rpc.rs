@@ -1,5 +1,5 @@
 //! Dispatch declared commands through the game's reliable ServerAdminCmd RPC.
-use super::permissions::{lookup, RequiredPermission, Side};
+use crate::unchained::features::administration::command_permissions::{CommandPermissions, RequiredPermission, Side};
 use crate::unchained::{
     commands::CommandDeclaration,
     events::models::{
@@ -24,7 +24,8 @@ unsafe fn lookup_role(command: *const FString, role: *mut FString, server: *mut 
     let Some(line) = (unsafe { command.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
         return false;
     };
-    let Some(permission) = super::permissions::native_lookup(&line, cli_args().is_server()) else {
+    let Some(permission) = CommandPermissions::get().and_then(|p| p.native_lookup(&line, cli_args().is_server()))
+    else {
         return false;
     };
     let (Some(required), Some(role), Some(server)) =
@@ -42,7 +43,7 @@ unsafe fn validate(controller: *mut ATBLPlayerController, command: *const FStrin
     let Some(line) = (unsafe { command.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
         return false;
     };
-    lookup(&line, Side::Server).is_some_and(|permission| unsafe {
+    server_permission(&line).is_some_and(|permission| unsafe {
         authorize(controller, command, &line, permission, &CommandSource::ClientConsole)
     })
 }
@@ -52,7 +53,7 @@ unsafe fn dispatch(controller: *mut ATBLPlayerController, command: *const FStrin
     let Some(line) = (unsafe { command.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
         return;
     };
-    let Some(permission) = lookup(&line, Side::Server) else {
+    let Some(permission) = server_permission(&line) else {
         return;
     };
     if !unsafe { authorize(controller, command, &line, permission, &CommandSource::ClientConsole) } {
@@ -66,7 +67,7 @@ unsafe fn dispatch(controller: *mut ATBLPlayerController, command: *const FStrin
 }
 
 pub(crate) fn try_forward_console(line: &str) -> bool {
-    let Some(d) = lookup(line, Side::Server).and_then(|p| p.declaration) else {
+    let Some(d) = server_permission(line).and_then(|p| p.declaration) else {
         return false;
     };
     if !d.sources.console || !valid_line(line) {
@@ -85,7 +86,7 @@ pub(crate) fn try_forward_console(line: &str) -> bool {
 /// Chat already traveled to the server through the game's chat RPC. Only the
 /// authoritative copy may dispatch it; recipients must never forward other players' messages.
 pub(crate) fn handle_chat(player: &ATBLPlayerState, line: &str, authority: bool) -> bool {
-    let Some(permission) = lookup(line, Side::Server) else {
+    let Some(permission) = server_permission(line) else {
         return false;
     };
     let Some(d) = permission.declaration else { return false };
@@ -99,6 +100,10 @@ pub(crate) fn handle_chat(player: &ATBLPlayerState, line: &str, authority: bool)
         }
     }
     true
+}
+
+fn server_permission(line: &str) -> Option<RequiredPermission> {
+    CommandPermissions::get()?.required_permission(line, Side::Server)
 }
 
 fn valid_line(line: &str) -> bool {
