@@ -91,7 +91,7 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
 enum Dispatch {
     Direct,
     Discover,
-    Slot(syn::LitInt),
+    VtableOffset(syn::LitInt),
 }
 
 impl Dispatch {
@@ -103,7 +103,7 @@ impl Dispatch {
         if matches!(attr.meta, syn::Meta::Path(_)) {
             Ok(Self::Discover)
         } else {
-            attr.parse_args().map(Self::Slot)
+            attr.parse_args().map(Self::VtableOffset)
         }
     }
 
@@ -112,7 +112,7 @@ impl Dispatch {
         match self {
             Self::Direct => quote!(#resolver::new(#owner, #member)),
             Self::Discover => quote!(unsafe { #resolver::discover_virtual(#owner, #member) }),
-            Self::Slot(slot) => quote!(unsafe { #resolver::virtual_slot(#owner, #member, #slot) }),
+            Self::VtableOffset(offset) => quote!(unsafe { #resolver::virtual_slot(#owner, #member, #offset) }),
         }
     }
 }
@@ -199,7 +199,7 @@ impl Bindings<'_> {
             self.items.extend(metadata);
             self.declarations.push(helpers);
         } else if rpc.is_some_and(|rpc| rpc.with_validation) {
-            if matches!(dispatch, Dispatch::Slot(_)) {
+            if matches!(dispatch, Dispatch::VtableOffset(_)) {
                 return Err(syn::Error::new_spanned(
                     method,
                     "validated RPCs discover both slots; omit the explicit slot",
