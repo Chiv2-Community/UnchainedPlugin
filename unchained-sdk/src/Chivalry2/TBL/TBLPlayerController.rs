@@ -150,8 +150,8 @@ impl ATBLPlayerController {
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
 impl ATBLPlayerController {
     #[cfg(feature = "server_registration")]
-    #[kismet_virtual]
-    pub unsafe fn ServerSetPlatformOSSUniqueId_Implementation(self: *mut Self, id: *const FUniqueNetIdRepl) {}
+    #[kismet_rpc]
+    pub unsafe fn ServerSetPlatformOSSUniqueId(self: *mut Self, id: *const FUniqueNetIdRepl) {}
 
     #[kismet_virtual(0x1248)]
     pub unsafe fn ClientReceiveChat_Implementation(

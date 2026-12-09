@@ -51,7 +51,7 @@ pub const REFERENCE_PARM: u64 = 0x0800_0000;
 
 pub const CONST_PARM: u64 = 0x2;
 
-fn matches(kind: &PropertyKind, expected: &str) -> bool {
+pub(crate) fn matches(kind: &PropertyKind, expected: &str) -> bool {
     match kind {
         PropertyKind::Bool => expected == "BoolProperty",
         PropertyKind::Byte => expected == "ByteProperty",

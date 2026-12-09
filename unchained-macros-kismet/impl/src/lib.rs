@@ -4,6 +4,7 @@ use quote::{format_ident, quote};
 use syn::{ItemImpl, Type};
 
 mod exec_bindings;
+mod rpc;
 
 /// Bind native C++ methods by reflected class path through the host's Kismet backend.
 /// Native methods resolve C++ bodies; `#[dummy]` methods observe exec entry only.
@@ -105,6 +106,36 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
             ));
         }
 
+        let rpc = if let Some(index) = method.attrs.iter().position(|a| a.path().is_ident("kismet_rpc")) {
+            let attr = method.attrs.remove(index);
+            if !matches!(attr.meta, syn::Meta::Path(_))
+                || method
+                    .attrs
+                    .iter()
+                    .any(|a| a.path().is_ident("dummy") || a.path().is_ident("kismet_rpc"))
+                || method.sig.ident.to_string().ends_with("_Implementation")
+            {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "use #[kismet_rpc] once on the registered RPC name",
+                ));
+            }
+            let binding = format_ident!("__UNCHAINED_RPC_{}", method.sig.ident);
+            let (frame, send) = rpc::expand(method, &binding)?;
+            declarations.push(frame);
+            items.push(send);
+            method.sig.ident = format_ident!("{}_Implementation", method.sig.ident);
+            if !names.insert(method.sig.ident.to_string()) {
+                return Err(syn::Error::new_spanned(
+                    method,
+                    "generated RPC implementation name conflicts with an associated item",
+                ));
+            }
+            Some(binding)
+        } else {
+            None
+        };
+        let rpc_check = rpc.as_ref().map(|binding| quote!(.with_rpc(&#binding)));
         let slot = if let Some(index) = method.attrs.iter().position(|a| a.path().is_ident("kismet_virtual")) {
             let attribute = method.attrs.remove(index);
             Some(if matches!(attribute.meta, syn::Meta::Path(_)) {
@@ -113,7 +144,7 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
                 Some(attribute.parse_args::<syn::LitInt>()?)
             })
         } else {
-            None
+            rpc.as_ref().map(|_| None)
         };
         let native_name = method.sig.ident.to_string();
         // Unreal registers RPC implementations without their C++ implementation suffix.
@@ -143,7 +174,7 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
                 }
                 ::unchained_macros_core::Resolver {
                     name: #key, filter: #filter,
-                    implementation: ::unchained_macros_kismet::KismetReflectionResolver::exec(#owner, #member),
+                    implementation: ::unchained_macros_kismet::KismetReflectionResolver::exec(#owner, #member)#rpc_check,
                 }
             };
         });
@@ -198,7 +229,7 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
                 }
                 ::unchained_macros_core::Resolver {
                     name: #resolver_name,
-                    implementation: #constructor,
+                    implementation: (#constructor)#rpc_check,
                     filter: #filter,
                 }
             };
@@ -227,6 +258,26 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn rpc_emits_transport_vm_and_native_bindings_from_one_declaration() {
+        let result = expand(
+            quote!("/Script/Game.Controller"),
+            quote! {
+                impl Controller {
+                    #[kismet_rpc]
+                    unsafe fn Message(self: *mut Self, text: *const FString, count: i32) {}
+                }
+            },
+        )
+        .unwrap();
+        syn::parse2::<syn::File>(result.clone()).unwrap();
+        let text = result.to_string();
+        assert!(text.contains("fn Message (self : * mut Self , text : FString , count : i32) -> Result"));
+        assert!(text.contains("fn Message_Implementation (self : * mut Self , text : * const FString"));
+        assert!(text.contains("fn execMessage "));
+        assert_eq!(text.matches("with_rpc").count(), 2);
+    }
 
     #[test]
     fn bare_virtual_uses_the_registered_rpc_name_without_a_slot_literal() {
