@@ -57,19 +57,18 @@ impl KismetContext {
             else {
                 continue;
             };
-            let (metadata, _) = unsafe { resolver.metadata(self) }.map_err(|e| format!("{}: {e}", binding.name()))?;
+            let (metadata, _) = unsafe { resolver.metadata(self) }.map_err(|e| binding.format_error(e))?;
             function.insert(metadata);
             let thunk = metadata.exec_thunk;
             if let std::collections::btree_map::Entry::Vacant(entry) = thunks.entry(thunk) {
                 let image = match &mut image {
                     Some(image) => image,
                     None => image.insert(
-                        read_discovery_image(self.environment.module_base)
-                            .map_err(|e| format!("{}: {e}", binding.name()))?,
+                        read_discovery_image(self.environment.module_base).map_err(|e| binding.format_error(e))?,
                     ),
                 };
                 let address = unsafe { self.resolve_thunk_address(thunk, image.base_address) }
-                    .map_err(|e| format!("{}: {e}", binding.name()))?;
+                    .map_err(|e| binding.format_error(e))?;
                 entry.insert(address);
             }
         }
