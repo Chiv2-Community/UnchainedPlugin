@@ -11,15 +11,17 @@ impl Rpc {
         };
         let attr = method.attrs.remove(index);
         let with_validation = validation_option(&attr)?;
+        let name = method.sig.ident.to_string();
         if method
             .attrs
             .iter()
             .any(|a| a.path().is_ident("dummy") || a.path().is_ident("kismet_rpc"))
-            || method.sig.ident.to_string().ends_with("_Implementation")
+            || name.ends_with("_Implementation")
+            || name.ends_with("_Validate")
         {
             return Err(syn::Error::new_spanned(
                 attr,
-                "use #[kismet_rpc] once on the registered RPC name",
+                "The #[kismet_rpc] macro belongs on the root rpc method. Not _Implementation or _Validate.  Place it only on the root RPC method, and the others will be generated automatically",
             ));
         }
         Ok(Some(Self { with_validation }))
@@ -42,4 +44,19 @@ fn validation_option(attr: &syn::Attribute) -> syn::Result<bool> {
         Ok(())
     })?;
     Ok(with_validation_opt.unwrap_or(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rpc_attribute_rejects_generated_method_names() {
+        for name in ["Message_Implementation", "Message_Validate"] {
+            let name = quote::format_ident!("{name}");
+            let mut method = syn::parse_quote!(#[kismet_rpc] unsafe fn #name(self: *mut Self) {});
+            let error = Rpc::take(&mut method).err().expect("expected a placement error");
+            assert!(error.to_string().contains("Place it only on the root RPC method"));
+        }
+    }
 }
