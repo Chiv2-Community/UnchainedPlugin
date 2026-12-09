@@ -37,12 +37,8 @@ pub struct ValidatedRpcImplementation {
 }
 
 impl RpcImplementation {
-    /// Find the implementation slot in one complete exec thunk starting at `thunk_address`.
-    pub fn discover_rpc_implementation(image: &Image<'_>, thunk_address: u64) -> Result<Self, String> {
-        Self::from_slots(&receiver_slots(image, thunk_address)?)
-    }
-
-    pub(crate) fn from_slots(slots: &[usize]) -> Result<Self, String> {
+    /// Identify the implementation in the callsite-ordered offsets returned by [`receiver_slots`].
+    pub fn discover_rpc_implementation(slots: &[usize]) -> Result<Self, String> {
         match slots {
             &[implementation] => Ok(Self { implementation }),
             [_, _] => Err("Expected one primary receiver callsite, found two. This may be a validated RPC; if so, set `with_validation = true` in `#[kismet_rpc]`.".into()),
@@ -52,12 +48,8 @@ impl RpcImplementation {
 }
 
 impl ValidatedRpcImplementation {
-    /// Find exactly two distinct slots in generated wrapper order: validator, then implementation.
-    pub fn discover_validated_rpc_implementation(image: &Image<'_>, thunk_address: u64) -> Result<Self, String> {
-        Self::from_slots(&receiver_slots(image, thunk_address)?)
-    }
-
-    pub(crate) fn from_slots(slots: &[usize]) -> Result<Self, String> {
+    /// Identify the validator and implementation in the callsite-ordered offsets returned by [`receiver_slots`].
+    pub fn discover_validated_rpc_implementation(slots: &[usize]) -> Result<Self, String> {
         match slots {
             &[validator, implementation] if validator != implementation => Ok(Self {
                 implementation,
@@ -88,7 +80,8 @@ pub(crate) fn discover_receiver_slots(
     })
 }
 
-pub(crate) fn receiver_slots(image: &Image<'_>, thunk_address: u64) -> Result<Vec<usize>, String> {
+/// Scan one exec thunk for primary-vtable calls on its entry receiver, in callsite order.
+pub fn receiver_slots(image: &Image<'_>, thunk_address: u64) -> Result<Vec<usize>, String> {
     eval(image, |ctx| Box::pin(resolve_receiver_slots(ctx, thunk_address)))
 }
 
@@ -155,7 +148,7 @@ mod tests {
     #[test]
     fn validated_roles_follow_callsite_order_not_slot_order() {
         assert_eq!(
-            ValidatedRpcImplementation::discover_validated_rpc_implementation(&fixture(&wrapper(&[48, 24])), 0x1000),
+            ValidatedRpcImplementation::discover_validated_rpc_implementation(&[48, 24]),
             Ok(ValidatedRpcImplementation {
                 validator: 48,
                 implementation: 24
@@ -166,14 +159,14 @@ mod tests {
     #[test]
     fn validated_roles_require_two_distinct_slots() {
         for slots in [&[24][..], &[24, 24], &[24, 32, 40]] {
-            assert!(ValidatedRpcImplementation::from_slots(slots).is_err());
+            assert!(ValidatedRpcImplementation::discover_validated_rpc_implementation(slots).is_err());
         }
     }
 
     #[test]
     fn ordinary_binding_requires_one_receiver_callsite() {
         for slots in [&[][..], &[24, 32]] {
-            assert!(RpcImplementation::from_slots(slots).is_err());
+            assert!(RpcImplementation::discover_rpc_implementation(slots).is_err());
         }
     }
 
@@ -185,9 +178,6 @@ mod tests {
             0x48, 0x89, 0xf1, 0x48, 0x8b, 0x46, 8, 0xff, 0x50, 16, // secondary table on this
         ];
         bytes.extend_from_slice(&wrapper(&[24])[3..]);
-        assert_eq!(
-            RpcImplementation::discover_rpc_implementation(&fixture(&bytes), 0x1000),
-            Ok(RpcImplementation { implementation: 24 })
-        );
+        assert_eq!(receiver_slots(&fixture(&bytes), 0x1000), Ok(vec![24]));
     }
 }

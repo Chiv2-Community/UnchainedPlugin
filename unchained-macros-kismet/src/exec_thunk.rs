@@ -207,10 +207,10 @@ pub(crate) unsafe fn virtual_target(
     };
     let slot = match method {
         VirtualMethod::Implementation if with_validation => {
-            ValidatedRpcImplementation::from_slots(slots)?.implementation
+            ValidatedRpcImplementation::discover_validated_rpc_implementation(slots)?.implementation
         }
-        VirtualMethod::Implementation => RpcImplementation::from_slots(slots)?.implementation,
-        VirtualMethod::Validator => ValidatedRpcImplementation::from_slots(slots)?.validator,
+        VirtualMethod::Implementation => RpcImplementation::discover_rpc_implementation(slots)?.implementation,
+        VirtualMethod::Validator => ValidatedRpcImplementation::discover_validated_rpc_implementation(slots)?.validator,
     };
     let target = unsafe { context.reflection.default_object_slot(owner, slot)? };
     match unsafe { extent(target, env.module_base) } {
