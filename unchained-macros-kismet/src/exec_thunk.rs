@@ -505,6 +505,8 @@ fn function_image(bytes: &[u8], start: u64) -> Result<patternsleuth::image::Imag
 }
 
 struct DispatchWalk {
+    code: Range<u64>,
+    decoded_bytes: Vec<bool>,
     // BinaryBloodhound visits an IP once. Check incoming states even for edges to an already visited IP.
     incoming: std::collections::HashMap<u64, State>,
     slots: Slots,
@@ -514,6 +516,9 @@ struct DispatchWalk {
 
 impl DispatchWalk {
     fn edge(&mut self, ip: u64, state: State) -> Result<(), String> {
+        if !self.code.contains(&ip) {
+            return Err("Virtual exec path leaves the function".into());
+        }
         if self.incoming.insert(ip, state).is_some_and(|prior| prior != state) {
             return Err("Inconsistent receiver or dispatch across exec paths".into());
         }
@@ -521,6 +526,19 @@ impl DispatchWalk {
     }
 
     fn visit(&mut self, op: &Instruction) -> Result<(), String> {
+        let offset = (op.ip() - self.code.start) as usize;
+        let bytes = &mut self.decoded_bytes[offset..offset + op.len()];
+        if bytes.contains(&true) {
+            return Err("Overlapping exec instructions".into());
+        }
+        bytes.fill(true);
+        if matches!(
+            op.flow_control(),
+            FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch
+        ) && op.near_branch_target() <= op.ip()
+        {
+            return Err("Backward virtual exec branch".into());
+        }
         let mut state = *self.incoming.get(&op.ip()).ok_or("Unexpected exec path")?;
         match state.phase {
             Phase::TestVerdict => {
@@ -588,6 +606,8 @@ fn discover_slots(bytes: &[u8], thunk: usize, validated: bool) -> Result<Slots, 
     };
     entry.registers[Register::RCX.number()] = Value::Context;
     let analysis = std::sync::Mutex::new(DispatchWalk {
+        code: start..start + bytes.len() as u64,
+        decoded_bytes: vec![false; bytes.len()],
         incoming: [(start, entry)].into(),
         slots: Slots::default(),
         validated,
@@ -595,31 +615,14 @@ fn discover_slots(bytes: &[u8], thunk: usize, validated: bool) -> Result<Slots, 
     });
     patternsleuth::resolvers::eval(&image, |ctx| {
         Box::pin(async {
-            let root = BinaryMatcher::address(start).root_functions().ensure_one();
-            let instructions = root.disassemble().resolve(ctx).await?;
-            let mut ops = std::sync::Arc::unwrap_or_clone(instructions.value);
-            ops.sort_unstable_by_key(Instruction::ip);
-            if ops.windows(2).any(|pair| pair[0].next_ip() > pair[1].ip()) {
-                return Err(ResolveError::new_msg("Overlapping exec instructions"));
-            }
-            let has_instruction = |ip| ops.binary_search_by_key(&ip, Instruction::ip).is_ok();
             BinaryMatcher::address(start)
+                .root_functions()
+                .ensure_one()
                 .walk_disassembly(
                     |_| (),
                     |(), op| {
-                        let flow = op.flow_control();
-                        if matches!(flow, FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch)
-                            && (op.near_branch_target() <= op.ip() || !has_instruction(op.near_branch_target()))
-                        {
-                            return Err(ResolveError::new_msg("Invalid virtual exec branch target"));
-                        }
-                        if !matches!(flow, FlowControl::Return | FlowControl::UnconditionalBranch)
-                            && !has_instruction(op.next_ip())
-                        {
-                            return Err(ResolveError::new_msg("Missing fallthrough instruction"));
-                        }
                         analysis.lock().unwrap().visit(op).map_err(ResolveError::new_msg)?;
-                        Ok(if flow == FlowControl::Return {
+                        Ok(if op.flow_control() == FlowControl::Return {
                             Control::Return(())
                         } else {
                             Control::Continue(())
@@ -627,8 +630,8 @@ fn discover_slots(bytes: &[u8], thunk: usize, validated: bool) -> Result<Slots, 
                     },
                 )
                 .resolve(ctx)
-                .await?;
-            Ok(())
+                .await
+                .map(|_| ())
         })
     })
     .map_err(|error| error.to_string())?;
@@ -862,6 +865,14 @@ mod tests {
         assert_eq!(context_slot(&bytes, 0x1000), Ok(0x1440));
         bytes[1] = 100;
         assert!(context_slot(&bytes, 0x1000).is_err());
+    }
+
+    #[test]
+    fn rejects_a_branch_into_an_instruction_operand() {
+        // The taken edge decodes four NOPs inside the fallthrough mov's immediate.
+        let mut bytes = vec![0x74, 1, 0xb8, 0x90, 0x90, 0x90, 0x90];
+        bytes.extend_from_slice(THUNK);
+        assert!(context_slot(&bytes, 0x1000).unwrap_err().contains("Overlapping"));
     }
 
     #[test]
