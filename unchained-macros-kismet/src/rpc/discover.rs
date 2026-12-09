@@ -1,10 +1,15 @@
 //! Discover native RPC implementation and validation slots from a reflected Windows x64 exec thunk.
 //!
-//! Only calls through the primary vtable of the entry receiver (`RCX`) count. For the
-//! supported Unreal-generated `WithValidation` wrappers the validator callsite precedes
-//! the implementation callsite in address order. This is a wrapper-layout convention,
-//! not a control-flow proof for arbitrary machine code. Neither VM arguments nor the
-//! compiler's particular instructions for testing the validator result are needed.
+//! UE 4.25 generates an exec wrapper for each RPC. On Windows x64, `RCX` points
+//! to the receiving object at wrapper entry. The wrapper calls `_Implementation`
+//! through that object's primary vtable. For a `WithValidation` RPC, it first
+//! calls `_Validate` through the same vtable and calls `_Implementation` only
+//! if validation succeeds.
+//!
+//! We identify the methods by filtering vtable calls to that entry object and
+//! ordering their callsites by address. An ordinary wrapper has one matching
+//! callsite (`_Implementation`); a `WithValidation` wrapper has two, with
+//! `_Validate` before `_Implementation`.
 //!
 //! Results are byte offsets in the receiver's primary vtable, not function addresses.
 
