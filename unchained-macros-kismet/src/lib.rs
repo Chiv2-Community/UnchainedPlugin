@@ -21,11 +21,21 @@ pub type DummyDispatch =
 
 pub struct FunctionMetadata {
     pub is_native: bool,
+    pub is_static: bool,
+    pub network: NetworkRole,
     pub exec_thunk: usize,
     /// Includes the return parameter, when present.
     pub num_parms: u8,
     /// `u16::MAX` means there is no return parameter.
     pub return_value_offset: u16,
+}
+
+/// Network dispatch flags copied from the UFunction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkRole {
+    Local,
+    Rpc { with_validation: bool },
+    InvalidDirection,
 }
 
 /// Layout-specific access to the host's native reflection model.
@@ -39,13 +49,6 @@ pub unsafe trait Reflection {
     /// # Safety
     /// Call on the game thread after the host's reflection prerequisites are ready.
     unsafe fn find_function(&self, owner: &str, member: &str) -> Result<FunctionMetadata, String>;
-
-    /// Find the RPC and check its native instance, network, and validation flags.
-    /// # Safety
-    /// The same game-thread/readiness contract as `find_function` applies.
-    unsafe fn find_rpc(&self, _owner: &str, _member: &str, _with_validation: bool) -> Result<FunctionMetadata, String> {
-        Err("No reflected RPC flag adapter".into())
-    }
 
     /// Read a verified primary-vtable slot from the reflected class default object.
     /// # Safety
@@ -135,7 +138,7 @@ impl KismetContext {
             {
                 continue;
             }
-            let metadata = unsafe { resolver.metadata(self) }.map_err(|e| format!("{}: {e}", binding.name()))?;
+            let (metadata, _) = unsafe { resolver.metadata(self) }.map_err(|e| format!("{}: {e}", binding.name()))?;
             if let std::collections::btree_map::Entry::Vacant(entry) = thunks.entry(metadata.exec_thunk) {
                 let address = unsafe { exec_thunk::image_address(self, metadata.exec_thunk) }
                     .map_err(|e| format!("{}: {e}", binding.name()))?;
@@ -161,7 +164,7 @@ impl KismetContext {
 impl FunctionMetadata {
     fn arguments(&self) -> Result<u8, String> {
         if !self.is_native {
-            return Err("Reflected function is not native".into());
+            return Err("Reflected function is not native. Remove its native binding; use ProcessEvent to invoke its UFunction.".into());
         }
 
         if self.exec_thunk == 0 {
@@ -203,9 +206,16 @@ pub struct KismetReflectionResolver<S = ()> {
     pub owner: &'static str,
     pub member: &'static str,
     target: BindingTarget,
-    rpc: Option<(usize, bool)>,
+    signature: Option<MethodSignature>,
+    rpc_validation: Option<bool>,
     address: OnceLock<NonZeroUsize>,
     lock: Mutex<()>,
+}
+
+struct MethodSignature {
+    is_static: bool,
+    arity: std::ops::RangeInclusive<usize>,
+    returns_value: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -218,19 +228,72 @@ enum BindingTarget {
 }
 
 impl<S> KismetReflectionResolver<S> {
-    unsafe fn metadata(&self, context: &KismetContext) -> Result<FunctionMetadata, String> {
-        if let Some((arity, with_validation)) = self.rpc {
-            let function = unsafe { context.reflection.find_rpc(self.owner, self.member, with_validation)? };
-            if usize::from(function.num_parms) != arity || function.return_value_offset != u16::MAX {
+    unsafe fn metadata(&self, context: &KismetContext) -> Result<(FunctionMetadata, u8), String> {
+        let function = unsafe { context.reflection.find_function(self.owner, self.member)? };
+        let arguments = self
+            .validate(&function)
+            .map_err(|error| format!("{}::{}: {error}", self.owner, self.member))?;
+        Ok((function, arguments))
+    }
+
+    fn validate(&self, function: &FunctionMetadata) -> Result<u8, String> {
+        let arguments = function.arguments()?;
+        if function.is_static
+            && matches!(self.target, BindingTarget::Discover | BindingTarget::Explicit(_))
+            && self.rpc_validation.is_none()
+        {
+            return Err(
+                "Static native method. Remove #[kismet_virtual] and declare it without a self receiver.".into(),
+            );
+        }
+        if let Some(expected) = self.rpc_validation {
+            if function.is_static {
+                return Err("Static native method. Remove #[kismet_rpc] and the self parameter.".into());
+            }
+            let with_validation = match function.network {
+                NetworkRole::Local => return Err("Native instance method, not a network RPC. Remove #[kismet_rpc].".into()),
+                NetworkRole::InvalidDirection => return Err("Expected exactly one RPC direction. Use #[runtime_bindings] and #[bind_resolved_func] with a resolver for this function.".into()),
+                NetworkRole::Rpc { with_validation } => with_validation,
+            };
+            if expected != with_validation {
+                let attribute = if with_validation {
+                    "#[kismet_rpc(with_validation = true)]"
+                } else {
+                    "#[kismet_rpc]"
+                };
                 return Err(format!(
-                    "Expected a void RPC with {arity} arguments for {}::{}",
-                    self.owner, self.member
+                    "RPC declaration disagrees with FUNC_NetValidate. Use {attribute}."
                 ));
             }
-            Ok(function)
-        } else {
-            unsafe { context.reflection.find_function(self.owner, self.member) }
         }
+        if let Some(sig) = &self.signature {
+            if sig.is_static != function.is_static {
+                return Err(if function.is_static {
+                    "Static native method. Remove the self parameter."
+                } else {
+                    "Instance method. Add a self receiver to the declaration."
+                }
+                .into());
+            }
+            let returns_value = function.return_value_offset != u16::MAX;
+            if sig.returns_value != returns_value {
+                return Err(if returns_value {
+                    "UFunction returns a value. Declare its native return type."
+                } else {
+                    "UFunction returns void. Remove the declared return type."
+                }
+                .into());
+            }
+            // A returning native binding may explicitly declare the ABI's hidden return buffer.
+            let reflected = usize::from(arguments);
+            if !sig.arity.contains(&reflected) {
+                return Err(format!(
+                    "Declaration has {} arguments; UFunction has {reflected}. Correct the native parameter list.",
+                    sig.arity.end()
+                ));
+            }
+        }
+        Ok(arguments)
     }
     pub const fn new(owner: &'static str, member: &'static str) -> Self {
         Self {
@@ -238,7 +301,8 @@ impl<S> KismetReflectionResolver<S> {
             owner,
             member,
             target: BindingTarget::Native,
-            rpc: None,
+            signature: None,
+            rpc_validation: None,
             address: OnceLock::new(),
             lock: Mutex::new(()),
         }
@@ -265,9 +329,22 @@ impl<S> KismetReflectionResolver<S> {
         resolver.target = BindingTarget::Validated { validator };
         resolver
     }
-    pub const fn with_rpc(mut self, arity: usize, with_validation: bool) -> Self {
-        self.rpc = Some((arity, with_validation));
+    pub const fn with_signature(
+        mut self,
+        is_static: bool,
+        arity: std::ops::RangeInclusive<usize>,
+        returns_value: bool,
+    ) -> Self {
+        self.signature = Some(MethodSignature {
+            is_static,
+            arity,
+            returns_value,
+        });
         self
+    }
+    pub const fn with_rpc(mut self, arity: usize, with_validation: bool) -> Self {
+        self.rpc_validation = Some(with_validation);
+        self.with_signature(false, arity..=arity, false)
     }
     pub const fn exec(owner: &'static str, member: &'static str) -> Self {
         let mut resolver = Self::new(owner, member);
@@ -287,10 +364,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             return Ok(*address);
         }
 
-        let function = unsafe { self.metadata(context)? };
-        let arguments = function
-            .arguments()
-            .map_err(|error| format!("{}::{}: {error}", self.owner, self.member))?;
+        let (function, arguments) = unsafe { self.metadata(context)? };
         let thunk = function.exec_thunk;
         let target = match self.target {
             BindingTarget::Exec => thunk,
@@ -338,6 +412,8 @@ mod tests {
     fn function(num_parms: u8, return_value_offset: u16) -> FunctionMetadata {
         FunctionMetadata {
             is_native: true,
+            is_static: true,
+            network: crate::NetworkRole::Local,
             exec_thunk: 1,
             num_parms,
             return_value_offset,
@@ -350,6 +426,18 @@ mod tests {
     #[test_case::test_case(2, u16::MAX, 2; "two arguments without return")]
     fn return_storage_is_not_an_argument(num_parms: u8, return_offset: u16, arguments: u8) {
         assert_eq!(function(num_parms, return_offset).arguments().unwrap(), arguments);
+    }
+
+    #[test_case::test_case(false, 0, false, "Remove the self parameter"; "receiver mismatch")]
+    #[test_case::test_case(true, 0, true, "Remove the declared return type"; "return mismatch")]
+    #[test_case::test_case(true, 1, false, "Correct the native parameter list"; "argument count mismatch")]
+    fn ordinary_signature_reports_the_correction(is_static: bool, arity: usize, returns_value: bool, fix: &str) {
+        let binding = KismetReflectionResolver::<()>::new("Class", "Call").with_signature(
+            is_static,
+            arity..=arity,
+            returns_value,
+        );
+        assert!(binding.validate(&function(0, u16::MAX)).unwrap_err().contains(fix));
     }
 
     #[test]
@@ -378,12 +466,11 @@ mod tests {
         struct WrongArity;
         unsafe impl Reflection for WrongArity {
             unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
-                panic!("RPCs must use checked RPC lookup")
-            }
-
-            unsafe fn find_rpc(&self, _: &str, _: &str, validated: bool) -> Result<FunctionMetadata, String> {
-                assert!(validated);
-                Ok(function(2, u16::MAX))
+                Ok(FunctionMetadata {
+                    network: NetworkRole::Rpc { with_validation: true },
+                    is_static: false,
+                    ..function(2, u16::MAX)
+                })
             }
         }
         let context = unsafe {

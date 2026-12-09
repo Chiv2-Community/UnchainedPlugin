@@ -36,10 +36,9 @@ For Chivalry 2, use [`unchained_sdk::initialize` and its post-engine callback](.
 For another game, pass these two arguments to `KismetContext::new`:
 
 - **`Reflection`:** Implement `find_function(owner, member)` to look up a `UFunction` and return
-  its native flag, exec address, parameter count, and return offset. For `#[dummy]` listeners,
+  its native and static flags, network role (including validation), exec address, parameter count, and return offset. For `#[dummy]` listeners,
   also implement `find_exec_schema` to return that metadata and the parameter layout from the
-  same `UFunction`. For `#[kismet_rpc]`, implement `find_rpc` to check network and validation
-  flags. Virtual bindings also need `default_object_slot`. See the SDK’s [reflection adapter](../unchained-sdk/src/blueprints/reflection.rs).
+  same `UFunction`. Virtual bindings also need `default_object_slot`. See the SDK’s [reflection adapter](../unchained-sdk/src/blueprints/reflection.rs).
 - **`ExecEnvironment`:** Supply the module base, the offset of `FFrame::Code`, and the original
   entry addresses of `FFrame::Step` and `FFrame::StepExplicitProperty`. Ordinary native bindings
   use those addresses to decode the exec thunk; they do not require either Step detour.
@@ -60,8 +59,9 @@ hooks after its bindings and aliases are published. See the plugin’s
 
 ## Decoder limits
 
-The library validates native
-status, null exec pointers, and parameter counts before decoding. A return
+Before decoding, the library checks native status and the exec pointer. Generated native
+bindings also check the receiver, argument count and presence of a return value against
+the source declaration. RPC bindings additionally check network direction and validation flags. A return
 parameter is excluded from the argument count. The reflection adapter cannot
 override the decoded native address.
 

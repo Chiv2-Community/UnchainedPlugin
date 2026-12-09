@@ -214,6 +214,8 @@ unsafe impl Reflection for Fixture {
     unsafe fn find_function(&self, _: &str, member: &str) -> Result<FunctionMetadata, String> {
         Ok(FunctionMetadata {
             is_native: true,
+            is_static: true,
+            network: unchained_macros_kismet::NetworkRole::Local,
             exec_thunk: native(member).0,
             num_parms: 1,
             return_value_offset: 0,

@@ -137,6 +137,26 @@ impl Dispatch {
     }
 }
 
+fn signature_check(sig: &syn::Signature) -> Tokens {
+    let is_static = sig.receiver().is_none();
+    let arity = sig.inputs.len() - usize::from(!is_static);
+    let result = match &sig.output {
+        syn::ReturnType::Default => None,
+        syn::ReturnType::Type(_, ty) => Some(ty.as_ref()),
+    };
+    let returns_value = result.is_some_and(|ty| !matches!(ty, syn::Type::Tuple(t) if t.elems.is_empty()));
+    // Native declarations can expose hidden return storage as the first argument and return its address.
+    let first = sig.inputs.iter().find_map(|arg| match arg {
+        syn::FnArg::Typed(arg) => Some(arg.ty.as_ref()),
+        _ => None,
+    });
+    let writable_storage = matches!(first, Some(syn::Type::Ptr(p)) if p.mutability.is_some())
+        || matches!(first, Some(syn::Type::Reference(r)) if r.mutability.is_some());
+    let storage_return = writable_storage && matches!(result, Some(syn::Type::Ptr(_) | syn::Type::Reference(_)));
+    let minimum = arity - usize::from(storage_return);
+    quote!(.with_signature(#is_static, #minimum..=#arity, #returns_value))
+}
+
 struct Bindings<'a> {
     class: &'a Ident,
     owner: &'a LitStr,
@@ -170,7 +190,14 @@ impl Bindings<'_> {
             method.sig.ident = format_ident!("{}_Implementation", method.sig.ident);
             self.reserve(&method, &method.sig.ident, "RPC implementation name")?;
         }
-        let check = rpc.as_ref().map(rpc::Rpc::resolver_check).unwrap_or_default();
+        let check = if let Some(rpc) = &rpc {
+            rpc.resolver_check()
+        } else if method.attrs.iter().any(|attr| attr.path().is_ident("dummy")) {
+            // Dummy declarations describe VM parameters, not the native receiver or ABI.
+            Tokens::new()
+        } else {
+            signature_check(&method.sig)
+        };
         self.emit_exec(&method, member, &check)?;
         if method.attrs.iter().any(|attr| attr.path().is_ident("dummy")) {
             self.reserve(
@@ -273,6 +300,15 @@ impl Bindings<'_> {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn explicit_return_storage_does_not_require_a_reflected_argument() {
+        let sig = syn::parse_quote!(unsafe fn Name(self: *const Self, output: &mut FString) -> &mut FString);
+        assert_eq!(
+            signature_check(&sig).to_string(),
+            quote!(.with_signature(false, 0usize..=1usize, true)).to_string()
+        );
+    }
 
     #[test]
     fn validation_is_optional_and_emits_one_native_bool_method() {

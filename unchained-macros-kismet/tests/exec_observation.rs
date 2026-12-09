@@ -55,6 +55,8 @@ unsafe impl Reflection for Fixture {
     unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
         Ok(FunctionMetadata {
             is_native: true,
+            is_static: true,
+            network: unchained_macros_kismet::NetworkRole::Local,
             exec_thunk: 123,
             num_parms: 1,
             return_value_offset: u16::MAX,
@@ -190,6 +192,8 @@ unsafe impl Reflection for NoArgsReflection {
     unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
         Ok(FunctionMetadata {
             is_native: true,
+            is_static: true,
+            network: unchained_macros_kismet::NetworkRole::Local,
             exec_thunk: noargs_original as *const () as usize,
             num_parms: 0,
             return_value_offset: u16::MAX,

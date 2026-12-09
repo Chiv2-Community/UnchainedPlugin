@@ -7,7 +7,7 @@ use crate::Chivalry2::Engine::{EFunctionFlags, UClass, UObject};
 use crate::Chivalry2::Engine::{FProperty, UFunction};
 use std::ptr;
 use unchained_macros_kismet::schema::{FunctionSchema, PropertyKind, PropertyMetadata, PARM};
-use unchained_macros_kismet::{FunctionMetadata, Reflection};
+use unchained_macros_kismet::{FunctionMetadata, NetworkRole, Reflection};
 use widestring::U16CString;
 
 pub(crate) struct EngineReflection;
@@ -28,8 +28,21 @@ unsafe fn find(owner: &str, member: &str) -> Result<*const UFunction, String> {
 }
 
 unsafe fn metadata(function: *const UFunction) -> FunctionMetadata {
+    let flags = unsafe { &(*function).function_flags };
+    let directions =
+        EFunctionFlags::FUNC_NetServer | EFunctionFlags::FUNC_NetClient | EFunctionFlags::FUNC_NetMulticast;
     FunctionMetadata {
-        is_native: unsafe { (*function).function_flags.contains(EFunctionFlags::FUNC_Native) },
+        is_native: flags.contains(EFunctionFlags::FUNC_Native),
+        is_static: flags.contains(EFunctionFlags::FUNC_Static),
+        network: if !flags.contains(EFunctionFlags::FUNC_Net) {
+            NetworkRole::Local
+        } else if (flags.bits() & directions.bits()).count_ones() == 1 {
+            NetworkRole::Rpc {
+                with_validation: flags.contains(EFunctionFlags::FUNC_NetValidate),
+            }
+        } else {
+            NetworkRole::InvalidDirection
+        },
         // Read storage directly; a null pointer must not become an invalid Rust fn value.
         exec_thunk: unsafe { ptr::addr_of!((*function).func).cast::<usize>().read() },
         num_parms: unsafe { (*function).num_parms },
@@ -41,36 +54,6 @@ unsafe fn metadata(function: *const UFunction) -> FunctionMetadata {
 unsafe impl Reflection for EngineReflection {
     unsafe fn find_function(&self, owner: &str, member: &str) -> Result<FunctionMetadata, String> {
         Ok(unsafe { metadata(find(owner, member)?) })
-    }
-
-    unsafe fn find_rpc(&self, owner: &str, member: &str, with_validation: bool) -> Result<FunctionMetadata, String> {
-        let function = unsafe { find(owner, member)? };
-        let flags = unsafe { &(*function).function_flags };
-        let directions =
-            EFunctionFlags::FUNC_NetServer | EFunctionFlags::FUNC_NetClient | EFunctionFlags::FUNC_NetMulticast;
-        let native = flags.contains(EFunctionFlags::FUNC_Native);
-        let is_static = flags.contains(EFunctionFlags::FUNC_Static);
-        let networked = flags.contains(EFunctionFlags::FUNC_Net);
-        let error = match (native, is_static, networked) {
-            (false, _, _) => format!(
-                "{owner}.{member} is not native. Remove its declaration from the #[kismet_runtime_bindings] impl. To call it, look up its UFunction and pass it and its parameter block to ProcessEvent; there is no native body to bind."
-            ),
-            (true, true, _) => format!(
-                "{owner}.{member} is a static native method. Remove #[kismet_rpc] and make sure `{member}` has no self parameter."
-            ),
-            (true, false, false) => format!(
-                "{owner}.{member} is a native instance method, not a network RPC. Remove the #[kismet_rpc] macro."
-            ),
-            _ if (flags.bits() & directions.bits()).count_ones() != 1 => format!(
-                "{owner}.{member} is an unsupported kismet function. Cannot discover it properly via reflection. Use #[runtime_bindings] and #[bind_resolved_func] with a resolver to bind to it."
-            ),
-            _ if flags.contains(EFunctionFlags::FUNC_NetValidate) != with_validation => {
-                let fix = if with_validation { "Remove `with_validation = true` from" } else { "Set `with_validation = true` on" };
-                format!("RPC declaration disagrees with FUNC_NetValidate. {fix} the #[kismet_rpc] attribute on {owner}.{member}.")
-            }
-            _ => return Ok(unsafe { metadata(function) }),
-        };
-        Err(error)
     }
 
     unsafe fn default_object_slot(&self, owner: &str, slot: usize) -> Result<usize, String> {

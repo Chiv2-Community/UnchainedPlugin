@@ -86,6 +86,8 @@ unsafe impl Reflection for FixtureReflection {
 
         Ok(FunctionMetadata {
             is_native: true,
+            is_static: true,
+            network: unchained_macros_kismet::NetworkRole::Local,
             exec_thunk,
             num_parms: 2,
             return_value_offset: 0,
