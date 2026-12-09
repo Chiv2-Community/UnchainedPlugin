@@ -2,8 +2,8 @@ use crate::{
     common::{cfg_attributes, fresh_local, resolver_path},
     docs::attach_native_documentation,
     signature::{
-        concrete_signature, consume_native_parameter_metadata, native_type, normalized_mutability, parameter_type,
-        validate_binding,
+        concrete_signature, consume_native_parameter_metadata, named_parameters, native_type, normalized_mutability,
+        parameter_type, validate_binding,
     },
 };
 
@@ -294,21 +294,9 @@ fn native_dispatch(
 
     let cfg: Vec<_> = cfg_attributes(attrs).collect();
 
-    let (names, types): (Vec<_>, Vec<_>) = signature
-        .inputs
-        .iter()
-        .map(|input| {
-            let FnArg::Typed(arg) = input else { unreachable!() };
+    let (names, types): (Vec<_>, Vec<_>) = named_parameters(signature).unzip();
 
-            let Pat::Ident(pat) = &*arg.pat else { unreachable!() };
-
-            (&pat.ident, &arg.ty)
-        })
-        .unzip();
-
-    let lifetimes: Vec<_> = signature.generics.lifetimes().map(|p| &p.lifetime).collect();
-
-    let binder = (!lifetimes.is_empty()).then(|| quote!(for<#(#lifetimes),*>));
+    let binder = crate::signature::lifetime_binder(signature)?;
 
     let result: Type = match &signature.output {
         syn::ReturnType::Default => syn::parse_quote!(()),

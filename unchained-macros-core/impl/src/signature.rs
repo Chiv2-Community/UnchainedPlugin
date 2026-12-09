@@ -1,5 +1,5 @@
 use proc_macro2::TokenStream as Tokens;
-use quote::{format_ident, quote};
+use quote::quote;
 use syn::fold::Fold;
 use syn::visit_mut::VisitMut;
 use syn::{FnArg, GenericParam, ItemFn, Pat, Token, Type};
@@ -209,24 +209,14 @@ pub(super) fn concrete_signature(function: &ItemFn, self_ty: &Type) -> syn::Sign
 
         let ty = &receiver.ty;
 
-        let mut receiver_name = "__unchained_this".to_string();
-
-        while function.sig.inputs.iter().any(|input| {
-            matches!(input,
-            FnArg::Typed(arg) if matches!(arg.pat.as_ref(), Pat::Ident(p) if p.ident == receiver_name))
-        }) {
-            receiver_name.push('_');
-        }
-
-        let receiver_name = format_ident!("{}", receiver_name);
-
+        let receiver_name = crate::common::fresh_local(&function.sig, "this");
         native_signature.inputs[0] = syn::parse_quote!(#receiver_name: #ty);
     }
 
     ConcreteSelf(self_ty).fold_signature(native_signature)
 }
 
-pub(crate) fn native_type(signature: &syn::Signature) -> syn::Result<Tokens> {
+pub(crate) fn lifetime_binder(signature: &syn::Signature) -> syn::Result<Option<Tokens>> {
     if signature.generics.lifetimes().any(|p| !p.bounds.is_empty()) {
         return Err(syn::Error::new_spanned(
             &signature.generics,
@@ -236,13 +226,23 @@ pub(crate) fn native_type(signature: &syn::Signature) -> syn::Result<Tokens> {
 
     let lifetimes: Vec<_> = signature.generics.lifetimes().map(|p| &p.lifetime).collect();
 
-    let binder = (!lifetimes.is_empty()).then(|| quote!(for<#(#lifetimes),*>));
+    Ok((!lifetimes.is_empty()).then(|| quote!(for<#(#lifetimes),*>)))
+}
 
-    let types = signature.inputs.iter().map(|input| match input {
-        FnArg::Typed(arg) => &arg.ty,
-        _ => unreachable!(),
-    });
+/// Names and types after receiver lowering and native parameter validation.
+pub(crate) fn named_parameters(signature: &syn::Signature) -> impl Iterator<Item = (&syn::Ident, &Type)> {
+    signature.inputs.iter().map(|input| {
+        let FnArg::Typed(arg) = input else { unreachable!() };
+        let Pat::Ident(pat) = arg.pat.as_ref() else {
+            unreachable!()
+        };
+        (&pat.ident, arg.ty.as_ref())
+    })
+}
 
+pub(crate) fn native_type(signature: &syn::Signature) -> syn::Result<Tokens> {
+    let binder = lifetime_binder(signature)?;
+    let types = named_parameters(signature).map(|(_, ty)| ty);
     let output = &signature.output;
 
     Ok(quote!(#binder unsafe extern "C" fn(#(#types),*) #output))
@@ -270,13 +270,12 @@ pub(crate) fn normalized_mutability(signature: &syn::Signature) -> syn::Signatur
 }
 
 pub(crate) fn parameter_type(signature: &syn::Signature, index: usize) -> syn::Result<Tokens> {
-    let mut parameter = signature.clone();
-
-    parameter.inputs = std::iter::once(signature.inputs[index].clone()).collect();
-
-    parameter.output = syn::ReturnType::Default;
-
-    native_type(&parameter)
+    let binder = lifetime_binder(signature)?;
+    let FnArg::Typed(argument) = &signature.inputs[index] else {
+        unreachable!()
+    };
+    let ty = &argument.ty;
+    Ok(quote!(#binder unsafe extern "C" fn(#ty)))
 }
 
 #[cfg(test)]
