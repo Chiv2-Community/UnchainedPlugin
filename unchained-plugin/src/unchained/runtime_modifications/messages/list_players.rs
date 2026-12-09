@@ -1,4 +1,5 @@
 //! Print ListPlayers in the invoking game console, system log, and clipboard.
+use crate::unchained::tools::peer_address;
 use tabled::{
     builder::Builder,
     settings::{Alignment, Padding, Style},
@@ -89,8 +90,7 @@ unsafe fn player_output(world: Option<&UWorld>) -> String {
 unsafe fn player_ip(player: &ATBLPlayerState) -> Option<String> {
     let actor: &AActor = &player.base.base.base;
     let controller = APlayerController::from_ptr(actor.owner)?;
-    let connection = UIpConnection::from_ptr(controller.player)?;
-    Some(connection.remote_addr.as_ref()?.to_native_string(false))
+    peer_address::connection_address(controller.player)
 }
 
 fn server_header(name: &str, address: &str) -> String {

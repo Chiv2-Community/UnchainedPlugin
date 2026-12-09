@@ -12,9 +12,11 @@ pub enum BanType {
     Ip,
 }
 
+/// Stored keys own their PlayFab ID (`String`). Counting distinct players uses
+/// `BanKey<&str>` to borrow the ID from each ban without cloning it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum BanKey {
-    Playfab(String),
+pub enum BanKey<S = String> {
+    Playfab(S),
     Ip(IpAddr),
 }
 
@@ -57,11 +59,11 @@ pub struct Ban {
 
 impl BanKey {
     /// An audit identity can locate a record without being its enforcement target.
-    pub(super) fn enforces(&self, kind: BanType) -> bool {
-        matches!(
-            (self, kind),
-            (Self::Playfab(_), BanType::Account) | (Self::Ip(_), BanType::Ip)
-        )
+    pub(super) fn ban_type(&self) -> BanType {
+        match self {
+            Self::Playfab(_) => BanType::Account,
+            Self::Ip(_) => BanType::Ip,
+        }
     }
     pub fn playfab(id: &str) -> Result<Self, &'static str> {
         playfab_id::normalize(id).map(Self::Playfab)
@@ -83,6 +85,14 @@ impl ForcedExpiration {
 }
 
 impl Identity {
+    #[cfg(any(feature = "cli_commands", test))]
+    pub fn console() -> Self {
+        Self {
+            name: Some("Server Console".into()),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn normalize(&mut self) -> Result<(), &'static str> {
         self.ip_address = self.ip_address.map(|ip| ip.to_canonical());
         if self.name.as_ref().is_some_and(|s| s.len() > 512) || self.network_id.as_ref().is_some_and(|s| s.len() > 512)
@@ -97,12 +107,24 @@ impl Identity {
 }
 
 impl Ban {
-    /// An unban changes forced_expiration, not the identity of the original record.
-    pub(super) fn record_id(&self) -> (BanKey, DateTime<Utc>) {
-        (
-            self.indexes().next().expect("validated ban has an offender"),
-            self.time_of_ban,
-        )
+    pub(super) fn subject(&self) -> BanKey<&str> {
+        match self.offender.playfab_id.as_deref() {
+            Some(id) => BanKey::Playfab(id),
+            None => BanKey::Ip(
+                self.offender
+                    .ip_address
+                    .expect("validated IP-only offender")
+                    .to_canonical(),
+            ),
+        }
+    }
+
+    pub(super) fn record_id(&self) -> super::RecordId {
+        let subject = match self.subject() {
+            BanKey::Playfab(id) => BanKey::Playfab(id.to_owned()),
+            BanKey::Ip(ip) => BanKey::Ip(ip),
+        };
+        (subject, self.time_of_ban)
     }
     pub fn normalize(&mut self) -> Result<(), &'static str> {
         self.offender.normalize()?;
@@ -147,6 +169,10 @@ impl Ban {
             .into_iter()
             .chain(self.forced_expiration.as_ref().map(|f| f.date))
             .min()
+    }
+
+    pub fn playfab_id(&self) -> &str {
+        self.offender.playfab_id.as_deref().unwrap_or_default()
     }
 
     pub(super) fn indexes(&self) -> impl Iterator<Item = BanKey> {

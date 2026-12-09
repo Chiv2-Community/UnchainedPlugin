@@ -1,3 +1,4 @@
+pub mod administration;
 pub mod chat;
 pub mod command;
 pub mod killstreak;
