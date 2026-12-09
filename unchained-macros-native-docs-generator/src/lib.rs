@@ -335,7 +335,7 @@ fn native_signatures(method: &syn::ImplItemFn, source: &str, rpc: Option<bool>) 
 
 struct RpcPipeline {
     owner: String,
-    members: Vec<String>, // Sender, exec thunk, optional validator, implementation.
+    members: Vec<String>, // Sender, optional validator, implementation, exec thunk.
     source: Option<Source>,
     notes: String,
 }
@@ -638,11 +638,12 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                         }
                         if let Some(validated) = rpc {
                             let name = method.sig.ident.to_string();
-                            let mut members = vec![name.clone(), format!("exec{name}")];
+                            let mut members = vec![name.clone()];
                             if validated {
                                 members.push(format!("{name}_Validate"));
                             }
                             members.push(format!("{name}_Implementation"));
+                            members.push(format!("exec{name}"));
                             pipelines.push(RpcPipeline {
                                 owner: method_owner.clone(),
                                 members,
@@ -1095,7 +1096,7 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
         assert_eq!(sections.len(), 4);
         let header = root.join("Public/Controller.h");
         let cpp = root.join("Controller.gen.cpp");
-        for (section, path, line) in [(0, &header, 2), (1, &cpp, 1), (3, &cpp, 2)] {
+        for (section, path, line) in [(0, &header, 2), (2, &cpp, 2), (3, &cpp, 1)] {
             assert!(sections[section]
                 .lines()
                 .next()
@@ -1108,16 +1109,16 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
                 "UFUNCTION(Client, Reliable)\nvoid Message(int value);",
                 "Send the request.",
             ),
-            (
-                "execMessage",
-                "DEFINE_FUNCTION(Controller::execMessage) { Dispatch(); }",
-                "Unpack the arguments.",
-            ),
             ("Message_Validate", "", "Check the arguments."),
             (
                 "Message_Implementation",
                 "void Controller::Message_Implementation(int value) { Handle(value); }",
                 "Apply the request.",
+            ),
+            (
+                "execMessage",
+                "DEFINE_FUNCTION(Controller::execMessage) { Dispatch(); }",
+                "Unpack the arguments.",
             ),
         ]) {
             assert!(section.lines().next().unwrap().contains(&format!("Controller::{name}")));
@@ -1130,7 +1131,7 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
         assert_eq!(docs("binding-Controller__execMessage"), sender);
         let notify = docs("binding-Controller__Notify");
         let header_link = linked("Controller::Notify", &file_link(&header, 1).unwrap());
-        assert_eq!(notify, format!("Controller::Notify RPC Pipeline\n\n# {header_link}\n\n# Controller::execNotify\n\n# Controller::Notify_Implementation\n\n{NO_CPP_SOURCES}"));
+        assert_eq!(notify, format!("Controller::Notify RPC Pipeline\n\n# {header_link}\n\n# Controller::Notify_Implementation\n\n# Controller::execNotify\n\n{NO_CPP_SOURCES}"));
         assert!(!directory.join("binding-Controller__Notify_Validate.md").exists());
         fs::remove_dir_all(root).unwrap();
     }
