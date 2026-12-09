@@ -232,7 +232,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
         let thunk = function.exec_thunk;
         let target = match self.target {
             BindingTarget::Exec => thunk,
-            BindingTarget::Native => unsafe { context.environment.decode_native(thunk, arguments)? },
+            BindingTarget::Native => unsafe { context.environment.resolve_direct_call_target(thunk, arguments)? },
             BindingTarget::Explicit(slot) => {
                 let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
                 unsafe { context.environment.verify_virtual(thunk, target, slot)? };
@@ -268,7 +268,9 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
 
 mod exec_thunk;
 
-pub use exec_thunk::{native_body, ExecEnvironment, ExecThunkParameters};
+#[doc(hidden)]
+pub use exec_thunk::decode_direct_call_target as native_body;
+pub use exec_thunk::{decode_direct_call_target, ExecEnvironment, ExecThunkParameters};
 
 #[cfg(test)]
 mod tests {
@@ -437,7 +439,7 @@ mod tests {
                 ..environment
             },
         ] {
-            assert!(unsafe { environment.decode_native(1, 0) }
+            assert!(unsafe { environment.resolve_direct_call_target(1, 0) }
                 .unwrap_err()
                 .contains("null address"));
         }

@@ -26,7 +26,8 @@ pub struct ExecEnvironment {
 }
 
 impl ExecEnvironment {
-    pub(super) unsafe fn decode_native(self, thunk: usize, arguments: u8) -> Result<usize, String> {
+    /// Select the thunk parameter convention from the reflected argument count.
+    pub(super) unsafe fn resolve_direct_call_target(self, thunk: usize, arguments: u8) -> Result<usize, String> {
         if self.module_base == 0 || self.frame_step == 0 || self.frame_step_explicit == 0 {
             return Err("Kismet executable environment contains a null address".into());
         }
@@ -39,7 +40,7 @@ impl ExecEnvironment {
             ExecThunkParameters::Stepped
         };
 
-        unsafe { self.native_body(thunk, parameters) }
+        unsafe { self.decode_direct_call_target(thunk, parameters) }
     }
 
     /// Validate an explicitly verified UObject-receiver slot against the first call
@@ -127,7 +128,7 @@ impl ExecEnvironment {
         Ok(start..end)
     }
 
-    unsafe fn native_body(self, thunk: usize, parameters: ExecThunkParameters) -> Result<usize, String> {
+    unsafe fn decode_direct_call_target(self, thunk: usize, parameters: ExecThunkParameters) -> Result<usize, String> {
         let mut module = MODULEINFO::default();
 
         unsafe {
@@ -326,12 +327,14 @@ fn candidate(
     target.ok_or_else(|| "No direct native body after parameter handling; inlined thunks are unsupported".into())
 }
 
+/// Decode the direct native call after parameter handling and return its target address.
+///
 /// # Safety
 /// `base` must identify the live game module; `step` and `explicit` must be its
 /// verified frame-step entry addresses, not Rust wrappers or trampolines.
 /// Only use with independently verified direct-call native declarations.
 /// `parameters` must match reflection metadata; a return value is not an argument.
-pub unsafe fn native_body(
+pub unsafe fn decode_direct_call_target(
     thunk: usize,
     base: usize,
     step: usize,
@@ -347,7 +350,7 @@ pub unsafe fn native_body(
             ExecThunkParameters::Stepped => 0,
         },
     };
-    unsafe { environment.native_body(thunk, parameters) }
+    unsafe { environment.decode_direct_call_target(thunk, parameters) }
 }
 
 #[cfg(test)]
