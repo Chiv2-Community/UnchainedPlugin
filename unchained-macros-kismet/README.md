@@ -52,7 +52,7 @@ binding to `Foo`'s reflected exec pointer. Its frame must already describe that
 invocation. It is not the native C++ calling convention.
 
 On the game thread, once reflection is ready and callers are quiescent, construct the context.
-Call `initialize_bindings_for::<KismetReflectionResolver<S>>` for native methods and
+Call `context.initialize_reflected_bindings(selector)` for native methods and
 `initialize_bindings_for::<KismetExecResolver<S>>` for dummy wrappers. Attach each backend’s
 hooks after its bindings and aliases are published. See the plugin’s
 [startup sequence](../unchained-plugin/src/unchained/runtime_modifications/unchained_integration/runtime_bindings.rs).

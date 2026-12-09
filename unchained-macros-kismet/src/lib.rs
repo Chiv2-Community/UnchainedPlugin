@@ -9,6 +9,7 @@ pub mod schema;
 
 pub use exec_binding::{DummyExecTarget, KismetExecResolver};
 use std::{
+    collections::HashMap,
     num::NonZeroUsize,
     sync::{Mutex, OnceLock},
 };
@@ -81,7 +82,8 @@ pub struct ExecEnvironment {
 
 /// Game-thread reflection adapter and executable environment.
 pub struct KismetContext {
-    receiver_slots: std::collections::HashMap<usize, Result<Vec<usize>, String>>,
+    prepared_functions: HashMap<(&'static str, &'static str), FunctionMetadata>,
+    receiver_slots: HashMap<usize, Result<Vec<usize>, String>>,
     image: std::cell::OnceCell<Result<patternsleuth::image::Image<'static>, String>>,
     reflection: Box<dyn Reflection>,
     dummy_dispatch: Option<DummyDispatch>,
@@ -98,6 +100,7 @@ impl KismetContext {
     pub unsafe fn new(reflection: impl Reflection + 'static, environment: ExecEnvironment) -> Self {
         Self {
             reflection: Box::new(reflection),
+            prepared_functions: HashMap::new(),
             image: Default::default(),
             receiver_slots: Default::default(),
             dummy_dispatch: None,
@@ -124,14 +127,22 @@ impl KismetContext {
         &mut self,
         selector: S,
     ) -> Result<(), String> {
-        use unchained_macros_core::{binding_inventory_for, initialize_bindings_for};
+        use unchained_macros_core::{initialize_selected_bindings, selected_bindings_for};
+        let bindings: Vec<_> = selected_bindings_for::<KismetReflectionResolver<S>>(selector).collect();
+        let mut functions = HashMap::new();
         let mut thunks = std::collections::BTreeMap::new();
-        for binding in binding_inventory_for::<KismetReflectionResolver<S>>().filter(|b| b.supports(selector)) {
+        for binding in &bindings {
             let resolver = &binding.resolver.implementation;
             if resolver.address.get().is_some() || !matches!(resolver.target, BindingTarget::Discover(_)) {
                 continue;
             }
+            let std::collections::hash_map::Entry::Vacant(function) =
+                functions.entry((resolver.owner, resolver.member))
+            else {
+                continue;
+            };
             let (metadata, _) = unsafe { resolver.metadata(self) }.map_err(|e| format!("{}: {e}", binding.name()))?;
+            function.insert(metadata);
             if let std::collections::btree_map::Entry::Vacant(entry) = thunks.entry(metadata.exec_thunk) {
                 let address = unsafe { exec_thunk::image_address(self, metadata.exec_thunk) }
                     .map_err(|e| format!("{}: {e}", binding.name()))?;
@@ -141,7 +152,10 @@ impl KismetContext {
         if !thunks.is_empty() {
             self.receiver_slots = rpc::discover::discover_receiver_slots(self.game_image()?, thunks);
         }
-        unsafe { initialize_bindings_for::<KismetReflectionResolver<S>>(self, selector) }
+        self.prepared_functions = functions;
+        let result = unsafe { initialize_selected_bindings(self, bindings) };
+        self.prepared_functions.clear();
+        result
     }
 
     /// Supply a game-thread frame adapter for verified void dummy exec entries.
@@ -227,7 +241,10 @@ enum VirtualMethod {
 
 impl<S> KismetReflectionResolver<S> {
     unsafe fn metadata(&self, context: &KismetContext) -> Result<(FunctionMetadata, u8), String> {
-        let function = unsafe { context.reflection.find_function(self.owner, self.member)? };
+        let function = match context.prepared_functions.get(&(self.owner, self.member)) {
+            Some(&function) => function,
+            None => unsafe { context.reflection.find_function(self.owner, self.member)? },
+        };
         let arguments = self
             .validate(&function)
             .map_err(|error| format!("{}::{}: {error}", self.owner, self.member))?;
@@ -534,6 +551,7 @@ mod tests {
 
         // An unusable environment ensures metadata errors never reach native decoding.
         let context = KismetContext {
+            prepared_functions: HashMap::new(),
             image: Default::default(),
             receiver_slots: Default::default(),
             dummy_dispatch: None,

@@ -1,7 +1,6 @@
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
-use std::collections::HashSet;
 use syn::{Ident, ImplItem, ImplItemFn, ItemImpl, LitStr, Type};
 
 mod exec_bindings;
@@ -67,15 +66,6 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         class,
         owner: &owner,
         filter: &filter,
-        names: implementation
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                ImplItem::Fn(method) => Some(method.sig.ident.to_string()),
-                ImplItem::Const(item) => Some(item.ident.to_string()),
-                _ => None,
-            })
-            .collect(),
         items: Vec::new(),
         declarations: Vec::new(),
     };
@@ -169,7 +159,6 @@ struct Bindings<'a> {
     class: &'a Ident,
     owner: &'a LitStr,
     filter: &'a Tokens,
-    names: HashSet<String>,
     declarations: Vec<Tokens>,
     items: Vec<ImplItem>,
 }
@@ -196,7 +185,6 @@ impl Bindings<'_> {
         };
         if rpc.is_some() {
             method.sig.ident = format_ident!("{}_Implementation", method.sig.ident);
-            self.reserve(&method, &method.sig.ident, "RPC implementation name")?;
         }
         let dummy = method.attrs.iter().any(|attr| attr.path().is_ident("dummy"));
         let check = if dummy {
@@ -205,13 +193,8 @@ impl Bindings<'_> {
         } else {
             reflected_signature(&method.sig, rpc.as_ref())?
         };
-        self.emit_exec(&method, member, &check)?;
+        self.emit_exec(&method, member, &check);
         if dummy {
-            self.reserve(
-                &method,
-                &format_ident!("__UNCHAINED_TARGET_{}", method.sig.ident),
-                "binding metadata",
-            )?;
             let (metadata, helpers) = exec_bindings::expand_method(self.owner, self.filter, self.class, &method)?;
             self.items.extend(metadata);
             self.declarations.push(helpers);
@@ -222,40 +205,26 @@ impl Bindings<'_> {
                     "validated RPCs discover both slots; omit the explicit slot",
                 ));
             }
-            self.emit_validated_rpc(method, member, &check)?;
+            self.emit_validated_rpc(method, member, &check);
         } else {
             self.emit_binding(method, dispatch.resolver(self.owner, member), &check);
         }
         Ok(())
     }
 
-    fn reserve(&mut self, method: &ImplItemFn, name: &Ident, kind: &str) -> syn::Result<()> {
-        if self.names.insert(name.to_string()) {
-            Ok(())
-        } else {
-            Err(syn::Error::new_spanned(
-                method,
-                format!("generated {kind} conflicts with an associated item"),
-            ))
-        }
-    }
-
-    fn emit_validated_rpc(&mut self, method: ImplItemFn, member: &str, check: &Tokens) -> syn::Result<()> {
+    fn emit_validated_rpc(&mut self, method: ImplItemFn, member: &str, check: &Tokens) {
         let mut validator = method.clone();
         validator.sig.ident = format_ident!("{member}_Validate");
         validator.sig.output = syn::parse_quote!(-> bool);
-        self.reserve(&method, &validator.sig.ident, "RPC validator")?;
         let owner = self.owner;
         for (method, is_validator) in [(method, false), (validator, true)] {
             let constructor = quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::validated_rpc(#owner, #member, #is_validator) });
             self.emit_binding(method, constructor, check);
         }
-        Ok(())
     }
 
-    fn emit_exec(&mut self, method: &ImplItemFn, member: &str, check: &Tokens) -> syn::Result<()> {
+    fn emit_exec(&mut self, method: &ImplItemFn, member: &str, check: &Tokens) {
         let exec = format_ident!("exec{}", member);
-        self.reserve(method, &exec, "exec method")?;
         let owner = self.owner;
         let vis = &method.vis;
         let guards = cfg_attributes(&method.attrs);
@@ -271,7 +240,6 @@ impl Bindings<'_> {
             quote!(::unchained_macros_kismet::KismetReflectionResolver::exec(#owner, #member)),
             check,
         );
-        Ok(())
     }
 
     fn emit_binding(&mut self, mut method: ImplItemFn, constructor: Tokens, check: &Tokens) {
@@ -457,23 +425,6 @@ mod tests {
             }
         )
         .is_err());
-    }
-
-    #[test]
-    fn dummy_metadata_cannot_collide_with_authored_items() {
-        assert!(expand(
-            quote!("/Script/Fixture.Native"),
-            quote! {
-                impl Native {
-                    const __UNCHAINED_TARGET_Call: () = ();
-                    #[dummy]
-                    unsafe fn Call() {}
-                }
-            }
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("conflicts"));
     }
 
     #[test]

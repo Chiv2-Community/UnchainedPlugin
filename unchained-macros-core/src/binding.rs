@@ -199,6 +199,13 @@ pub fn binding_inventory_for<R: crate::AddressResolver>() -> impl Iterator<Item 
         .filter_map(|entry| (*entry as &dyn std::any::Any).downcast_ref())
 }
 
+/// Registered function bindings supported by this backend and selector.
+pub fn selected_bindings_for<R: crate::AddressResolver>(
+    selector: R::Selector,
+) -> impl Iterator<Item = &'static FunctionBinding<R>> {
+    binding_inventory_for::<R>().filter(move |binding| binding.supports(selector))
+}
+
 /// Resolve and publish selected function bindings for one backend.
 ///
 /// # Safety
@@ -209,9 +216,19 @@ pub unsafe fn initialize_bindings_for<R: crate::AddressResolver>(
     context: &R::Context,
     selector: R::Selector,
 ) -> Result<(), String> {
+    unsafe { initialize_selected_bindings(context, selected_bindings_for::<R>(selector)) }
+}
+
+/// Resolve a prepared selection before publishing any of its addresses.
+/// # Safety
+/// The bindings must be selected for this context and satisfy the contracts of `initialize_bindings_for`.
+pub unsafe fn initialize_selected_bindings<R: crate::AddressResolver>(
+    context: &R::Context,
+    bindings: impl IntoIterator<Item = &'static FunctionBinding<R>>,
+) -> Result<(), String> {
     let mut resolved = Vec::new();
 
-    for binding in binding_inventory_for::<R>().filter(|binding| binding.supports(selector)) {
+    for binding in bindings {
         let address = unsafe { binding.resolver.implementation.resolve(context) }
             .map_err(|error| format!("Binding {} ({}): {error}", binding.name(), binding.resolver_name()))?;
 
