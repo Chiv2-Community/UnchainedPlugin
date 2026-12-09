@@ -64,7 +64,8 @@ fn receiver_slots(bytes: &[u8], thunk: usize) -> Result<Vec<usize>, String> {
     let image = function_image(bytes, start)?;
     patternsleuth::resolvers::eval(&image, |ctx| {
         Box::pin(async move {
-            let mut calls = BinaryMatcher::address(start)
+            // vtable_calls emits this function's callsites in instruction-address order.
+            BinaryMatcher::address(start)
                 .vtable_calls()
                 .filter(|call| {
                     call.vptr_byte_offset == 0
@@ -72,11 +73,10 @@ fn receiver_slots(bytes: &[u8], thunk: usize) -> Result<Vec<usize>, String> {
                 })
                 .resolve(ctx)
                 .await
-                .map_err(|error| error.to_string())?;
-            calls.sort_unstable_by_key(|call| call.site.0);
-            Ok(calls.into_iter().map(|call| call.slot_byte_offset).collect())
+                .map(|calls| calls.into_iter().map(|call| call.slot_byte_offset).collect())
         })
     })
+    .map_err(|error| error.to_string())
 }
 
 /// Supply the walker's PE root lookup with one runtime function covering the verified bytes.
