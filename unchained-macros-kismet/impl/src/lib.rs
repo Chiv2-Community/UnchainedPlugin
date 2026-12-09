@@ -178,17 +178,18 @@ impl Bindings<'_> {
         if rpc.is_some() {
             method.sig.ident = format_ident!("{}_Implementation", method.sig.ident);
         }
-        let dummy = method.attrs.iter().any(|attr| attr.path().is_ident("dummy"));
         let check = match &rpc {
             Some(rpc) => rpc_signature(&method.sig, rpc)?,
             None => Tokens::new(),
         };
         self.emit_exec(&method, member, &check);
-        if dummy {
+        if method.attrs.iter().any(|attr| attr.path().is_ident("dummy")) {
             let (metadata, helpers) = exec_bindings::expand_method(self.owner, self.filter, self.class, &method)?;
             self.items.extend(metadata);
             self.declarations.push(helpers);
-        } else if rpc.is_some_and(|rpc| rpc.with_validation) {
+            return Ok(());
+        }
+        if rpc.is_some_and(|rpc| rpc.with_validation) {
             if matches!(
                 resolution,
                 NativeTargetResolution::VirtualCall {
@@ -200,22 +201,17 @@ impl Bindings<'_> {
                     "validated RPCs discover both slots; omit the explicit slot",
                 ));
             }
-            self.emit_validated_rpc(method, member, &check);
-        } else {
-            self.emit_binding(method, resolution.resolver(self.owner, member), &check);
+            let mut validator = method.clone();
+            validator.sig.ident = format_ident!("{member}_Validate");
+            validator.sig.output = syn::parse_quote!(-> bool);
+            let owner = self.owner;
+            let constructor = quote!(unsafe {
+                ::unchained_macros_kismet::KismetReflectionResolver::validated_rpc(#owner, #member, true)
+            });
+            self.emit_binding(validator, constructor, &check);
         }
+        self.emit_binding(method, resolution.resolver(self.owner, member), &check);
         Ok(())
-    }
-
-    fn emit_validated_rpc(&mut self, method: ImplItemFn, member: &str, check: &Tokens) {
-        let mut validator = method.clone();
-        validator.sig.ident = format_ident!("{member}_Validate");
-        validator.sig.output = syn::parse_quote!(-> bool);
-        let owner = self.owner;
-        for (method, is_validator) in [(method, false), (validator, true)] {
-            let constructor = quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::validated_rpc(#owner, #member, #is_validator) });
-            self.emit_binding(method, constructor, check);
-        }
     }
 
     fn emit_exec(&mut self, method: &ImplItemFn, member: &str, check: &Tokens) {
@@ -277,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn validation_is_optional_and_emits_one_native_bool_method() {
+    fn rpc_emits_exec_implementation_and_optional_validator() {
         for (attribute, enabled) in [
             (quote!(#[kismet_rpc]), false),
             (quote!(#[kismet_rpc()]), false),
@@ -290,8 +286,13 @@ mod tests {
                     impl Controller { #attribute unsafe fn Message(self: *mut Self, text: *const FString) {} }
                 },
             )
-            .unwrap()
-            .to_string();
+            .unwrap();
+            syn::parse2::<syn::File>(expanded.clone()).unwrap();
+            let expanded = expanded.to_string();
+            assert!(!expanded.contains("fn Message ("));
+            assert!(expanded.contains("fn Message_Implementation (self : * mut Self , text : * const FString"));
+            assert_eq!(expanded.matches("discover_virtual").count(), 1);
+            assert_eq!(expanded.matches("with_rpc").count(), if enabled { 3 } else { 2 });
             assert_eq!(
                 expanded.contains("fn Message_Validate (self : * mut Self , text : * const FString) -> bool"),
                 enabled
@@ -299,26 +300,6 @@ mod tests {
             assert_eq!(expanded.matches("fn execMessage ").count(), 1);
             assert!(!expanded.contains("execMessage_Validate"));
         }
-    }
-
-    #[test]
-    fn rpc_emits_only_vm_and_native_bindings() {
-        let result = expand(
-            quote!("/Script/Game.Controller"),
-            quote! {
-                impl Controller {
-                    #[kismet_rpc]
-                    unsafe fn Message(self: *mut Self, text: *const FString, count: i32) {}
-                }
-            },
-        )
-        .unwrap();
-        syn::parse2::<syn::File>(result.clone()).unwrap();
-        let text = result.to_string();
-        assert!(!text.contains("fn Message ("));
-        assert!(text.contains("fn Message_Implementation (self : * mut Self , text : * const FString"));
-        assert!(text.contains("fn execMessage "));
-        assert_eq!(text.matches("with_rpc").count(), 2);
     }
 
     #[test]

@@ -143,8 +143,8 @@ For backend work:
   function/property metadata; decoding belongs to `unchained-macros-kismet`.
 - Supply a `KismetContext` with that adapter and an `ExecEnvironment` containing
   the module base, original Step entries, and `FFrame::Code` offset.
-- Initialize `KismetReflectionResolver` for native bodies and `KismetExecResolver`
-  for dummy wrappers. Use typed `*_inventory_for::<Backend>()` discovery.
+- Call `context.initialize_reflected_bindings(selector)` for native bodies and
+  `initialize_bindings_for::<KismetExecResolver<S>>` for dummy wrappers.
 - Resolve selected aliases before attaching hooks, with callers quiescent.
   Both backends use core's global address ownership and shared trampolines.
 - The frame adapter calls the bound Step methods without detouring them.
@@ -157,7 +157,8 @@ Native-body recovery supports Windows x64 exec thunks with recognized argument
 stepping, or the supported inline frame advancement for no-argument functions.
 It uses executable mappings and unwind metadata to bound decoding.
 
-Unsupported indirect/virtual dispatch, tail branches, missing unwind metadata,
+For primary-vtable dispatch, use `#[kismet_virtual]` or `#[kismet_rpc]`.
+Other indirect dispatch, unsupported tail branches, missing unwind metadata,
 inlined bodies, and folded leaf stubs fail closed. There is no fallback to
 calling the exec wrapper with a guessed native ABI.
 

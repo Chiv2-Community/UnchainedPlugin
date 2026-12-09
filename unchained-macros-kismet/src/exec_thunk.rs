@@ -1,6 +1,5 @@
 //! Bounded analysis of native calls in reflected Unreal exec thunks.
 
-use crate::{rpc::RpcSlots, KismetContext, VirtualMethod};
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 use std::ops::Range;
 use windows::Win32::{
@@ -174,65 +173,6 @@ fn candidate(
     target.ok_or_else(|| "No direct native body after parameter handling; inlined thunks are unsupported".into())
 }
 
-impl KismetContext {
-    /// Translate a live exec thunk entry to the corresponding address in the scan image.
-    pub(super) unsafe fn resolve_thunk_address(&self, thunk: usize) -> Result<u64, String> {
-        let base = self.environment.module_base;
-        unsafe { extent(thunk, base)? };
-        let image = self.game_image()?;
-        thunk
-            .checked_sub(base)
-            .and_then(|rva| image.base_address.checked_add(rva as u64))
-            .ok_or_else(|| "Invalid reflected thunk address".into())
-    }
-
-    /// Read the native method address from the receiver slot discovered for this thunk.
-    pub(super) unsafe fn resolve_virtual_method_thunk_address(
-        &self,
-        owner: &str,
-        thunk: usize,
-        method: VirtualMethod,
-        with_validation: bool,
-    ) -> Result<usize, String> {
-        let env = self.environment;
-        let slots = self
-            .receiver_slots
-            .get(&thunk)
-            .ok_or_else(|| {
-                format!("No prepared virtual slots for {owner} at {thunk:#x}; call initialize_reflected_bindings first")
-            })?
-            .as_ref()
-            .map_err(Clone::clone)?;
-        let slot = match (*slots, with_validation, method) {
-        (RpcSlots::RpcVTableOffset(offset), false, VirtualMethod::Implementation) => offset,
-        (RpcSlots::RpcVTableOffset(_), _, _) => return Err("Expected two primary receiver callsites, found one".into()),
-        (RpcSlots::ValidatedRpcVTableOffsets { .. }, false, _) => return Err("Expected one primary receiver callsite, found two. This may be a validated RPC; if so, set `with_validation = true` in `#[kismet_rpc]`.".into()),
-        (RpcSlots::ValidatedRpcVTableOffsets { implementation, .. }, true, VirtualMethod::Implementation) => implementation,
-        (RpcSlots::ValidatedRpcVTableOffsets { validator, .. }, true, VirtualMethod::Validator) => validator,
-    };
-        let target = unsafe { self.reflection.default_object_slot(owner, slot)? };
-        match unsafe { extent(target, env.module_base) } {
-            Ok(body) => return Ok(body.start),
-            Err(error) if method != VirtualMethod::Validator => return Err(error),
-            Err(_) => (),
-        }
-        // A validator may be a leaf stub consisting of a direct jump to the real body.
-        let end = target.checked_add(5).ok_or("Invalid validator stub address")?;
-        if !unsafe { executable_range(target, end, env.module_base) } {
-            return Err("Invalid validated RPC target".into());
-        }
-        let stub = unsafe { std::slice::from_raw_parts(target as *const u8, 5) };
-        if stub[0] != 0xe9 {
-            return Err("Unsupported validator leaf stub".into());
-        }
-        let offset = i32::from_le_bytes(stub[1..].try_into().unwrap());
-        let body = end
-            .checked_add_signed(offset as isize)
-            .ok_or("Invalid validator jump")?;
-        Ok(unsafe { extent(body, env.module_base)? }.start)
-    }
-}
-
 /// Validate an explicitly verified UObject-receiver slot against the first call
 /// after the final parameter step. Later calls may destroy wrapper temporaries.
 /// # Safety
@@ -277,7 +217,7 @@ pub(crate) unsafe fn verify_virtual(
     }
 }
 
-unsafe fn executable_range(address: usize, end: usize, module_base: usize) -> bool {
+pub(super) unsafe fn executable_range(address: usize, end: usize, module_base: usize) -> bool {
     let mut info = MEMORY_BASIC_INFORMATION::default();
 
     let read = unsafe {
@@ -298,7 +238,7 @@ unsafe fn executable_range(address: usize, end: usize, module_base: usize) -> bo
             .is_some_and(|limit| end <= limit)
 }
 
-unsafe fn extent(address: usize, base: usize) -> Result<Range<usize>, String> {
+pub(super) unsafe fn extent(address: usize, base: usize) -> Result<Range<usize>, String> {
     let mut image = 0;
 
     let entry = unsafe { RtlLookupFunctionEntry(address as u64, &mut image, None).as_ref() }

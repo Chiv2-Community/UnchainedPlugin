@@ -2,14 +2,15 @@
 
 pub use unchained_macros_kismet_impl::kismet_runtime_bindings;
 
+mod context;
 mod exec_binding;
 pub mod observation;
 pub mod rpc;
 pub mod schema;
 
+pub use context::KismetContext;
 pub use exec_binding::{DummyExecTarget, KismetExecResolver};
 use std::{
-    collections::HashMap,
     num::NonZeroUsize,
     sync::{Mutex, OnceLock},
 };
@@ -80,95 +81,6 @@ pub struct ExecEnvironment {
     pub frame_code_offset: usize,
 }
 
-/// Game-thread reflection adapter and executable environment.
-pub struct KismetContext {
-    prepared_functions: HashMap<(&'static str, &'static str), FunctionMetadata>,
-    receiver_slots: HashMap<usize, Result<rpc::RpcSlots, String>>,
-    image: std::cell::OnceCell<Result<patternsleuth::image::Image<'static>, String>>,
-    reflection: Box<dyn Reflection>,
-    dummy_dispatch: Option<DummyDispatch>,
-    environment: ExecEnvironment,
-    observation_thread: u32,
-    _game_thread: std::marker::PhantomData<std::rc::Rc<()>>,
-}
-
-impl KismetContext {
-    /// # Safety
-    /// Construct and use on the game thread once reflection is ready.
-    /// Native callers must remain quiescent until bindings and hooks are published.
-    /// The environment must describe the adapter's module and verified frame-step entries.
-    pub unsafe fn new(reflection: impl Reflection + 'static, environment: ExecEnvironment) -> Self {
-        Self {
-            reflection: Box::new(reflection),
-            prepared_functions: HashMap::new(),
-            image: Default::default(),
-            receiver_slots: Default::default(),
-            dummy_dispatch: None,
-            environment,
-            observation_thread: exec_binding::current_thread_id(),
-            _game_thread: std::marker::PhantomData,
-        }
-    }
-
-    fn game_image(&self) -> Result<&patternsleuth::image::Image<'static>, String> {
-        self.image
-            .get_or_init(|| {
-                patternsleuth::process::internal::read_image()
-                    .map_err(|error| format!("Could not read the game image: {error}"))
-            })
-            .as_ref()
-            .map_err(Clone::clone)
-    }
-
-    /// Discover virtual slots together before publishing the selected reflected bindings.
-    /// # Safety
-    /// Run on the game thread with native callers quiescent, after reflection is ready.
-    pub unsafe fn initialize_reflected_bindings<S: unchained_macros_core::Selector>(
-        &mut self,
-        selector: S,
-    ) -> Result<(), String> {
-        use unchained_macros_core::{initialize_selected_bindings, selected_bindings_for};
-        let bindings: Vec<_> = selected_bindings_for::<KismetReflectionResolver<S>>(selector).collect();
-        let mut functions = HashMap::new();
-        let mut thunks = std::collections::BTreeMap::new();
-        for binding in &bindings {
-            let resolver = &binding.resolver.implementation;
-            if resolver.address.get().is_some() || !matches!(resolver.target, BindingTarget::Discover(_)) {
-                continue;
-            }
-            let std::collections::hash_map::Entry::Vacant(function) =
-                functions.entry((resolver.owner, resolver.member))
-            else {
-                continue;
-            };
-            let (metadata, _) = unsafe { resolver.metadata(self) }.map_err(|e| format!("{}: {e}", binding.name()))?;
-            function.insert(metadata);
-            if let std::collections::btree_map::Entry::Vacant(entry) = thunks.entry(metadata.exec_thunk) {
-                let address = unsafe { self.resolve_thunk_address(metadata.exec_thunk) }
-                    .map_err(|e| format!("{}: {e}", binding.name()))?;
-                entry.insert(address);
-            }
-        }
-        if !thunks.is_empty() {
-            self.receiver_slots =
-                patternsleuth::resolvers::eval(self.game_image()?, |ctx| Box::pin(rpc::resolve_thunks(ctx, thunks)));
-        }
-        self.prepared_functions = functions;
-        let result = unsafe { initialize_selected_bindings(self, bindings) };
-        self.prepared_functions.clear();
-        result
-    }
-
-    /// Supply a game-thread frame adapter for verified void dummy exec entries.
-    /// # Safety
-    /// On false the adapter must leave the frame unchanged. On true it must
-    /// consume and finish it exactly once and release all owned argument slots.
-    pub unsafe fn with_dummy_dispatch(mut self, dispatch: DummyDispatch) -> Self {
-        self.dummy_dispatch = Some(dispatch);
-        self
-    }
-}
-
 impl FunctionMetadata {
     fn arguments(&self) -> Result<u8, String> {
         if !self.is_native {
@@ -236,10 +148,7 @@ enum VirtualMethod {
 
 impl<S> KismetReflectionResolver<S> {
     unsafe fn metadata(&self, context: &KismetContext) -> Result<(FunctionMetadata, u8), String> {
-        let function = match context.prepared_functions.get(&(self.owner, self.member)) {
-            Some(&function) => function,
-            None => unsafe { context.reflection.find_function(self.owner, self.member)? },
-        };
+        let function = unsafe { context.find_function(self.owner, self.member)? };
         let arguments = self
             .validate(&function)
             .map_err(|error| format!("{}::{}: {error}", self.owner, self.member))?;
@@ -509,25 +418,19 @@ mod tests {
         let ready = Rc::new(Cell::new(false));
 
         // An unusable environment ensures metadata errors never reach native decoding.
-        let context = KismetContext {
-            prepared_functions: HashMap::new(),
-            image: Default::default(),
-            receiver_slots: Default::default(),
-            dummy_dispatch: None,
-            reflection: Box::new(MetadataReflection {
-                reads: reads.clone(),
-                ready: ready.clone(),
-            }),
-
-            environment: ExecEnvironment {
-                module_base: 0,
-                frame_step: 0,
-                frame_step_explicit: 0,
-                frame_code_offset: 0,
-            },
-
-            observation_thread: exec_binding::current_thread_id(),
-            _game_thread: std::marker::PhantomData,
+        let context = unsafe {
+            KismetContext::new(
+                MetadataReflection {
+                    reads: reads.clone(),
+                    ready: ready.clone(),
+                },
+                ExecEnvironment {
+                    module_base: 0,
+                    frame_step: 0,
+                    frame_step_explicit: 0,
+                    frame_code_offset: 0,
+                },
+            )
         };
 
         let resolver = KismetReflectionResolver::<()>::new("/Script/Fixture.Native", "Call");
