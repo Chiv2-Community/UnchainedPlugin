@@ -373,8 +373,11 @@ Implement `Command<Args>` and register it with the command subscriber.
   `console` accepts client and host consoles; `server_console` accepts only the host console.
 - Set `role = "admin"` to require admin access. A role implies RPC; a trusted host console can execute directly.
 - For client console commands, `rpc = true` sends the original line through `ServerAdminCmd`.
-  The game’s validator checks the invoking player. A declared role supplies the required access group
-  to its command lookup; omitting the role keeps the built-in mapping. RPC transport requires `server_registration`.
+  At engine startup the plugin indexes the seven native command lists and then applies command
+  declarations. The client and server entries for a name are independent. An RPC override inherits
+  the server entry’s role unless it declares another. Give new remote commands a role: without a
+  native server entry there is no role to inherit. The game’s validator checks the invoking player
+  against the resulting role. RPC transport requires `server_registration`.
 - Chat commands already arrive through the game's chat RPC. The host checks the sender before
   dispatching; clients receiving a chat message do not forward it. Discord uses its configured
   role mapping and cannot inherit a native player's authorization.
