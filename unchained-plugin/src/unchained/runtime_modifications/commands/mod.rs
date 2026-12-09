@@ -9,7 +9,7 @@ pub(crate) unsafe fn execute_console_command_detour(command: *const FString) {
     #[cfg(feature = "server_registration")]
     if !crate::cli_args().is_server() {
         if let Some(line) = unsafe { command.as_ref() }.and_then(|s| s.copy_to_string().ok()) {
-            if rpc::try_forward_console(&line) {
+            if crate::unchained::features::console::try_forward_console(&line) {
                 return;
             }
         }
