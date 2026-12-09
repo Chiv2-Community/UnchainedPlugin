@@ -4321,8 +4321,11 @@ dependencies = [
 name = "unchained-macros-kismet"
 version = "0.1.0"
 dependencies = [
+ "binary_bloodhound",
  "iced-x86",
  "log",
+ "object",
+ "patternsleuth",
  "test-case",
  "unchained-build-plan",
  "unchained-log4rs",

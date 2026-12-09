@@ -260,19 +260,18 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
         };
         let address = if let Some(slot) = self.slot {
             let function = find_function()?;
-            let arguments = function.arguments()?;
-            let verified_slot = |slot| -> Result<usize, String> {
-                let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
-                unsafe { exec_thunk::verify_virtual(function.exec_thunk, target, slot, context.environment)? };
-                Ok(target)
-            };
+            function.arguments()?;
             let target = match slot {
-                VirtualSlot::Explicit(slot) => verified_slot(slot)?,
-                VirtualSlot::Discover => verified_slot(unsafe {
-                    exec_thunk::discover_slot(function.exec_thunk, arguments, context.environment)?
-                })?,
+                VirtualSlot::Explicit(slot) => {
+                    let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
+                    unsafe { exec_thunk::verify_virtual(function.exec_thunk, target, slot, context.environment)? };
+                    target
+                }
+                VirtualSlot::Discover => unsafe {
+                    exec_thunk::virtual_target(context, self.owner, function.exec_thunk, None)?
+                },
                 VirtualSlot::Validated { validator } => unsafe {
-                    exec_thunk::validated_target(context, self.owner, function, validator)?
+                    exec_thunk::virtual_target(context, self.owner, function.exec_thunk, Some(validator))?
                 },
             };
             unchained_log4rs::sinfo!(

@@ -1,7 +1,8 @@
-//! Bounded discovery of direct native callees in verified Unreal exec-thunk shapes.
-//! This is not ABI inference. Indirect dispatch and tail calls fail closed.
+//! Bounded analysis of native calls in reflected Unreal exec thunks.
 
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{
+    Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
+};
 use std::ops::Range;
 use windows::Win32::{
     Foundation::HMODULE,
@@ -174,30 +175,27 @@ fn candidate(
     target.ok_or_else(|| "No direct native body after parameter handling; inlined thunks are unsupported".into())
 }
 
-mod virtual_dispatch;
-
-pub(crate) unsafe fn discover_slot(thunk: usize, arguments: u8, env: crate::ExecEnvironment) -> Result<usize, String> {
-    let code = unsafe { extent(thunk, env.module_base)? };
-    let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
-    virtual_dispatch::slot(bytes, thunk, arguments, [env.frame_step, env.frame_step_explicit])
-}
-
-pub(crate) unsafe fn validated_target(
+/// Resolve virtual calls by tracing the receiver; no VM frame or step addresses are needed.
+pub(crate) unsafe fn virtual_target(
     context: &crate::KismetContext,
     owner: &str,
-    function: crate::FunctionMetadata,
-    validator: bool,
+    thunk: usize,
+    validated: Option<bool>,
 ) -> Result<usize, String> {
     let env = context.environment;
-    let code = unsafe { extent(function.exec_thunk, env.module_base)? };
+    let code = unsafe { extent(thunk, env.module_base)? };
     let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
-    let (check, body) = virtual_dispatch::validated_slots(
-        bytes,
-        code.start,
-        function.arguments()?,
-        [env.frame_step, env.frame_step_explicit],
-    )?;
-    let slot = if validator { check } else { body };
+    let slot = match validated {
+        None => context_slot(bytes, thunk)?,
+        Some(validator) => {
+            let (check, body) = validated_slots(bytes, thunk)?;
+            if validator {
+                check
+            } else {
+                body
+            }
+        }
+    };
     let target = unsafe { context.reflection.default_object_slot(owner, slot)? };
     if let Ok(body) = unsafe { extent(target, env.module_base) } {
         return Ok(body.start);
@@ -205,7 +203,7 @@ pub(crate) unsafe fn validated_target(
     // A validator may be a leaf stub consisting of a direct jump to the real body.
     let end = target.checked_add(5).ok_or("Invalid validator stub address")?;
     let mut info = MEMORY_BASIC_INFORMATION::default();
-    if !validator
+    if validated != Some(true)
         || !unsafe { executable_range(target, end) }
         || unsafe {
             VirtualQuery(
@@ -357,10 +355,253 @@ pub unsafe fn native_body(
     Ok(target)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Value {
+    Unknown,
+    Context,
+    PrimaryTable,
+}
+
+type CallSite = (u64, usize);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct State {
+    registers: [Value; 16],
+    dispatch: Option<CallSite>,
+    validator: Option<CallSite>,
+}
+
+impl State {
+    fn value(&self, register: Register) -> Value {
+        if register.is_gpr64() {
+            self.registers[register.number()]
+        } else {
+            Value::Unknown
+        }
+    }
+
+    fn call(&mut self, op: &Instruction) -> Result<(), String> {
+        if op.flow_control() == FlowControl::IndirectCall && self.value(Register::RCX) == Value::Context {
+            let offset = op.memory_displacement64();
+            if self.dispatch.is_some()
+                || op.op0_kind() != OpKind::Memory
+                || self.value(op.memory_base()) != Value::PrimaryTable
+                || op.memory_index() != Register::None
+                || op.segment_prefix() != Register::None
+                || offset > i32::MAX as u64
+                || offset % 8 != 0
+            {
+                return Err("Unsupported or ambiguous context dispatch".into());
+            }
+            self.dispatch = Some((op.ip(), offset as usize));
+        } else if self.dispatch.is_none() && op.flow_control() == FlowControl::IndirectCall {
+            return Err("Unexpected call before context dispatch".into());
+        }
+        for register in [
+            Register::RAX,
+            Register::RCX,
+            Register::RDX,
+            Register::R8,
+            Register::R9,
+            Register::R10,
+            Register::R11,
+        ] {
+            self.registers[register.number()] = Value::Unknown;
+        }
+        Ok(())
+    }
+
+    fn update(&mut self, op: &Instruction, factory: &mut InstructionInfoFactory) {
+        let value = match (op.mnemonic(), op.op1_kind()) {
+            (Mnemonic::Mov, OpKind::Register) => self.value(op.op1_register()),
+            (Mnemonic::Mov, OpKind::Memory)
+                if self.value(op.memory_base()) == Value::Context
+                    && op.memory_index() == Register::None
+                    && op.memory_displacement64() == 0
+                    && op.segment_prefix() == Register::None =>
+            {
+                Value::PrimaryTable
+            }
+            _ => Value::Unknown,
+        };
+        for used in factory.info(op).used_registers() {
+            let register = used.register().full_register();
+            if register.is_gpr64()
+                && matches!(
+                    used.access(),
+                    OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+                )
+            {
+                self.registers[register.number()] = Value::Unknown;
+            }
+        }
+        if op.mnemonic() == Mnemonic::Mov && op.op0_kind() == OpKind::Register && op.op0_register().is_gpr64() {
+            self.registers[op.op0_register().number()] = value;
+        }
+    }
+}
+
+fn context_slot(bytes: &[u8], thunk: usize) -> Result<usize, String> {
+    walk(&function_instructions(bytes, thunk)?, None).map(|(_, body)| body.1)
+}
+
+/// Both outcomes must test the same validator; only the true edge may call the implementation.
+fn validated_slots(bytes: &[u8], thunk: usize) -> Result<(usize, usize), String> {
+    let ops = function_instructions(bytes, thunk)?;
+    let (validator, body) = walk(&ops, Some(true))?;
+    let (failed_validator, denied) = walk(&ops, Some(false))?;
+    if validator != Some(denied) || failed_validator != validator || body.1 == denied.1 {
+        return Err("Expected separate validation and implementation slots".into());
+    }
+    Ok((denied.1, body.1))
+}
+
+/// Expose only the unwind-bounded function bytes to the matcher, at their native addresses.
+fn function_instructions(bytes: &[u8], thunk: usize) -> Result<Vec<Instruction>, String> {
+    use binary_bloodhound::{BinaryMatcher, FunctionEntry};
+    use patternsleuth::{
+        image::{pe::PEImage, Image, ImageType},
+        Memory, NamedMemorySection,
+    };
+    if bytes.is_empty() || bytes.len() > 16 * 1024 {
+        return Err("Expected a bounded virtual exec thunk".into());
+    }
+    let function = FunctionEntry {
+        start: thunk as u64,
+        end: thunk.checked_add(bytes.len()).ok_or("Function range overflow")? as u64,
+        unwind: None,
+    };
+    let section = NamedMemorySection::new(".text".into(), function.start, object::SectionKind::Text, bytes);
+    let image = Image::from_memory(
+        function.start,
+        Memory::from_sections(vec![section]),
+        ImageType::PEImage(PEImage {
+            exception_directory_range: 0..0,
+            exception_children_cache: Default::default(),
+        }),
+    );
+    let mut ops = patternsleuth::resolvers::eval(&image, |ctx| {
+        Box::pin(async move {
+            let matched = BinaryMatcher::address(function.start)
+                .map(move |_| function)
+                .ensure_one()
+                .disassemble()
+                .resolve(ctx)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok::<_, String>((*matched.value).clone())
+        })
+    })?;
+    ops.sort_unstable_by_key(Instruction::ip);
+    if ops.windows(2).any(|pair| pair[0].next_ip() > pair[1].ip()) {
+        return Err("Overlapping exec instructions".into());
+    }
+    Ok(ops)
+}
+
+fn walk(ops: &[Instruction], verdict: Option<bool>) -> Result<(Option<CallSite>, CallSite), String> {
+    let mut entry = State {
+        registers: [Value::Unknown; 16],
+        dispatch: None,
+        validator: None,
+    };
+    entry.registers[Register::RCX.number()] = Value::Context;
+    let mut incoming = vec![None; ops.len()];
+    incoming[0] = Some(entry);
+    let mut result = None;
+    let mut factory = InstructionInfoFactory::new();
+    for (index, op) in ops.iter().enumerate() {
+        let Some(mut state) = incoming[index] else { continue };
+        if op.is_invalid() {
+            return Err("Invalid virtual exec instruction".into());
+        }
+        match op.flow_control() {
+            FlowControl::Return => {
+                let dispatch = state.dispatch.ok_or("Path returns without a context dispatch")?;
+                let path = (state.validator, dispatch);
+                if result.replace(path).is_some_and(|other| other != path) {
+                    return Err("Paths select different virtual calls".into());
+                }
+                continue;
+            }
+            FlowControl::Call | FlowControl::IndirectCall => {
+                state.call(op)?;
+                if let Some(verdict) = verdict {
+                    if state.validator.is_none() && state.dispatch.is_some() {
+                        let next = validation_edge(ops, index, verdict)?;
+                        state.validator = state.dispatch;
+                        if verdict {
+                            state.dispatch = None;
+                        }
+                        merge(&mut incoming[next], state)?;
+                        continue;
+                    }
+                }
+            }
+            FlowControl::Next => state.update(op, &mut factory),
+            FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch => {
+                // Reject loops, jumps out of the function, and jumps into instructions.
+                let target = ops
+                    .binary_search_by_key(&op.near_branch_target(), Instruction::ip)
+                    .map_err(|_| "Invalid virtual exec branch target")?;
+                if target <= index {
+                    return Err("Backward virtual exec branch".into());
+                }
+                state.update(op, &mut factory);
+                merge(&mut incoming[target], state)?;
+                if op.flow_control() == FlowControl::UnconditionalBranch {
+                    continue;
+                }
+            }
+            _ => return Err("Unsupported virtual exec control flow".into()),
+        }
+        if ops.get(index + 1).map(Instruction::ip) != Some(op.next_ip()) {
+            return Err("Missing fallthrough instruction".into());
+        }
+        merge(
+            incoming.get_mut(index + 1).ok_or("Unterminated virtual exec thunk")?,
+            state,
+        )?;
+    }
+    result.ok_or_else(|| "No context dispatch found".into())
+}
+
+fn validation_edge(ops: &[Instruction], call: usize, verdict: bool) -> Result<usize, String> {
+    let Some([test, branch]) = ops.get(call + 1..call + 3) else {
+        return Err("Missing validation branch".into());
+    };
+    if test.mnemonic() != Mnemonic::Test
+        || test.op0_register() != Register::AL
+        || test.op1_register() != Register::AL
+        || !matches!(branch.mnemonic(), Mnemonic::Je | Mnemonic::Jne)
+    {
+        return Err("Expected a conditional branch on the validator's bool result".into());
+    }
+    let target = ops
+        .binary_search_by_key(&branch.near_branch_target(), Instruction::ip)
+        .map_err(|_| "Invalid validation edge")?;
+    if target <= call + 2 || call + 3 >= ops.len() {
+        return Err("Invalid validation branch".into());
+    }
+    Ok(if verdict == (branch.mnemonic() == Mnemonic::Jne) {
+        target
+    } else {
+        call + 3
+    })
+}
+
+fn merge(destination: &mut Option<State>, state: State) -> Result<(), String> {
+    if destination.is_some_and(|prior| prior != state) {
+        return Err("Inconsistent receiver or dispatch across exec paths".into());
+    }
+    *destination = Some(state);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
 
-    use super::{candidate, ExecThunkParameters};
+    use super::{candidate, context_slot, validated_slots, ExecThunkParameters};
 
     fn call(bytes: &mut Vec<u8>, target: usize) {
         let next = 0x1000 + bytes.len() + 5;
@@ -560,5 +801,78 @@ mod tests {
         ] {
             assert!(candidate(bytes, 0x1000, 0x1100, 0x1200, 0x1000..0x2000, parameters).is_err());
         }
+    }
+
+    // Save the receiver, step one argument, restore this, load its table and call.
+    const THUNK: &[u8] = &[
+        0x48, 0x89, 0xce, 0xe8, 0xf8, 0x00, 0x00, 0x00, 0x48, 0x89, 0xf1, 0x48, 0x8b, 0x06, 0xff, 0x90, 0x40, 0x14,
+        0x00, 0x00, 0xc3,
+    ];
+
+    #[test]
+    fn reads_the_slot_from_the_context_dispatch() {
+        for offset in [0, 0x1440, 0x1458u32] {
+            let mut bytes = THUNK.to_vec();
+            bytes[16..20].copy_from_slice(&offset.to_le_bytes());
+            assert_eq!(context_slot(&bytes, 0x1000), Ok(offset as usize));
+        }
+    }
+
+    #[test]
+    fn bounded_disassembly_skips_unreachable_bytes_and_rejects_external_branches() {
+        let mut bytes = vec![0xeb, 1, 0x0f]; // jump over an incomplete instruction
+        bytes.extend_from_slice(THUNK);
+        assert_eq!(context_slot(&bytes, 0x1000), Ok(0x1440));
+        bytes[1] = 100;
+        assert!(context_slot(&bytes, 0x1000).is_err());
+    }
+
+    #[test]
+    fn validated_dispatch_requires_the_bool_to_guard_a_distinct_body() {
+        let mut bytes = THUNK[..20].to_vec();
+        bytes.extend_from_slice(&[0x84, 0xc0, 0x74, 12]); // test al,al; je cleanup
+        bytes.extend_from_slice(&THUNK[8..]);
+        bytes[32] = 0x48; // second call uses a different slot
+        let discover = |bytes: &[u8]| validated_slots(bytes, 0x1000);
+        assert_eq!(discover(&bytes), Ok((0x1440, 0x1448)));
+        assert!(context_slot(&bytes, 0x1000).is_err());
+        for (index, value) in [(21, 0xc9), (22, 0x75), (23, 0), (32, 0x40)] {
+            let mut invalid = bytes.clone();
+            invalid[index] = value;
+            assert!(discover(&invalid).is_err());
+        }
+        assert!(discover(THUNK).is_err());
+    }
+
+    #[test]
+    fn alternative_frame_steps_join_at_one_dispatch() {
+        let mut bytes = THUNK[..3].to_vec();
+        bytes.extend_from_slice(&[
+            0x74, 7, // je explicit
+            0xe8, 0xf6, 0, 0, 0, // call step
+            0xeb, 5, // jmp dispatch
+            0xe8, 0xef, 1, 0, 0, // call explicit
+        ]);
+        bytes.extend_from_slice(&THUNK[8..]);
+        assert_eq!(context_slot(&bytes, 0x1000), Ok(0x1440));
+    }
+
+    #[test]
+    fn rejects_wrong_receiver_table_and_offset() {
+        for (index, byte) in [(2, 0xd6), (10, 0xd1), (13, 0x07), (16, 0x41), (19, 0xff)] {
+            let mut bytes = THUNK.to_vec();
+            bytes[index] = byte;
+            assert!(context_slot(&bytes, 0x1000).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_a_second_context_call_or_a_path_skipping_the_call() {
+        let mut twice = THUNK[..20].to_vec();
+        twice.extend_from_slice(&THUNK[8..]);
+        assert!(context_slot(&twice, 0x1000).is_err());
+        let mut skipped = THUNK.to_vec();
+        skipped.splice(8..8, [0x74, 12]);
+        assert!(context_slot(&skipped, 0x1000).is_err());
     }
 }
