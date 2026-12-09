@@ -1,6 +1,6 @@
 //! Bounded analysis of native calls in reflected Unreal exec thunks.
 
-use crate::rpc::discover::RpcImplementations;
+use crate::rpc::discover::{RpcImplementation, ValidatedRpcImplementation};
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 use std::ops::Range;
 use windows::Win32::{
@@ -185,9 +185,9 @@ pub(crate) unsafe fn virtual_target(
     let code = unsafe { extent(thunk, env.module_base)? };
     let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
     let slot = match validated {
-        None => RpcImplementations::discover_rpc_implementation(bytes, thunk)?.implementation,
+        None => RpcImplementation::discover_rpc_implementation(bytes, thunk)?.implementation,
         Some(validator) => {
-            let slots = RpcImplementations::discover_validated_rpc_implementation(bytes, thunk)?;
+            let slots = ValidatedRpcImplementation::discover_validated_rpc_implementation(bytes, thunk)?;
             if validator {
                 slots.validator
             } else {

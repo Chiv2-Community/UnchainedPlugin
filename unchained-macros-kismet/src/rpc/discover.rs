@@ -19,9 +19,6 @@
 use iced_x86::{FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 use std::ops::Range;
 
-/// Static discovery for the two supported RPC thunk shapes.
-pub struct RpcImplementations;
-
 /// The single receiver dispatch in an RPC without validation.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RpcImplementation {
@@ -38,28 +35,25 @@ pub struct ValidatedRpcImplementation {
     pub validator: usize,
 }
 
-impl RpcImplementations {
+impl RpcImplementation {
     /// Find the implementation slot in one complete exec thunk starting at `thunk`.
-    pub fn discover_rpc_implementation(bytes: &[u8], thunk: usize) -> Result<RpcImplementation, String> {
+    pub fn discover_rpc_implementation(bytes: &[u8], thunk: usize) -> Result<Self, String> {
         let (_, implementation) = discover_slots(bytes, thunk, false)?
             .body
             .ok_or("No context dispatch found")?;
-        Ok(RpcImplementation { implementation })
+        Ok(Self { implementation })
     }
+}
 
+impl ValidatedRpcImplementation {
     /// Find both slots or fail if the validator does not guard a distinct implementation.
-    pub fn discover_validated_rpc_implementation(
-        bytes: &[u8],
-        thunk: usize,
-    ) -> Result<ValidatedRpcImplementation, String> {
+    pub fn discover_validated_rpc_implementation(bytes: &[u8], thunk: usize) -> Result<Self, String> {
         let slots = discover_slots(bytes, thunk, true)?;
         match (slots.validator, slots.body) {
-            (Some((_, validator)), Some((_, implementation))) if validator != implementation => {
-                Ok(ValidatedRpcImplementation {
-                    implementation,
-                    validator,
-                })
-            }
+            (Some((_, validator)), Some((_, implementation))) if validator != implementation => Ok(Self {
+                implementation,
+                validator,
+            }),
             _ => Err("Expected separate validation and implementation slots".into()),
         }
     }
@@ -348,7 +342,7 @@ mod tests {
             let mut bytes = THUNK.to_vec();
             bytes[16..20].copy_from_slice(&offset.to_le_bytes());
             assert_eq!(
-                RpcImplementations::discover_rpc_implementation(&bytes, 0x1000),
+                RpcImplementation::discover_rpc_implementation(&bytes, 0x1000),
                 Ok(RpcImplementation {
                     implementation: offset as usize
                 })
@@ -361,11 +355,11 @@ mod tests {
         let mut bytes = vec![0xeb, 1, 0x0f]; // jump over an incomplete instruction
         bytes.extend_from_slice(THUNK);
         assert_eq!(
-            RpcImplementations::discover_rpc_implementation(&bytes, 0x1000),
+            RpcImplementation::discover_rpc_implementation(&bytes, 0x1000),
             Ok(RpcImplementation { implementation: 0x1440 })
         );
         bytes[1] = 100;
-        assert!(RpcImplementations::discover_rpc_implementation(&bytes, 0x1000).is_err());
+        assert!(RpcImplementation::discover_rpc_implementation(&bytes, 0x1000).is_err());
     }
 
     #[test]
@@ -373,7 +367,7 @@ mod tests {
         // The taken edge decodes four NOPs inside the fallthrough mov's immediate.
         let mut bytes = vec![0x74, 1, 0xb8, 0x90, 0x90, 0x90, 0x90];
         bytes.extend_from_slice(THUNK);
-        assert!(RpcImplementations::discover_rpc_implementation(&bytes, 0x1000)
+        assert!(RpcImplementation::discover_rpc_implementation(&bytes, 0x1000)
             .unwrap_err()
             .contains("Overlapping"));
     }
@@ -384,7 +378,7 @@ mod tests {
         bytes.extend_from_slice(&[0x84, 0xc0, 0x74, 12]); // test al,al; je cleanup
         bytes.extend_from_slice(&THUNK[8..]);
         bytes[32] = 0x48; // second call uses a different slot
-        let discover = |bytes: &[u8]| RpcImplementations::discover_validated_rpc_implementation(bytes, 0x1000);
+        let discover = |bytes: &[u8]| ValidatedRpcImplementation::discover_validated_rpc_implementation(bytes, 0x1000);
         assert_eq!(
             discover(&bytes),
             Ok(ValidatedRpcImplementation {
@@ -392,7 +386,7 @@ mod tests {
                 validator: 0x1440
             })
         );
-        assert!(RpcImplementations::discover_rpc_implementation(&bytes, 0x1000).is_err());
+        assert!(RpcImplementation::discover_rpc_implementation(&bytes, 0x1000).is_err());
         for (index, value) in [(21, 0xc9), (22, 0x75), (23, 0), (32, 0x40)] {
             let mut invalid = bytes.clone();
             invalid[index] = value;
@@ -412,7 +406,7 @@ mod tests {
         ]);
         bytes.extend_from_slice(&THUNK[8..]);
         assert_eq!(
-            RpcImplementations::discover_rpc_implementation(&bytes, 0x1000),
+            RpcImplementation::discover_rpc_implementation(&bytes, 0x1000),
             Ok(RpcImplementation { implementation: 0x1440 })
         );
     }
@@ -426,7 +420,7 @@ mod tests {
             0x48, 0x89, 0xd6, // other_receiver: mov rsi,rdx
         ];
         bytes.extend_from_slice(&THUNK[8..]); // dispatch: use rsi as the controller
-        assert!(RpcImplementations::discover_rpc_implementation(&bytes, 0x1000)
+        assert!(RpcImplementation::discover_rpc_implementation(&bytes, 0x1000)
             .unwrap_err()
             .contains("Inconsistent receiver"));
     }
@@ -436,7 +430,7 @@ mod tests {
         for (index, byte) in [(2, 0xd6), (10, 0xd1), (13, 0x07), (16, 0x41), (19, 0xff)] {
             let mut bytes = THUNK.to_vec();
             bytes[index] = byte;
-            assert!(RpcImplementations::discover_rpc_implementation(&bytes, 0x1000).is_err());
+            assert!(RpcImplementation::discover_rpc_implementation(&bytes, 0x1000).is_err());
         }
     }
 
@@ -444,9 +438,9 @@ mod tests {
     fn rejects_a_second_context_call_or_a_path_skipping_the_call() {
         let mut twice = THUNK[..20].to_vec();
         twice.extend_from_slice(&THUNK[8..]);
-        assert!(RpcImplementations::discover_rpc_implementation(&twice, 0x1000).is_err());
+        assert!(RpcImplementation::discover_rpc_implementation(&twice, 0x1000).is_err());
         let mut skipped = THUNK.to_vec();
         skipped.splice(8..8, [0x74, 12]);
-        assert!(RpcImplementations::discover_rpc_implementation(&skipped, 0x1000).is_err());
+        assert!(RpcImplementation::discover_rpc_implementation(&skipped, 0x1000).is_err());
     }
 }
