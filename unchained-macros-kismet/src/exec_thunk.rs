@@ -15,6 +15,42 @@ use windows::Win32::{
     },
 };
 
+/// Verified executable addresses and the host's FFrame layout.
+#[derive(Clone, Copy, Debug)]
+pub struct ExecEnvironment {
+    pub module_base: usize,
+    /// Native entries, never binding wrappers or detour trampolines.
+    pub frame_step: usize,
+    pub frame_step_explicit: usize,
+    pub frame_code_offset: usize,
+}
+
+impl ExecEnvironment {
+    pub(super) unsafe fn decode_native(self, thunk: usize, arguments: u8) -> Result<usize, String> {
+        if self.module_base == 0 || self.frame_step == 0 || self.frame_step_explicit == 0 {
+            return Err("Kismet executable environment contains a null address".into());
+        }
+
+        let parameters = if arguments == 0 {
+            ExecThunkParameters::NoArguments {
+                frame_code_offset: self.frame_code_offset,
+            }
+        } else {
+            ExecThunkParameters::Stepped
+        };
+
+        unsafe {
+            native_body(
+                thunk,
+                self.module_base,
+                self.frame_step,
+                self.frame_step_explicit,
+                parameters,
+            )
+        }
+    }
+}
+
 /// Parameter handling verified from the reflected UFunction metadata.
 #[derive(Clone, Copy)]
 
@@ -182,7 +218,7 @@ pub(crate) unsafe fn verify_virtual(
     thunk: usize,
     target: usize,
     slot: usize,
-    env: crate::ExecEnvironment,
+    env: ExecEnvironment,
 ) -> Result<(), String> {
     let code = unsafe { extent(thunk, env.module_base)? };
     unsafe { extent(target, env.module_base)? };

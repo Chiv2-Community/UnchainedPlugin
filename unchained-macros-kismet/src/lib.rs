@@ -71,16 +71,6 @@ pub unsafe trait Reflection {
     }
 }
 
-/// Verified executable addresses and the host's FFrame layout.
-#[derive(Clone, Copy, Debug)]
-pub struct ExecEnvironment {
-    pub module_base: usize,
-    /// Native entries, never binding wrappers or detour trampolines.
-    pub frame_step: usize,
-    pub frame_step_explicit: usize,
-    pub frame_code_offset: usize,
-}
-
 impl FunctionMetadata {
     fn arguments(&self) -> Result<u8, String> {
         if !self.is_native {
@@ -94,30 +84,6 @@ impl FunctionMetadata {
         self.num_parms
             .checked_sub(u8::from(self.return_value_offset != u16::MAX))
             .ok_or_else(|| "Invalid reflected parameter count".into())
-    }
-}
-
-unsafe fn decode_native(thunk: usize, arguments: u8, environment: ExecEnvironment) -> Result<usize, String> {
-    if environment.module_base == 0 || environment.frame_step == 0 || environment.frame_step_explicit == 0 {
-        return Err("Kismet executable environment contains a null address".into());
-    }
-
-    let parameters = if arguments == 0 {
-        ExecThunkParameters::NoArguments {
-            frame_code_offset: environment.frame_code_offset,
-        }
-    } else {
-        ExecThunkParameters::Stepped
-    };
-
-    unsafe {
-        native_body(
-            thunk,
-            environment.module_base,
-            environment.frame_step,
-            environment.frame_step_explicit,
-            parameters,
-        )
     }
 }
 
@@ -266,7 +232,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
         let thunk = function.exec_thunk;
         let target = match self.target {
             BindingTarget::Exec => thunk,
-            BindingTarget::Native => unsafe { decode_native(thunk, arguments, context.environment)? },
+            BindingTarget::Native => unsafe { context.environment.decode_native(thunk, arguments)? },
             BindingTarget::Explicit(slot) => {
                 let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
                 unsafe { exec_thunk::verify_virtual(thunk, target, slot, context.environment)? };
@@ -302,7 +268,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
 
 mod exec_thunk;
 
-pub use exec_thunk::{native_body, ExecThunkParameters};
+pub use exec_thunk::{native_body, ExecEnvironment, ExecThunkParameters};
 
 #[cfg(test)]
 mod tests {
@@ -471,7 +437,7 @@ mod tests {
                 ..environment
             },
         ] {
-            assert!(unsafe { decode_native(1, 0, environment) }
+            assert!(unsafe { environment.decode_native(1, 0) }
                 .unwrap_err()
                 .contains("null address"));
         }

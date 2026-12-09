@@ -178,12 +178,13 @@ impl Bindings<'_> {
         if rpc.is_some() {
             method.sig.ident = format_ident!("{}_Implementation", method.sig.ident);
         }
+        let dummy = method.attrs.iter().any(|attr| attr.path().is_ident("dummy"));
         let check = match &rpc {
             Some(rpc) => rpc_signature(&method.sig, rpc)?,
             None => Tokens::new(),
         };
         self.emit_exec(&method, member, &check);
-        if method.attrs.iter().any(|attr| attr.path().is_ident("dummy")) {
+        if dummy {
             let (metadata, helpers) = exec_bindings::expand_method(self.owner, self.filter, self.class, &method)?;
             self.items.extend(metadata);
             self.declarations.push(helpers);
