@@ -155,26 +155,36 @@ struct Bindings<'a> {
 
 impl Bindings<'_> {
     fn expand_method(&mut self, mut method: ImplItemFn) -> syn::Result<()> {
-        if method.attrs.iter().any(|attr| {
+        let rpc = rpc::Rpc::take(&mut method)?;
+        let resolution = NativeTargetResolution::take(&mut method, rpc.is_some())?;
+        let sender_binding = method.attrs.iter().position(|attr| {
             attr.path()
                 .segments
                 .last()
                 .is_some_and(|s| s.ident == "bind_resolved_func")
-        }) {
-            return Err(syn::Error::new_spanned(
-                method,
-                "Kismet methods cannot also declare an address binding",
-            ));
+        });
+        if let Some(index) = sender_binding {
+            if rpc.is_none() {
+                return Err(syn::Error::new_spanned(
+                    method,
+                    "Kismet methods cannot also declare an address binding",
+                ));
+            }
+            self.items.push(ImplItem::Fn(method.clone()));
+            method.attrs.remove(index);
         }
-        let rpc = rpc::Rpc::take(&mut method)?;
-        let resolution = NativeTargetResolution::take(&mut method, rpc.is_some())?;
         let name = method.sig.ident.to_string();
         let member = match resolution {
             NativeTargetResolution::DirectCall => &name,
             NativeTargetResolution::VirtualCall { .. } => name.strip_suffix("_Implementation").unwrap_or(&name),
         };
         if rpc.is_some() {
-            method.sig.ident = format_ident!("{}_Implementation", method.sig.ident);
+            let span = if sender_binding.is_some() {
+                proc_macro2::Span::mixed_site()
+            } else {
+                method.sig.ident.span()
+            };
+            method.sig.ident = format_ident!("{}_Implementation", method.sig.ident, span = span);
         }
         let dummy = method.attrs.iter().any(|attr| attr.path().is_ident("dummy"));
         let mut check = Tokens::new();

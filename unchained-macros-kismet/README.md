@@ -103,14 +103,16 @@ Declare a native instance RPC once, using its registered name:
 #[kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
 impl ATBLPlayerController {
     #[kismet_rpc]
+    #[bind_resolved_func(ATBLPlayerController__ServerSetPlatformOSSUniqueId)]
     pub unsafe fn ServerSetPlatformOSSUniqueId(self: *mut Self, id: *const FUniqueNetIdRepl) {}
 }
 ```
 
 This generates `execServerSetPlatformOSSUniqueId` (VM ABI) and
 `ServerSetPlatformOSSUniqueId_Implementation` (detourable native ABI).
-Call the game's native RPC wrapper to send; the macro leaves that name available
-for a separate binding. Binding checks native instance/network flags, void
+`#[bind_resolved_func(...)]` binds `ServerSetPlatformOSSUniqueId` to the native sender that
+calls `ProcessEvent`. Calling `_Implementation` directly executes the body locally.
+Without a sender resolver, the root name remains available for a separately declared binding. Binding checks native instance/network flags, void
 return and argument count. The unsafe declaration supplies the native argument
 types; the generated native methods reuse them verbatim. RPCs without validation can also use
 `#[kismet_virtual(offset)]` to select an independently verified slot.

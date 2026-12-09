@@ -338,7 +338,7 @@ fn rpc_call_path(name: &str, validated: bool, declaration: Option<cpp::Implement
         "**RPC call path**\n\n\
          1. `{name}` is the native sender. It enters `ProcessEvent` before transmission. \
          Unreal routes the call to a remote recipient or runs it locally when appropriate. \
-         Bind the sender separately to call it from Rust.\n\
+         Calling the sender from Rust follows the same routing.\n\
          2. `exec{name}` is the reflected VM entry. For a network call it runs on the receiving machine \
          after the RPC arrives. It reads the arguments from `FFrame`; local reflected dispatch can also reach it.\n"
     );
@@ -578,7 +578,10 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                             .and_then(|_| attr(&method.attrs, "kismet_rpc"))
                             .map(with_validation)
                             .transpose()?;
-                        let signatures = native_signatures(&method, &source, rpc);
+                        let mut signatures = native_signatures(&method, &source, rpc);
+                        if rpc.is_some() && binding.is_some() {
+                            signatures.extend(native_signatures(&method, &source, None));
+                        }
                         if let Some(validated) = rpc {
                             let name = method.sig.ident.to_string();
                             let declaration = file_source.as_ref().and_then(|source| source.local.as_ref()).and_then(
@@ -600,6 +603,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                                 documentation.push_str("\n\n# Safety\nPass a live UObject context, FFrame, and result storage for this reflected call. The wrapper consumes the frame.");
                             }
 
+                            let binding = binding.filter(|_| method.sig.ident == name);
                             let (resolver_name, descriptor) = if let Some(binding) = binding {
                                 let (resolver, descriptor) = binding_resolver(binding)?;
 
@@ -619,7 +623,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                                 (format!("{method_owner}__{name}"), None)
                             };
 
-                            if let Some(reflected_path) = runtime_owner.as_ref().filter(|_| descriptor.is_none()) {
+                            if let Some(reflected_path) = runtime_owner.as_ref().filter(|_| binding.is_none()) {
                                 resolvers.insert(
                                     resolver_name.clone(),
                                     (
@@ -992,6 +996,7 @@ impl Controller {
     #[kismet_rpc(with_validation = true)]
     pub unsafe fn Message(self: *mut Self, value: i32) -> () {}
     #[kismet_rpc]
+    #[bind_resolved_func(Controller__Notify)]
     pub unsafe fn Notify(self: *mut Self) {}
 }
 #[bind_func_detour(Controller::Message_Implementation)]
@@ -1025,6 +1030,7 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
         assert!(!docs("binding-Controller__Message_Implementation").contains("#[bind_func_detour"));
         assert!(docs("binding-Controller__execMessage").contains("`Message_Implementation` is the native handler"));
         assert!(!docs("binding-Controller__Notify_Implementation").contains("Notify_Validate"));
+        assert!(docs("binding-Controller__Notify").starts_with("Native binding to [`Controller::Notify`]"));
         assert!(!directory.join("binding-Controller__Notify_Validate.md").exists());
         fs::remove_dir_all(root).unwrap();
     }
