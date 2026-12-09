@@ -132,10 +132,7 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
                     "use #[kismet_rpc] once on the registered RPC name",
                 ));
             }
-            let binding = format_ident!("__UNCHAINED_RPC_{}", method.sig.ident);
-            let (frame, send) = rpc::expand(method, &binding, with_validation)?;
-            declarations.push(frame);
-            items.push(send);
+            let parameters = rpc::parameters(method)?;
             method.sig.ident = format_ident!("{}_Implementation", method.sig.ident);
             if !names.insert(method.sig.ident.to_string()) {
                 return Err(syn::Error::new_spanned(
@@ -143,11 +140,13 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
                     "generated RPC implementation name conflicts with an associated item",
                 ));
             }
-            Some(binding)
+            Some(parameters)
         } else {
             None
         };
-        let rpc_check = rpc.as_ref().map(|binding| quote!(.with_rpc(&#binding)));
+        let rpc_check = rpc
+            .as_ref()
+            .map(|parameters| quote!(.with_rpc(#parameters, #with_validation)));
         let slot = if let Some(index) = method.attrs.iter().position(|a| a.path().is_ident("kismet_virtual")) {
             let attribute = method.attrs.remove(index);
             Some(if matches!(attribute.meta, syn::Meta::Path(_)) {
@@ -320,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn rpc_emits_transport_vm_and_native_bindings_from_one_declaration() {
+    fn rpc_emits_only_vm_and_native_bindings() {
         let result = expand(
             quote!("/Script/Game.Controller"),
             quote! {
@@ -333,7 +332,7 @@ mod tests {
         .unwrap();
         syn::parse2::<syn::File>(result.clone()).unwrap();
         let text = result.to_string();
-        assert!(text.contains("fn Message (self : * mut Self , text : FString , count : i32) -> Result"));
+        assert!(!text.contains("fn Message ("));
         assert!(text.contains("fn Message_Implementation (self : * mut Self , text : * const FString"));
         assert!(text.contains("fn execMessage "));
         assert_eq!(text.matches("with_rpc").count(), 2);

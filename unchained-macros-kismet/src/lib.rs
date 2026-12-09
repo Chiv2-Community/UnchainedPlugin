@@ -4,7 +4,6 @@ pub use unchained_macros_kismet_impl::kismet_runtime_bindings;
 
 mod exec_binding;
 pub mod observation;
-pub mod rpc;
 pub mod schema;
 
 pub use exec_binding::{DummyExecTarget, KismetExecResolver};
@@ -40,15 +39,11 @@ pub unsafe trait Reflection {
     /// Call on the game thread after the host's reflection prerequisites are ready.
     unsafe fn find_function(&self, owner: &str, member: &str) -> Result<FunctionMetadata, String>;
 
-    /// Verify native, instance and network flags and return frame size and ProcessEvent transport.
+    /// Check the native network flags on the reflected instance method.
     /// # Safety
     /// `function` must be the live identity returned by this adapter's `find_exec_schema`.
-    unsafe fn rpc_transport(
-        &self,
-        _function: usize,
-        _with_validation: bool,
-    ) -> Result<(usize, rpc::RpcDispatch), String> {
-        Err("No reflected RPC transport adapter".into())
+    unsafe fn check_rpc_flags(&self, _function: usize, _with_validation: bool) -> Result<(), String> {
+        Err("No reflected RPC flag adapter".into())
     }
 
     /// Read a verified primary-vtable slot from the reflected class default object.
@@ -182,7 +177,7 @@ pub struct KismetReflectionResolver<S = ()> {
     pub member: &'static str,
     exec: bool,
     slot: Option<VirtualSlot>,
-    rpc: Option<&'static rpc::RpcBinding>,
+    rpc: Option<(&'static [schema::Parameter], bool)>,
     address: OnceLock<NonZeroUsize>,
     lock: Mutex<()>,
 }
@@ -229,8 +224,8 @@ impl<S> KismetReflectionResolver<S> {
         resolver.slot = Some(VirtualSlot::Validated { validator });
         resolver
     }
-    pub const fn with_rpc(mut self, rpc: &'static rpc::RpcBinding) -> Self {
-        self.rpc = Some(rpc);
+    pub const fn with_rpc(mut self, parameters: &'static [schema::Parameter], with_validation: bool) -> Self {
+        self.rpc = Some((parameters, with_validation));
         self
     }
     pub const fn exec(owner: &'static str, member: &'static str) -> Self {
@@ -251,12 +246,20 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             return Ok(*address);
         }
 
-        let rpc = self
-            .rpc
-            .map(|rpc| unsafe { rpc.prepare(context, self.owner, self.member).map(|ready| (rpc, ready)) })
-            .transpose()?;
+        let find_function = || unsafe {
+            if let Some((parameters, with_validation)) = self.rpc {
+                let (function, schema) = context.reflection.find_exec_schema(self.owner, self.member)?;
+                schema::validate_rpc(&function, &schema, parameters)?;
+                context
+                    .reflection
+                    .check_rpc_flags(schema.function_identity, with_validation)?;
+                Ok(function)
+            } else {
+                context.reflection.find_function(self.owner, self.member)
+            }
+        };
         let address = if let Some(slot) = self.slot {
-            let function = unsafe { context.reflection.find_function(self.owner, self.member)? };
+            let function = find_function()?;
             let arguments = function.arguments()?;
             let verified_slot = |slot| -> Result<usize, String> {
                 let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
@@ -281,18 +284,13 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             );
             NonZeroUsize::new(target).ok_or("Null virtual target")?
         } else if self.exec {
-            let function = unsafe { context.reflection.find_function(self.owner, self.member)? };
+            let function = find_function()?;
             function.arguments()?;
             NonZeroUsize::new(function.exec_thunk).ok_or("Null exec thunk")?
         } else {
             unsafe { context.resolve_native(self.owner, self.member)? }
         };
 
-        if !self.exec && !matches!(self.slot, Some(VirtualSlot::Validated { validator: true })) {
-            if let Some((rpc, ready)) = rpc {
-                rpc.publish(ready);
-            }
-        }
         self.address
             .set(address)
             .map_err(|_| "Kismet resolver was already published")?;

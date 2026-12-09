@@ -51,7 +51,7 @@ pub const REFERENCE_PARM: u64 = 0x0800_0000;
 
 pub const CONST_PARM: u64 = 0x2;
 
-pub(crate) fn matches(kind: &PropertyKind, expected: &str) -> bool {
+fn matches(kind: &PropertyKind, expected: &str) -> bool {
     match kind {
         PropertyKind::Bool => expected == "BoolProperty",
         PropertyKind::Byte => expected == "ByteProperty",
@@ -63,6 +63,32 @@ pub(crate) fn matches(kind: &PropertyKind, expected: &str) -> bool {
         PropertyKind::Struct(name) => expected.strip_prefix("StructProperty:") == Some(name.as_str()),
         PropertyKind::Unsupported(_) => false,
     }
+}
+
+pub(crate) fn validate_rpc(
+    function: &crate::FunctionMetadata,
+    schema: &FunctionSchema,
+    arguments: &[Parameter],
+) -> Result<(), String> {
+    if function.arguments()? as usize != arguments.len()
+        || function.return_value_offset != u16::MAX
+        || schema.function_identity == 0
+        || schema.parameters.len() != arguments.len()
+    {
+        return Err("Expected a void RPC with matching arguments".into());
+    }
+    for (property, expected) in schema.parameters.iter().zip(arguments) {
+        if property.flags & PARM == 0
+            || property.flags & RETURN_PARM != 0
+            || property.array_dim != 1
+            || (property.flags & (REFERENCE_PARM | OUT_PARM) != 0 && property.flags & CONST_PARM == 0)
+            || !matches(&property.kind, expected.kind)
+            || property.size != expected.size
+        {
+            return Err(format!("Incompatible native RPC argument: expected {}", expected.kind));
+        }
+    }
+    Ok(())
 }
 
 /// Validate before attaching; never infer a dummy from schema/decoder failure.

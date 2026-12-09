@@ -43,11 +43,7 @@ unsafe impl Reflection for EngineReflection {
         Ok(unsafe { metadata(find(owner, member)?) })
     }
 
-    unsafe fn rpc_transport(
-        &self,
-        function: usize,
-        with_validation: bool,
-    ) -> Result<(usize, unchained_macros_kismet::rpc::RpcDispatch), String> {
+    unsafe fn check_rpc_flags(&self, function: usize, with_validation: bool) -> Result<(), String> {
         let function = unsafe { &*(function as *const UFunction) };
         let flags = &function.function_flags;
         if flags.contains(EFunctionFlags::FUNC_NetValidate) != with_validation {
@@ -61,7 +57,7 @@ unsafe impl Reflection for EngineReflection {
         {
             return Err("Expected a native instance network RPC".into());
         }
-        Ok((function.parms_size.into(), dispatch_rpc))
+        Ok(())
     }
 
     unsafe fn default_object_slot(&self, owner: &str, slot: usize) -> Result<usize, String> {
@@ -133,12 +129,4 @@ unsafe impl Reflection for EngineReflection {
             },
         ))
     }
-}
-
-unsafe fn dispatch_rpc(receiver: *mut std::ffi::c_void, function: usize, frame: *mut std::ffi::c_void) {
-    unsafe {
-        receiver
-            .cast::<UObject>()
-            .DispatchProcessEvent(function as *mut UFunction, frame)
-    };
 }

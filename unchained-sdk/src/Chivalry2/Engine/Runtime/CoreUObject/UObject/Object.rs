@@ -26,9 +26,6 @@ pub struct UObject {
     #[vtable(
         offset(0x150);
         GetWorld(&self) -> *mut UWorld;
-        // Virtual dispatch used by generated RPC wrappers on Steam and EGS.
-        offset(0x210);
-        DispatchProcessEvent(self: *mut Self, function: *mut UFunction, params: *mut c_void);
     )]
     pub uobject_base_utility: UObjectBaseUtility,
 }

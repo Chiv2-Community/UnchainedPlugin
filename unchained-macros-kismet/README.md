@@ -106,23 +106,17 @@ impl ATBLPlayerController {
 }
 ```
 
-This generates `ServerSetPlatformOSSUniqueId` (game-thread `ProcessEvent` send, returning
-`Result<(), String>`), `execServerSetPlatformOSSUniqueId` (VM ABI), and
-`ServerSetPlatformOSSUniqueId_Implementation` (detourable native ABI). A native
-`*const T` input becomes an **owned inline `T`** in the outgoing frame. Send calls
-require a live receiver; the engine determines local execution or network delivery.
-Binding checks native instance/network flags, void return, scalar input types, sizes,
-field offsets and frame size. Supported input layouts are `u8`, `i32`, `f32`, `FString`,
-`FLinearColor` and `FUniqueNetIdRepl`. No out parameters or return values are supported.
-The implementation uses the same virtual thunk discovery limits described above;
-`#[kismet_virtual(offset)]` can select an independently verified slot. Ordinary
-Kismet methods do not generate a send wrapper or an `_Implementation` method.
+This generates `execServerSetPlatformOSSUniqueId` (VM ABI) and
+`ServerSetPlatformOSSUniqueId_Implementation` (detourable native ABI).
+Call the game's native RPC wrapper to send; the macro leaves that name available
+for a separate binding. Binding checks native instance/network flags, void
+return, scalar input types and sizes. The implementation uses virtual thunk
+discovery; `#[kismet_virtual(offset)]` can select an independently verified slot.
 
 Use `#[kismet_rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
 This also generates `Name_Validate` with the native implementation’s arguments
 and a `bool` return. The default is `false`; the setting must match the reflected
-`FUNC_NetValidate` flag in either direction. The sender still uses `ProcessEvent`:
-the engine runs validation on receipt. The resolver follows both outcomes of
+`FUNC_NetValidate` flag in either direction. The resolver follows both outcomes of
 the validator’s boolean branch and requires that only success calls the distinct
 implementation. Unsupported thunk shapes fail binding.
 
