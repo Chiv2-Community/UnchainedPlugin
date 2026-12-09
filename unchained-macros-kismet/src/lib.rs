@@ -144,7 +144,7 @@ impl KismetContext {
             let (metadata, _) = unsafe { resolver.metadata(self) }.map_err(|e| format!("{}: {e}", binding.name()))?;
             function.insert(metadata);
             if let std::collections::btree_map::Entry::Vacant(entry) = thunks.entry(metadata.exec_thunk) {
-                let address = unsafe { exec_thunk::image_address(self, metadata.exec_thunk) }
+                let address = unsafe { self.resolve_thunk_address(metadata.exec_thunk) }
                     .map_err(|e| format!("{}: {e}", binding.name()))?;
                 entry.insert(address);
             }
@@ -364,7 +364,12 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
                 target
             }
             BindingTarget::Discover(method) => unsafe {
-                exec_thunk::virtual_target(context, self.owner, thunk, method, self.rpc_validation == Some(true))?
+                context.resolve_virtual_method_thunk_address(
+                    self.owner,
+                    thunk,
+                    method,
+                    self.rpc_validation == Some(true),
+                )?
             },
         };
         if !matches!(self.target, BindingTarget::Exec) {
