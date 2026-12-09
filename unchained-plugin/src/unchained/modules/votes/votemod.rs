@@ -1,4 +1,4 @@
-﻿use crate::unchained::commands::NATIVE_COMMAND_QUEUE;
+﻿use crate::unchained::features::console_input::NATIVE_COMMAND_QUEUE;
 use crate::unchained::modules::vote::{VoteType, ErasedVoteType, VoteTypeHandler};
 use clap::Parser;
 

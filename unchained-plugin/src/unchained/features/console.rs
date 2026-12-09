@@ -1,5 +1,5 @@
 //! Client console forwarding and server-side dispatch of declared commands.
-use crate::unchained::features::administration::command_permissions::{valid_line, CommandPermissions};
+use crate::unchained::features::administration::command_permissions::CommandPermissions;
 use crate::unchained::{
     commands::CommandDeclaration,
     events::models::{
@@ -8,7 +8,7 @@ use crate::unchained::{
     features::events::EVENT_SYSTEM,
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
     tools::{
-        command_parser::parse_command,
+        command_parser::{parse_command, valid_rpc_line},
         hook_globals::{cli_args, globals},
     },
 };
@@ -24,7 +24,7 @@ pub(crate) fn try_forward_console(line: &str) -> bool {
     else {
         return false;
     };
-    if !d.sources.console || !valid_line(line) {
+    if !d.sources.console || !valid_rpc_line(line) {
         swarn!("Command cannot be sent from the client console");
         return true;
     }
@@ -59,13 +59,6 @@ pub(crate) fn handle_chat(player: &ATBLPlayerState, line: &str, authority: bool)
         }
     }
     true
-}
-
-unsafe fn send(line: &str) -> Result<(), String> {
-    let world = globals().world().ok_or("no active world")?;
-    let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
-    unsafe { ATBLPlayerController::from_ptr(controller) }.ok_or("no local player controller")?;
-    unsafe { ATBLPlayerController::ServerAdminCmd(controller.cast(), FString::from(line)) }
 }
 
 pub(crate) unsafe fn publish(
@@ -110,4 +103,11 @@ pub(crate) unsafe fn publish(
                 display_name,
             },
         }));
+}
+
+unsafe fn send(line: &str) -> Result<(), String> {
+    let world = globals().world().ok_or("no active world")?;
+    let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
+    unsafe { ATBLPlayerController::from_ptr(controller) }.ok_or("no local player controller")?;
+    unsafe { ATBLPlayerController::ServerAdminCmd(controller.cast(), FString::from(line)) }
 }
