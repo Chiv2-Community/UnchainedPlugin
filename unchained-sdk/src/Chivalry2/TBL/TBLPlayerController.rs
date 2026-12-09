@@ -16,6 +16,23 @@ use binary_bloodhound::BinaryMatcher;
 use patternsleuth::MemoryTrait;
 use std::os::raw::c_void;
 
+define_pattern_resolver!(ATBLPlayerController__ServerAdminCmd_Implementation, [
+    "40 55 53 41 54 41 57 48 8D AC 24 18 FF FF FF 48 81 EC E8 01 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 C0 00 00 00"
+]);
+// The reflected RPC thunk calls a vtable validator that tail-jumps here.
+#[cfg(feature = "server_registration")]
+define_pattern_resolver!(
+    ATBLPlayerController__ServerAdminCmd_Validate,
+    ["48 8B C4 48 89 58 10 48 89 68 18 48 89 70 20 57 48 83 EC 40 48 8B EA 4C 8D 40 08 33 F6 48 8D 50 E8"]
+);
+
+// First direct call in ServerAdminCmd_Validate on the Steam and EGS shipping builds.
+#[cfg(feature = "server_registration")]
+define_pattern_resolver!(
+    ATBLPlayerController__LookupAdminCommandRole,
+    ["48 8B C4 55 48 8D 68 A1 48 81 EC 00 01 00 00 83 79 08 00 4C 89 60 E0 4C 8B E2"]
+);
+
 // The client RPC wrapper dispatches through the controller's ProcessEvent
 // override; intercepting UObject::ProcessEvent is too late to prevent sending.
 // Resolve its FName cache from the registered name, then the wrapper reference.
@@ -48,9 +65,6 @@ define_custom_resolver!(ATBLPlayerController__ServerSubmitIdToken, {
     })
     .ensure_one()
 });
-define_pattern_resolver!(ATBLPlayerController__ServerSetPlatformOSSUniqueId_Implementation, [
-    "48 89 5C 24 08 57 48 83 EC 20 48 8B 99 60 02 00 00 48 8B FA 48 85 DB 74 2F E8 ?? ?? ?? ?? 48 8B 4B 10 4C 8D 40 30"
-]);
 
 // The reflected exec wrapper tail-jumps to ListPlayers; Kismet recovery rejects external tail branches.
 define_pattern_resolver!(ATBLPlayerController__ListPlayers, [
@@ -110,8 +124,19 @@ impl ATBLPlayerController {
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSubmitIdToken)]
     pub unsafe fn ServerSubmitIdToken(self: *mut Self, token: *const FString) {}
     #[cfg(feature = "server_registration")]
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSetPlatformOSSUniqueId_Implementation)]
-    pub unsafe fn ServerSetPlatformOSSUniqueId_Implementation(self: *mut Self, id: *const FUniqueNetIdRepl) {}
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerAdminCmd_Implementation)]
+    pub unsafe fn ServerAdminCmd_Implementation(self: *mut Self, command: *const FString) {}
+
+    #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerAdminCmd_Validate)]
+    pub unsafe fn ServerAdminCmd_Validate(self: *mut Self, command: *const FString) -> bool {}
+
+    /// Native lookup helper used by ServerAdminCmd_Validate; descriptive name (not reflected).
+    /// Receives the full command, an initialized output FString and a separate native policy flag.
+    #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__LookupAdminCommandRole)]
+    pub unsafe fn LookupAdminCommandRole(command: *const FString, role: *mut FString, special: *mut bool) -> bool {}
+
     /// # Safety
     /// Call on the game thread with a live controller.
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ListPlayers)]
@@ -155,6 +180,11 @@ impl ATBLPlayerController {
 
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
 impl ATBLPlayerController {
+    // Steam and EGS step the ID, then call this slot on the controller.
+    #[cfg(feature = "server_registration")]
+    #[kismet_virtual(0x1440)]
+    pub unsafe fn ServerSetPlatformOSSUniqueId_Implementation(self: *mut Self, id: *const FUniqueNetIdRepl) {}
+
     #[kismet_virtual(0x1248)]
     pub unsafe fn ClientReceiveChat_Implementation(
         self: *mut Self,
@@ -168,4 +198,38 @@ impl ATBLPlayerController {
 
     #[kismet_virtual(0x1240)]
     pub unsafe fn ClientReceiveLocalizedChat_Implementation(self: *mut Self, message: *const FText, channel: u32) {}
+}
+
+#[cfg(feature = "server_registration")]
+impl ATBLPlayerController {
+    /// Send the reflected RPC through ProcessEvent on the owning controller.
+    /// # Safety
+    /// Call on the game thread with a live local TBL player controller.
+    pub unsafe fn ServerAdminCmd(self: *mut Self, mut command: FString) -> Result<(), String> {
+        use crate::Chivalry2::Engine::{EFunctionFlags, UObject};
+        let function =
+            unsafe { crate::blueprints::find_function("/Script/TBL.TBLPlayerController", "ServerAdminCmd")? };
+        let metadata = unsafe { &*function };
+        if !metadata
+            .function_flags
+            .contains(EFunctionFlags::FUNC_Net | EFunctionFlags::FUNC_NetServer)
+            || metadata.num_parms != 1
+            || usize::from(metadata.parms_size) != size_of::<FString>()
+        {
+            return Err("unexpected ServerAdminCmd RPC signature".into());
+        }
+        unsafe {
+            self.cast::<UObject>()
+                .ProcessEvent(function.cast_mut(), (&raw mut command).cast())
+        };
+        Ok(())
+    }
+
+    /// # Safety
+    /// Read on the game thread; the returned borrow cannot outlive the native player state.
+    pub unsafe fn command_player_state<'a>(controller: *mut Self) -> Option<&'a ATBLPlayerState> {
+        use crate::Chivalry2::Engine::UObjectType;
+        let controller = unsafe { Self::from_ptr(controller) }?;
+        unsafe { ATBLPlayerState::from_ptr(controller.base.base.player_state) }
+    }
 }

@@ -1,4 +1,6 @@
 //! Complete SDK initialization on the game thread after engine startup.
+#[cfg(feature = "server_registration")]
+use crate::unchained::features::administration::command_permissions::CommandPermissions;
 use unchained_sdk::Chivalry2::Engine::Runtime::Launch::LaunchEngineLoop::FEngineLoop;
 
 #[unchained_macros_core::bind_func_detour(FEngineLoop::Init)]
@@ -11,6 +13,12 @@ unsafe fn engine_loop_init_detour(engine: *mut FEngineLoop) -> i32 {
             return result;
         }
         let ready = unsafe { callback.run() };
+        #[cfg(feature = "server_registration")]
+        if ready.is_ok() {
+            if let Err(error) = unsafe { CommandPermissions::initialize() } {
+                serror!("Admin command permissions unavailable: {error}");
+            }
+        }
         #[cfg(feature = "server_registration")]
         if ready.is_ok() && !crate::unchained::tools::hook_globals::cli_args().no_validate_players {
             unsafe { crate::unchained::features::auth::Playfab::initialize() };

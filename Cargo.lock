@@ -64,6 +64,7 @@ dependencies = [
  "unchained-macros-core",
  "unchained-macros-native-docs-generator",
  "unchained-macros-patternsleuth",
+ "unchained-plugin-proc-macros",
  "unchained-sdk",
  "unicode-segmentation",
  "widestring",
@@ -4384,6 +4385,18 @@ dependencies = [
  "quote",
  "syn 2.0.117",
  "test-case",
+ "unchained-build-plan",
+]
+
+[[package]]
+name = "unchained-plugin-proc-macros"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "inventory",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
  "unchained-build-plan",
 ]
 

@@ -5,7 +5,6 @@ use unchained_sdk::Chivalry2::Engine::Runtime::Engine::Kismet::GameplayStatics::
 #[cfg(feature = "kismet_log")]
 use unchained_sdk::Chivalry2::Engine::{FFrame, UObject};
 use unchained_sdk::Chivalry2::Engine::{FName, FString, USaveGame, TCHAR};
-use unchained_sdk::Chivalry2::TBL::TBLUtilityLibrary::TBLUtility;
 use unchained_sdk::Chivalry2::TBL::UserFeedbackAndBugReportsLibrary::UUserFeedbackAndBugReportsLibrary;
 
 #[unchained_macros_core::bind_func_detour(UUserFeedbackAndBugReportsLibrary::GetGameInfo)]
@@ -16,12 +15,6 @@ pub(crate) unsafe fn get_game_info_detour(
     let result = unsafe { UUserFeedbackAndBugReportsLibrary::GetGameInfo(storage, world) };
     sinfo!("{}", unsafe { (&*result).to_string() });
     result
-}
-
-#[unchained_macros_core::bind_func_detour(TBLUtility::ExecuteConsoleCommand)]
-pub(crate) unsafe fn execute_console_command_detour(command: *const FString) {
-    sinfo!("Executing: {}", unsafe { &*command });
-    unsafe { TBLUtility::ExecuteConsoleCommand(command) }
 }
 
 #[unchained_macros_core::bind_func_detour(UGameplayStatics::LoadGameFromSlot)]

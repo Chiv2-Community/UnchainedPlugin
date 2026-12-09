@@ -1,6 +1,7 @@
 mod mod_metadata;
 pub use mod_metadata::Mod;
 
+pub(crate) mod console_input;
 pub mod rcon;
 #[cfg(feature = "server_registration")]
 pub(crate) mod auth;
@@ -23,3 +24,6 @@ pub use discord::initialize_discord_system;
 pub mod native_chat;
 
 pub mod config_overrides;
+
+#[cfg(feature = "server_registration")]
+pub(crate) mod console;
