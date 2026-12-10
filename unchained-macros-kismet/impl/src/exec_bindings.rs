@@ -32,7 +32,6 @@ pub(super) fn emit_dummy(bindings: &mut Bindings<'_>, method: &syn::ImplItemFn) 
     let binding = format_ident!("{}_BINDING", prefix);
     let descriptor = format_ident!("{}_LISTENERS", prefix);
     let dispatch = format_ident!("{}_dispatch", prefix);
-    let entry = format_ident!("{}_entry", prefix);
     let associated = format_ident!("__UNCHAINED_TARGET_{}", method_name);
     let visibility = &method.vis;
 
@@ -120,15 +119,13 @@ pub(super) fn emit_dummy(bindings: &mut Bindings<'_>, method: &syn::ImplItemFn) 
             unsafe { ::unchained_macros_kismet::DummyExecTarget::new(&#binding, #dispatch) };
         #(#attributes_cfg)*
         #[allow(non_snake_case)]
-        unsafe fn #entry(inputs: ::unchained_macros_kismet::observation::Inputs<'_>) {
-            use ::unchained_macros_core::SupportsEntry as _;
-            #descriptor.observe_entry(|callback| unsafe { callback(#(#arguments),*) });
-        }
-
-        #(#attributes_cfg)*
-        #[allow(non_snake_case)]
         unsafe extern "system" fn #dispatch(context: *mut ::core::ffi::c_void, frame: *mut ::core::ffi::c_void, result: *mut ::core::ffi::c_void) {
-            unsafe { #descriptor.dispatch(context, frame, result, #entry); }
+            use ::unchained_macros_core::SupportsEntry as _;
+            unsafe {
+                #descriptor.dispatch(context, frame, result, |inputs| {
+                    #descriptor.observe_entry(|callback| callback(#(#arguments),*));
+                });
+            }
         }
     });
     Ok(())
