@@ -197,7 +197,7 @@ impl ExecEnvironment {
 
         let bytes = unsafe { std::slice::from_raw_parts(range.start as *const u8, range.len()) };
 
-        let target = candidate(
+        let target = find_direct_body_call(
             bytes,
             thunk,
             self.frame_step,
@@ -221,7 +221,7 @@ pub enum ExecThunkParameters {
     NoArguments { frame_code_offset: usize },
 }
 
-fn candidate(
+fn find_direct_body_call(
     bytes: &[u8],
     LiveThunkAddress(thunk): LiveThunkAddress,
     step: usize,
@@ -233,7 +233,7 @@ fn candidate(
         .into_iter()
         .collect();
 
-    let no_arguments = match parameters {
+    let mut body_search_start = match parameters {
         ExecThunkParameters::Stepped => None,
         ExecThunkParameters::NoArguments { frame_code_offset } => {
             Some(next_ip_after_no_arg_frame_advance(&instructions, frame_code_offset)?)
@@ -241,8 +241,6 @@ fn candidate(
     };
 
     let mut target = None;
-
-    let mut stepped = false;
 
     for instruction in instructions {
         if instruction.is_invalid() {
@@ -257,14 +255,13 @@ fn candidate(
             let callee = instruction.near_branch_target() as usize;
 
             if callee == step || callee == explicit {
-                if no_arguments.is_some() {
+                if matches!(parameters, ExecThunkParameters::NoArguments { .. }) {
                     return Err("Frame stepping contradicts no-argument metadata".into());
                 }
 
-                stepped = true;
-
+                body_search_start = Some(instruction.next_ip());
                 target = None;
-            } else if (stepped || no_arguments.is_some_and(|ready| instruction.ip() >= ready)) && target.is_none() {
+            } else if target.is_none() && body_search_start.is_some_and(|start| instruction.ip() >= start) {
                 if !module.contains(&callee) {
                     return Err("Exec callee is outside the game module".into());
                 }
@@ -275,7 +272,7 @@ fn candidate(
             instruction.flow_control(),
             FlowControl::UnconditionalBranch | FlowControl::ConditionalBranch
         ) {
-            if no_arguments.is_some() && target.is_none() {
+            if matches!(parameters, ExecThunkParameters::NoArguments { .. }) && target.is_none() {
                 return Err("Branch before no-argument native body".into());
             }
 
@@ -294,10 +291,10 @@ fn candidate(
 
 #[cfg(test)]
 mod tests {
-    use super::{candidate, ExecThunkParameters, LiveThunkAddress};
+    use super::{find_direct_body_call, ExecThunkParameters, LiveThunkAddress};
 
     fn decode(bytes: &[u8], parameters: ExecThunkParameters) -> Result<usize, String> {
-        candidate(
+        find_direct_body_call(
             bytes,
             LiveThunkAddress(0x1000),
             0x1100,
@@ -320,7 +317,7 @@ mod tests {
         let mut bytes = Vec::new();
 
         call(&mut bytes, 0x1100);
-
+        call(&mut bytes, 0x1500); // A helper between steps is not the final body.
         call(&mut bytes, 0x1200);
 
         call(&mut bytes, 0x1300);
@@ -410,16 +407,12 @@ mod tests {
         assert!(no_arguments(&bytes).is_err());
     }
 
-    #[test_case::test_case(&[0x74, 0]; "branch before body")]
-    #[test_case::test_case(&[0xff, 0xd0]; "indirect call")]
-    #[test_case::test_case(&[0xc3]; "inlined body")]
-    #[test_case::test_case(&[0xe8, 0, 0]; "invalid instruction")]
-    fn no_arguments_rejects_unsupported_bodies(body: &[u8]) {
+    #[test]
+    fn no_arguments_rejects_branch_before_body() {
         let mut bytes = ADVANCE.to_vec();
-
-        bytes.extend_from_slice(body);
-
-        assert!(no_arguments(&bytes).is_err());
+        bytes.extend_from_slice(&[0x74, 0]);
+        call(&mut bytes, 0x1300);
+        assert!(no_arguments(&bytes).unwrap_err().contains("Branch before"));
     }
 
     #[test]
@@ -443,19 +436,26 @@ mod tests {
         }
     }
 
-    #[test_case::test_case(&[0xe8, 0, 0]; "truncated call")]
-    #[test_case::test_case(&[0xff, 0x50, 0x20]; "virtual call")]
-    #[test_case::test_case(&[0xff, 0xe0]; "indirect tail")]
-    #[test_case::test_case(&[0xe9, 0, 1, 0, 0]; "external tail")]
-    #[test_case::test_case(&[0xc3]; "inlined or shared leaf")]
-    fn unsupported_shapes_do_not_become_callable_addresses(bytes: &[u8]) {
-        for parameters in [
-            ExecThunkParameters::Stepped,
-            ExecThunkParameters::NoArguments {
-                frame_code_offset: 0x20,
-            },
-        ] {
-            assert!(decode(bytes, parameters).is_err());
+    #[test_case::test_case(&[0xe8, 0, 0], "Invalid instruction"; "truncated call")]
+    #[test_case::test_case(&[0xff, 0x50, 0x20], "Indirect calls"; "virtual call")]
+    #[test_case::test_case(&[0xff, 0xe0], "indirect tail"; "indirect tail")]
+    #[test_case::test_case(&[0xe9, 0, 1, 0, 0], "external branch"; "external tail")]
+    fn unsupported_instructions_after_body_are_rejected(suffix: &[u8], diagnostic: &str) {
+        let mut stepped = Vec::new();
+        call(&mut stepped, 0x1100);
+        let mut no_args = ADVANCE.to_vec();
+        for bytes in [&mut stepped, &mut no_args] {
+            call(bytes, 0x1300);
+            bytes.extend_from_slice(suffix);
         }
+        assert!(decode(&stepped, ExecThunkParameters::Stepped)
+            .unwrap_err()
+            .contains(diagnostic));
+        assert!(no_arguments(&no_args).unwrap_err().contains(diagnostic));
+    }
+
+    #[test]
+    fn frame_advance_without_native_body_is_rejected() {
+        assert!(no_arguments(ADVANCE).unwrap_err().contains("No direct native body"));
     }
 }
