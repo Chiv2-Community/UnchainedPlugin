@@ -1,6 +1,6 @@
 use crate::{
     exec_binding,
-    rpc::{self, ImageThunkAddress, LiveThunkAddress, RpcSlots},
+    rpc::{self, LiveThunkAddress, RpcSlots},
     BindingTarget, DummyDispatch, ExecEnvironment, FunctionMetadata, KismetReflectionResolver, Reflection,
     VirtualMethod,
 };
@@ -90,16 +90,18 @@ impl KismetContext {
         }
         let image = read_discovery_image(self.environment.module_base).map_err(|e| first.format_error(e))?;
         if !receiver_thunks.is_empty() {
-            let thunks = receiver_thunks
-                .into_iter()
-                .map(|(thunk, binding)| {
-                    let address = unsafe { self.resolve_thunk_address(thunk, image.base_address) }
-                        .map_err(|e| binding.format_error(e))?;
-                    Ok::<_, String>((thunk, address))
+            let environment = self.environment;
+            self.receiver_slots = patternsleuth::resolvers::eval(&image, |ctx| {
+                Box::pin(async {
+                    let mut slots = HashMap::with_capacity(receiver_thunks.len());
+                    for (thunk, binding) in receiver_thunks {
+                        let address = unsafe { environment.image_thunk_address(thunk, image.base_address) }
+                            .map_err(|e| binding.format_error(e))?;
+                        slots.insert(thunk, rpc::resolve_receiver_slots(ctx, address).await);
+                    }
+                    Ok::<_, String>(slots)
                 })
-                .collect::<Result<_, _>>()?;
-            self.receiver_slots =
-                patternsleuth::resolvers::eval(&image, |ctx| Box::pin(rpc::resolve_thunks(ctx, thunks)));
+            })?;
         }
         if !senders.is_empty() {
             self.sender_offsets = unsafe {
@@ -148,23 +150,8 @@ impl KismetContext {
         }
     }
 
-    /// Translate a live exec thunk entry to the corresponding address in the scan image.
-    unsafe fn resolve_thunk_address(
-        &self,
-        LiveThunkAddress(thunk): LiveThunkAddress,
-        image_base: u64,
-    ) -> Result<ImageThunkAddress, String> {
-        let base = self.environment.module_base;
-        unsafe { self.environment.extent(thunk)? };
-        thunk
-            .checked_sub(base)
-            .and_then(|rva| image_base.checked_add(rva as u64))
-            .map(ImageThunkAddress)
-            .ok_or_else(|| "Invalid reflected thunk address".into())
-    }
-
     /// Read the native method address from the instance's vtable slot discovered for this thunk.
-    pub(super) unsafe fn resolve_virtual_method_thunk_address(
+    pub(super) unsafe fn virtual_method_address(
         &self,
         owner: &str,
         thunk: LiveThunkAddress,
@@ -279,7 +266,7 @@ mod tests {
                     implementation: 16,
                 }),
             );
-            unsafe { context.resolve_virtual_method_thunk_address("Fixture", thunk, method, true) }
+            unsafe { context.virtual_method_address("Fixture", thunk, method, true) }
         };
         let leaf = kismet_test_leaf as *const () as usize;
         for method in [VirtualMethod::Validator, VirtualMethod::Implementation] {
