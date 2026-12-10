@@ -55,6 +55,56 @@ unsafe impl Reflection for EngineReflection {
         Ok(unsafe { metadata(find(owner, member)?) })
     }
 
+    unsafe fn rpc_sender_offsets(
+        &self,
+        image: &patternsleuth::image::Image<'_>,
+        module_base: usize,
+        members: &std::collections::BTreeMap<&'static str, &'static str>,
+    ) -> Result<std::collections::HashMap<&'static str, Result<u64, String>>, String> {
+        let object = unsafe { UClass::GetDefaultObject(class("/Script/CoreUObject.Object")?, false) };
+        if object.is_null() {
+            return Err("No UObject default object for ProcessEvent slot verification".into());
+        }
+        let table = unsafe { object.cast::<usize>().read() };
+        // Disassembly uses preferred image addresses; vtable entries contain live pointers.
+        let table = image_address(table, module_base, image.base_address)?;
+        let lookup = UObject::__UNCHAINED_TARGET_FindFunctionChecked
+            .binding()
+            .entry_address()
+            .ok_or("UObject::FindFunctionChecked is unbound")?;
+        let lookup = image_address(lookup.get(), module_base, image.base_address)?;
+        let process_event = UObject::__UNCHAINED_TARGET_ProcessEvent
+            .binding()
+            .entry_address()
+            .ok_or("UObject::ProcessEvent is unbound")?
+            .get();
+        let mut names = std::collections::HashMap::new();
+        for (&member, &owner) in members {
+            let function = unsafe { find(owner, member)? };
+            let name = unsafe {
+                (*function)
+                    .ustruct
+                    .ufield
+                    .uobject
+                    .uobject_base_utility
+                    .uobject_base
+                    .name_private
+            };
+            let key = u64::from(name.comparison_index.value) | (u64::from(name.number) << 32);
+            names.insert(key, member);
+        }
+        patternsleuth::resolvers::eval(image, |ctx| {
+            Box::pin(super::rpc_senders::discover(
+                ctx,
+                names,
+                lookup,
+                table,
+                process_event as u64,
+            ))
+        })
+        .map_err(|e| e.to_string())
+    }
+
     unsafe fn default_object_slot(&self, owner: &str, slot: usize) -> Result<usize, String> {
         let object = unsafe { UClass::GetDefaultObject(class(owner)?, false) };
         if object.is_null() || slot % size_of::<usize>() != 0 {
@@ -124,4 +174,10 @@ unsafe impl Reflection for EngineReflection {
             },
         ))
     }
+}
+
+fn image_address(live: usize, module_base: usize, image_base: u64) -> Result<u64, &'static str> {
+    live.checked_sub(module_base)
+        .and_then(|rva| image_base.checked_add(rva as u64))
+        .ok_or("Invalid game module address")
 }
