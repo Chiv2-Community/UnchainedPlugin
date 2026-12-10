@@ -3,7 +3,7 @@ mod fixture;
 use fixture::{static_function, OBSERVATION_ENVIRONMENT};
 
 pub type BindingSelector = ();
-use unchained_macros_core::AddressResolver;
+use unchained_macros_core::{initialize_selected_bindings, AddressResolver};
 use unchained_macros_kismet::schema::*;
 use unchained_macros_kismet::{kismet_runtime_bindings, FunctionMetadata, KismetContext, LiveThunkAddress, Reflection};
 
@@ -33,13 +33,6 @@ impl Library {
     pub unsafe fn NoArgs() {}
 
     exec_access!(
-        __UNCHAINED_EXEC_Library_Predicate_RESOLVER,
-        __UNCHAINED_EXEC_Library_Predicate_BINDING,
-        __UNCHAINED_EXEC_Library_Predicate_dispatch
-    );
-
-    exec_access!(
-        __UNCHAINED_EXEC_Library_NoArgs_RESOLVER,
         __UNCHAINED_EXEC_Library_NoArgs_BINDING,
         __UNCHAINED_EXEC_Library_NoArgs_dispatch
     );
@@ -190,14 +183,7 @@ unsafe impl Reflection for NoArgsReflection {
 fn noargs_entry_observes_bounded_callback_reentry() {
     let context = unsafe { KismetContext::new(NoArgsReflection, OBSERVATION_ENVIRONMENT) };
 
-    let address = unsafe {
-        Library::__UNCHAINED_EXEC_Library_NoArgs_RESOLVER
-            .implementation
-            .resolve(&context)
-    }
-    .unwrap();
-
-    unsafe { Library::__UNCHAINED_EXEC_Library_NoArgs_BINDING.initialize_address(address) }.unwrap();
+    unsafe { initialize_selected_bindings(&context, [Library::__UNCHAINED_EXEC_Library_NoArgs_BINDING]) }.unwrap();
 
     unsafe {
         Library::__UNCHAINED_TARGET_NoArgs

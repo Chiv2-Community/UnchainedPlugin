@@ -14,7 +14,7 @@ use std::{
     },
 };
 
-use unchained_macros_core::AddressResolver;
+use unchained_macros_core::initialize_selected_bindings;
 use unchained_macros_kismet::schema::*;
 use unchained_macros_kismet::{kismet_runtime_bindings, FunctionMetadata, KismetContext, LiveThunkAddress, Reflection};
 
@@ -64,31 +64,26 @@ include!("fixtures/exec_access.rs");
 
 impl Library {
     exec_access!(
-        __UNCHAINED_EXEC_Library_StringResult_RESOLVER,
         __UNCHAINED_EXEC_Library_StringResult_BINDING,
         __UNCHAINED_EXEC_Library_StringResult_dispatch
     );
 
     exec_access!(
-        __UNCHAINED_EXEC_Library_TextResult_RESOLVER,
         __UNCHAINED_EXEC_Library_TextResult_BINDING,
         __UNCHAINED_EXEC_Library_TextResult_dispatch
     );
 
     exec_access!(
-        __UNCHAINED_EXEC_Library_ColorResult_RESOLVER,
         __UNCHAINED_EXEC_Library_ColorResult_BINDING,
         __UNCHAINED_EXEC_Library_ColorResult_dispatch
     );
 
     exec_access!(
-        __UNCHAINED_EXEC_Library_NullStringResult_RESOLVER,
         __UNCHAINED_EXEC_Library_NullStringResult_BINDING,
         __UNCHAINED_EXEC_Library_NullStringResult_dispatch
     );
 
     exec_access!(
-        __UNCHAINED_EXEC_Library_MisalignedColorResult_RESOLVER,
         __UNCHAINED_EXEC_Library_MisalignedColorResult_BINDING,
         __UNCHAINED_EXEC_Library_MisalignedColorResult_dispatch
     );
@@ -248,41 +243,30 @@ fn context() -> KismetContext {
 fn caller_keeps_string_text_and_color_results_unchanged_and_owns_cleanup() {
     let context = context();
 
-    macro_rules! initialize {
-        ($resolver:ident, $binding:ident, $descriptor:ident, $callback:ident) => {
-            let address = unsafe { Library::$resolver.implementation.resolve(&context) }.unwrap();
-
-            unsafe { Library::$binding.initialize_address(address) }.unwrap();
-
-            unsafe {
-                Library::$descriptor
-                    .entry
-                    .register(unchained_macros_core::Callback::Entry($callback))
-            }
+    use unchained_macros_core::Callback::Entry;
+    unsafe {
+        initialize_selected_bindings(
+            &context,
+            [
+                Library::__UNCHAINED_EXEC_Library_StringResult_BINDING,
+                Library::__UNCHAINED_EXEC_Library_TextResult_BINDING,
+                Library::__UNCHAINED_EXEC_Library_ColorResult_BINDING,
+            ],
+        )
+        .unwrap();
+        Library::__UNCHAINED_TARGET_StringResult
+            .entry
+            .register(Entry(string_result))
             .unwrap();
-        };
+        Library::__UNCHAINED_TARGET_TextResult
+            .entry
+            .register(Entry(text_result))
+            .unwrap();
+        Library::__UNCHAINED_TARGET_ColorResult
+            .entry
+            .register(Entry(color_result))
+            .unwrap();
     }
-
-    initialize!(
-        __UNCHAINED_EXEC_Library_StringResult_RESOLVER,
-        __UNCHAINED_EXEC_Library_StringResult_BINDING,
-        __UNCHAINED_TARGET_StringResult,
-        string_result
-    );
-
-    initialize!(
-        __UNCHAINED_EXEC_Library_TextResult_RESOLVER,
-        __UNCHAINED_EXEC_Library_TextResult_BINDING,
-        __UNCHAINED_TARGET_TextResult,
-        text_result
-    );
-
-    initialize!(
-        __UNCHAINED_EXEC_Library_ColorResult_RESOLVER,
-        __UNCHAINED_EXEC_Library_ColorResult_BINDING,
-        __UNCHAINED_TARGET_ColorResult,
-        color_result
-    );
 
     let mut string = MaybeUninit::<FString>::uninit();
 
@@ -343,14 +327,8 @@ fn caller_keeps_string_text_and_color_results_unchanged_and_owns_cleanup() {
 fn null_result_is_forwarded_without_forming_native_owner_reference() {
     let context = context();
 
-    let address = unsafe {
-        Library::__UNCHAINED_EXEC_Library_NullStringResult_RESOLVER
-            .implementation
-            .resolve(&context)
-    }
-    .unwrap();
-
-    unsafe { Library::__UNCHAINED_EXEC_Library_NullStringResult_BINDING.initialize_address(address) }.unwrap();
+    unsafe { initialize_selected_bindings(&context, [Library::__UNCHAINED_EXEC_Library_NullStringResult_BINDING]) }
+        .unwrap();
 
     unsafe {
         Library::__UNCHAINED_TARGET_NullStringResult
@@ -379,14 +357,13 @@ fn misaligned_result_is_forwarded_without_typed_borrow() {
 
     let context = context();
 
-    let address = unsafe {
-        Library::__UNCHAINED_EXEC_Library_MisalignedColorResult_RESOLVER
-            .implementation
-            .resolve(&context)
+    unsafe {
+        initialize_selected_bindings(
+            &context,
+            [Library::__UNCHAINED_EXEC_Library_MisalignedColorResult_BINDING],
+        )
     }
     .unwrap();
-
-    unsafe { Library::__UNCHAINED_EXEC_Library_MisalignedColorResult_BINDING.initialize_address(address) }.unwrap();
 
     unsafe {
         Library::__UNCHAINED_TARGET_MisalignedColorResult
