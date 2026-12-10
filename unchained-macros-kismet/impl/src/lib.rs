@@ -2,6 +2,7 @@ use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
 use syn::ext::IdentExt;
+use syn::parse::{ParseStream, Parser};
 use syn::{Ident, ImplItem, ImplItemFn, ItemImpl, LitStr, Type};
 
 mod exec_bindings;
@@ -23,20 +24,8 @@ fn cfg_attributes(attributes: &[syn::Attribute]) -> impl Iterator<Item = &syn::A
         .filter(|attribute| attribute.path().is_ident("cfg") || attribute.path().is_ident("cfg_attr"))
 }
 
-fn class_path(args: Tokens) -> syn::Result<(syn::LitStr, Tokens)> {
-    use syn::parse::Parser;
-    let (owner, key) = (|input: syn::parse::ParseStream| {
-        let owner: syn::LitStr = input.parse()?;
-        let key = if input.is_empty() {
-            None
-        } else {
-            input.parse::<syn::Token![,]>()?;
-            Some(input.parse::<syn::Path>()?)
-        };
-        Ok((owner, key))
-    })
-    .parse2(args)?;
-
+fn class_path(input: ParseStream) -> syn::Result<(LitStr, Tokens)> {
+    let owner: LitStr = input.parse()?;
     let path = owner.value();
     if !path.starts_with("/Script/") || !path.contains('.') || path.contains('\0') {
         return Err(syn::Error::new_spanned(
@@ -45,12 +34,18 @@ fn class_path(args: Tokens) -> syn::Result<(syn::LitStr, Tokens)> {
         ));
     }
 
-    let filter = key.map_or_else(|| quote!(None), |key| quote!(Some(|selector| selector == #key)));
+    let filter = if input.is_empty() {
+        quote!(None)
+    } else {
+        input.parse::<syn::Token![,]>()?;
+        let key: syn::Path = input.parse()?;
+        quote!(Some(|selector| selector == #key))
+    };
     Ok((owner, filter))
 }
 
 fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
-    let (owner, filter) = class_path(args)?;
+    let (owner, filter) = class_path.parse2(args)?;
 
     let mut implementation: ItemImpl = syn::parse2(item)?;
 
