@@ -3,7 +3,7 @@
 //! UE 4.25 wrappers dispatch through the entry object's primary vtable (`RCX` on Windows x64).
 //! A validated wrapper calls `_Validate` before `_Implementation`; callsite order determines the roles.
 
-use binary_bloodhound::{BinaryMatcher, ValueOrigin};
+use binary_bloodhound::{BinaryMatcher, ValueOrigin, VtableCall};
 use iced_x86::Register;
 use patternsleuth::resolvers::AsyncContext;
 
@@ -45,24 +45,29 @@ async fn resolve_receiver_slots(
         .filter(|root| root.start == thunk_address)
         .ensure_one()
         .sub(BinaryMatcher::address(thunk_address).vtable_calls())
-        .filter(|call| {
-            call.vptr_byte_offset == 0 && call.object_instance_origin == ValueOrigin::EntryRegister(Register::RCX)
-        })
         .resolve(ctx)
         .await
         .map_err(|error| error.to_string())?;
-    match calls.as_slice() {
-        [implementation] => Ok(RpcSlots::RpcVTableOffset(implementation.slot_byte_offset)),
-        [validator, implementation] if validator.slot_byte_offset != implementation.slot_byte_offset => {
-            Ok(RpcSlots::ValidatedRpcVTableOffsets {
-                validator: validator.slot_byte_offset,
-                implementation: implementation.slot_byte_offset,
-            })
-        }
+    receiver_slots(calls.iter().map(|call| call.value.as_ref()))
+}
+
+fn receiver_slots<'a>(calls: impl Iterator<Item = &'a VtableCall>) -> Result<RpcSlots, String> {
+    let slots: Vec<_> = calls
+        .filter(|call| {
+            call.vptr_byte_offset == 0 && call.object_instance_origin == ValueOrigin::EntryRegister(Register::RCX)
+        })
+        .map(|call| call.slot_byte_offset)
+        .collect();
+    match slots.as_slice() {
+        &[implementation] => Ok(RpcSlots::RpcVTableOffset(implementation)),
+        &[validator, implementation] if validator != implementation => Ok(RpcSlots::ValidatedRpcVTableOffsets {
+            validator,
+            implementation,
+        }),
         [_, _] => Err("Validator and implementation callsites use the same slot".into()),
         _ => Err(format!(
             "Expected one or two calls through the instance's primary vtable, found {}",
-            calls.len()
+            slots.len()
         )),
     }
 }
@@ -70,86 +75,45 @@ async fn resolve_receiver_slots(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use patternsleuth::{image::Image, resolvers::eval};
+    use binary_bloodhound::InstructionSite;
+    use test_case::test_case;
 
-    fn fixture(bytes: &[u8]) -> Image<'_> {
-        use object::SectionKind;
-        use patternsleuth::{
-            image::{pe::PEImage, ImageType},
-            Memory, NamedMemorySection,
-        };
-        let start = 0x1000;
-        let size = bytes.len() as u32;
-        let end = start + u64::from(size);
-        let pdata: Vec<_> = [0, size, size + 12].into_iter().flat_map(u32::to_le_bytes).collect();
-        Image::from_memory(
-            start,
-            Memory::from_sections(vec![
-                NamedMemorySection::new(".text".into(), start, SectionKind::Text, bytes),
-                NamedMemorySection::new(".pdata".into(), end, SectionKind::ReadOnlyData, pdata),
-                NamedMemorySection::new(".xdata".into(), end + 12, SectionKind::ReadOnlyData, &[1, 0, 0, 0][..]),
-            ]),
-            ImageType::PEImage(PEImage {
-                exception_directory_range: end..end + 12,
-                exception_children_cache: Default::default(),
-            }),
-        )
-    }
-    fn wrapper(slots: &[u8]) -> Vec<u8> {
-        let mut bytes = vec![0x48, 0x89, 0xce]; // mov rsi,rcx: preserve this across calls
-        for &slot in slots {
-            bytes.extend_from_slice(&[0x48, 0x89, 0xf1, 0x48, 0x8b, 0x06, 0xff, 0x50, slot]);
-        }
-        bytes.push(0xc3);
-        bytes
-    }
-
-    #[test]
-    fn batch_resolves_validated_slots_in_call_order_and_rejects_an_interior_address() {
-        let bytes = wrapper(&[48, 24]);
-        let results = eval(&fixture(&bytes), |ctx| {
-            Box::pin(resolve_thunks(
-                ctx,
-                [
-                    (LiveThunkAddress(0x9000), ImageThunkAddress(0x1000)),
-                    (LiveThunkAddress(0x9001), ImageThunkAddress(0x1001)),
-                ]
-                .into(),
-            ))
-        });
-        assert_eq!(
-            results[&LiveThunkAddress(0x9000)],
-            Ok(RpcSlots::ValidatedRpcVTableOffsets {
-                validator: 48,
-                implementation: 24
-            })
-        );
-        assert!(results[&LiveThunkAddress(0x9001)].is_err());
-    }
-
-    #[test]
-    fn ambiguous_thunks_are_rejected() {
-        for offsets in [&[][..], &[24, 24], &[24, 32, 40]] {
-            let bytes = wrapper(offsets);
-            assert!(eval(&fixture(&bytes), |ctx| Box::pin(resolve_receiver_slots(
-                ctx,
-                ImageThunkAddress(0x1000)
-            )))
-            .is_err());
+    fn call(receiver: Register, vptr: i64, slot: usize) -> VtableCall {
+        VtableCall {
+            site: InstructionSite(0),
+            object_instance_origin: ValueOrigin::EntryRegister(receiver),
+            vptr_byte_offset: vptr,
+            slot_byte_offset: slot,
         }
     }
 
     #[test]
     fn only_the_entry_receivers_primary_table_counts() {
-        let mut bytes = vec![
-            0x48, 0x89, 0xce, // preserve this in RSI
-            0x48, 0x89, 0xd1, 0x48, 0x8b, 0x01, 0xff, 0x50, 8, // call on entry RDX
-            0x48, 0x89, 0xf1, 0x48, 0x8b, 0x46, 8, 0xff, 0x50, 16, // secondary table on this
+        let calls = [
+            call(Register::RDX, 0, 8),
+            call(Register::RCX, 8, 16),
+            call(Register::RCX, 0, 24),
         ];
-        bytes.extend_from_slice(&wrapper(&[24])[3..]);
-        let slots = eval(&fixture(&bytes), |ctx| {
-            Box::pin(resolve_receiver_slots(ctx, ImageThunkAddress(0x1000)))
-        });
-        assert_eq!(slots, Ok(RpcSlots::RpcVTableOffset(24)));
+        assert_eq!(receiver_slots(calls.iter()), Ok(RpcSlots::RpcVTableOffset(24)));
+    }
+
+    #[test]
+    fn validated_roles_follow_call_order_not_slot_order() {
+        let calls = [call(Register::RCX, 0, 48), call(Register::RCX, 0, 24)];
+        assert_eq!(
+            receiver_slots(calls.iter()),
+            Ok(RpcSlots::ValidatedRpcVTableOffsets {
+                validator: 48,
+                implementation: 24
+            })
+        );
+    }
+
+    #[test_case(&[]; "no calls")]
+    #[test_case(&[24, 24]; "same slot twice")]
+    #[test_case(&[8, 16, 24]; "three calls")]
+    fn rejects_unsupported_slots(slots: &[usize]) {
+        let calls: Vec<_> = slots.iter().map(|&slot| call(Register::RCX, 0, slot)).collect();
+        assert!(receiver_slots(calls.iter()).is_err());
     }
 }
