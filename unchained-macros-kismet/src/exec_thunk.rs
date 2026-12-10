@@ -92,7 +92,7 @@ impl ExecEnvironment {
         }
     }
 
-    pub(super) unsafe fn executable_range(self, address: usize, end: usize) -> bool {
+    unsafe fn executable_range(self, address: usize, end: usize) -> bool {
         let mut info = MEMORY_BASIC_INFORMATION::default();
 
         let read = unsafe {
@@ -199,7 +199,6 @@ impl ExecEnvironment {
 
 /// Parameter handling verified from the reflected UFunction metadata.
 #[derive(Clone, Copy)]
-
 pub enum ExecThunkParameters {
     /// At least one non-return parameter; require a recognized frame-step call.
     Stepped,
@@ -357,8 +356,18 @@ fn candidate(
 
 #[cfg(test)]
 mod tests {
-
     use super::{candidate, ExecThunkParameters, LiveThunkAddress};
+
+    fn decode(bytes: &[u8], parameters: ExecThunkParameters) -> Result<usize, String> {
+        candidate(
+            bytes,
+            LiveThunkAddress(0x1000),
+            0x1100,
+            0x1200,
+            0x1000..0x2000,
+            parameters,
+        )
+    }
 
     fn call(bytes: &mut Vec<u8>, target: usize) {
         let next = 0x1000 + bytes.len() + 5;
@@ -382,18 +391,7 @@ mod tests {
 
         bytes.push(0xc3);
 
-        assert_eq!(
-            candidate(
-                &bytes,
-                LiveThunkAddress(0x1000),
-                0x1100,
-                0x1200,
-                0x1000..0x2000,
-                ExecThunkParameters::Stepped
-            )
-            .unwrap(),
-            0x1300
-        );
+        assert_eq!(decode(&bytes, ExecThunkParameters::Stepped), Ok(0x1300));
     }
 
     // Synthetic Code += (Code != nullptr), saving the VM result pointer in a nonvolatile register.
@@ -418,12 +416,8 @@ mod tests {
     ];
 
     fn no_arguments(bytes: &[u8]) -> Result<usize, String> {
-        candidate(
+        decode(
             bytes,
-            LiveThunkAddress(0x1000),
-            0x1100,
-            0x1200,
-            0x1000..0x2000,
             ExecThunkParameters::NoArguments {
                 frame_code_offset: 0x48,
             },
@@ -444,22 +438,10 @@ mod tests {
 
         assert_eq!(no_arguments(&bytes).unwrap(), 0x1300);
 
-        assert!(candidate(
-            &bytes,
-            LiveThunkAddress(0x1000),
-            0x1100,
-            0x1200,
-            0x1000..0x2000,
-            ExecThunkParameters::Stepped
-        )
-        .is_err());
+        assert!(decode(&bytes, ExecThunkParameters::Stepped).is_err());
 
-        assert!(candidate(
+        assert!(decode(
             &bytes,
-            LiveThunkAddress(0x1000),
-            0x1100,
-            0x1200,
-            0x1000..0x2000,
             ExecThunkParameters::NoArguments {
                 frame_code_offset: 0x40
             }
@@ -556,15 +538,7 @@ mod tests {
                 frame_code_offset: 0x20,
             },
         ] {
-            assert!(candidate(
-                bytes,
-                LiveThunkAddress(0x1000),
-                0x1100,
-                0x1200,
-                0x1000..0x2000,
-                parameters
-            )
-            .is_err());
+            assert!(decode(bytes, parameters).is_err());
         }
     }
 }
