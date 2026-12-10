@@ -60,7 +60,7 @@ unsafe impl Reflection for EngineReflection {
         image: &patternsleuth::image::Image<'_>,
         module_base: usize,
         members: &std::collections::BTreeMap<&'static str, &'static str>,
-    ) -> Result<std::collections::HashMap<&'static str, Result<u64, String>>, String> {
+    ) -> Result<unchained_macros_kismet::rpc::RpcSenderOffsets, String> {
         let object = unsafe { UClass::GetDefaultObject(class("/Script/CoreUObject.Object")?, false) };
         if object.is_null() {
             return Err("No UObject default object for ProcessEvent slot verification".into());
