@@ -58,6 +58,16 @@ struct Detour {
     declaration: String,
 }
 
+impl Binding {
+    fn native_targets(&self) -> impl Iterator<Item = (&str, &'static str)> {
+        std::iter::once((self.target.as_str(), "Native implementation")).chain(
+            self.rpc_implementation
+                .as_deref()
+                .map(|target| (target, "Related RPC implementation")),
+        )
+    }
+}
+
 impl Detour {
     fn render(&self, binding: &Binding, resolution: Option<&str>, appendix: &str) -> String {
         let mut docs = format!(
@@ -452,12 +462,10 @@ fn native_implementation(
 }
 
 fn native_section(
-    implementation: Option<&cpp::Implementation>,
+    implementation: Option<(cpp::Implementation, &str, &str)>,
     source: Option<&Source>,
-    title: &str,
-    name: &str,
 ) -> Result<String> {
-    if let Some(implementation) = implementation {
+    if let Some((implementation, title, name)) = implementation {
         Ok(format!(
             "{title}: {}\n\n{}",
             linked(name, &file_link(&implementation.path, implementation.line)?),
@@ -497,16 +505,10 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
         toml::Value::Table(Default::default())
     };
 
-    let roots = BTreeMap::from([
-        (
-            "ARGON_SDK_SOURCE_LOCATION",
-            configured_root(workspace, "ARGON_SDK_SOURCE_LOCATION", ARGON, &local)?,
-        ),
-        (
-            "UE_SOURCE_LOCATION",
-            configured_root(workspace, "UE_SOURCE_LOCATION", UE, &local)?,
-        ),
-    ]);
+    let mut roots = BTreeMap::new();
+    for (name, default) in [("ARGON_SDK_SOURCE_LOCATION", ARGON), ("UE_SOURCE_LOCATION", UE)] {
+        roots.insert(name, configured_root(workspace, name, default, &local)?);
+    }
 
     let mut watches = BTreeSet::from([workspace.join(".cargo")]);
     let mut files = Vec::new();
@@ -717,9 +719,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
     for binding in &bindings {
         if let Some((root, header)) = binding.source.as_ref().and_then(|source| source.local.as_ref()) {
             // Unavailable roots/headers retain the usual unavailable-source footer.
-            let _ = sources.plan_implementation(root, header, &binding.target);
-
-            if let Some(target) = &binding.rpc_implementation {
+            for (target, _) in binding.native_targets() {
                 let _ = sources.plan_implementation(root, header, target);
             }
         }
@@ -752,11 +752,10 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
             watches.insert(root.join(header));
             sources.find_class(root, header, &native.name).ok().flatten()
         });
+        let title = format!("Native {} definition", native.label);
         let section = native_section(
-            implementation.as_ref(),
+            implementation.map(|definition| (definition, title.as_str(), native.name.as_str())),
             native.source.as_ref(),
-            &format!("Native {} definition", native.label),
-            &native.name,
         )?;
         let docs = format!("{}\n\n{section}", native.notes);
 
@@ -800,7 +799,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
             format!("`{}` (upstream resolver)", binding.resolver)
         };
 
-        let mut lookup = |target: &str| {
+        let implementation = binding.native_targets().find_map(|(target, title)| {
             native_implementation(
                 binding.source.as_ref(),
                 &format!("{target}{}", binding.overload.as_deref().unwrap_or("")),
@@ -808,20 +807,9 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                 &mut sources,
                 binding.parameter_types.as_ref(),
             )
-        };
-        let mut implementation = lookup(&binding.target);
-        let mut name = &binding.target;
-        let mut title = "Native implementation";
-        if implementation.is_none() {
-            if let Some(target) = &binding.rpc_implementation {
-                implementation = lookup(target);
-                if implementation.is_some() {
-                    name = target;
-                    title = "Related RPC implementation";
-                }
-            }
-        }
-        let appendix = native_section(implementation.as_ref(), binding.source.as_ref(), title, name)?;
+            .map(|definition| (definition, title, target))
+        });
+        let appendix = native_section(implementation, binding.source.as_ref())?;
         let mut docs = format!(
             "Native binding to {}.\nResolved by {resolution}",
             linked(&binding.target, source_link)
@@ -853,7 +841,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
         println!("cargo:rerun-if-changed={}", path.display());
     }
 
-    for key in ["ARGON_SDK_SOURCE_LOCATION", "UE_SOURCE_LOCATION"] {
+    for key in roots.keys() {
         println!("cargo:rerun-if-env-changed={key}");
     }
 
@@ -1082,7 +1070,7 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
 
     #[test]
     fn missing_source_links_do_not_request_local_configuration() {
-        let section = native_section(None, None, "Native implementation", "Native::Call").unwrap();
+        let section = native_section(None, None).unwrap();
         assert_eq!(section, NO_CPP_SOURCES);
     }
 
