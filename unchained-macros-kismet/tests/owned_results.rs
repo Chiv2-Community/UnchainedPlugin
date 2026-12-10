@@ -2,7 +2,7 @@
 
 #[path = "fixtures/exec_observation.rs"]
 mod fixture;
-use fixture::{static_function, OBSERVATION_ENVIRONMENT};
+use fixture::{observation_context, static_function};
 
 pub type BindingSelector = ();
 use std::{
@@ -16,9 +16,7 @@ use std::{
 
 use unchained_macros_core::{initialize_selected_bindings, Callback::Entry, FunctionBinding};
 use unchained_macros_kismet::schema::*;
-use unchained_macros_kismet::{
-    kismet_runtime_bindings, FunctionMetadata, KismetContext, KismetExecResolver, LiveThunkAddress, Reflection,
-};
+use unchained_macros_kismet::{kismet_runtime_bindings, FunctionMetadata, KismetExecResolver, LiveThunkAddress};
 
 static STRING_DROPS: AtomicUsize = AtomicUsize::new(0);
 
@@ -133,10 +131,8 @@ unsafe extern "system" fn color_original(_: *mut c_void, _: *mut c_void, result:
     }
 }
 
-struct Fixture;
-
-fn native(member: &str) -> (usize, PropertyKind, usize) {
-    match member {
+fn result_schema(_: &str, member: &str) -> Result<(FunctionMetadata, FunctionSchema), String> {
+    let (identity, kind, size) = match member {
         "StringResult" => (
             string_original as *const () as usize,
             PropertyKind::String,
@@ -153,37 +149,26 @@ fn native(member: &str) -> (usize, PropertyKind, usize) {
             size_of::<FLinearColor>(),
         ),
         _ => unreachable!(),
-    }
-}
+    };
+    Ok((
+        static_function(LiveThunkAddress(identity), 1, 0),
+        FunctionSchema {
+            function_identity: identity,
 
-unsafe impl Reflection for Fixture {
-    unsafe fn find_function(&self, _: &str, member: &str) -> Result<FunctionMetadata, String> {
-        Ok(static_function(LiveThunkAddress(native(member).0), 1, 0))
-    }
-
-    unsafe fn find_exec_schema(&self, owner: &str, member: &str) -> Result<(FunctionMetadata, FunctionSchema), String> {
-        let (identity, kind, size) = native(member);
-
-        Ok((
-            unsafe { self.find_function(owner, member)? },
-            FunctionSchema {
-                function_identity: identity,
-
-                parameters: vec![PropertyMetadata {
-                    identity,
-                    kind,
-                    size,
-                    array_dim: 1,
-                    flags: PARM | RETURN_PARM,
-                    offset: 0,
-                }],
-            },
-        ))
-    }
+            parameters: vec![PropertyMetadata {
+                identity,
+                kind,
+                size,
+                array_dim: 1,
+                flags: PARM | RETURN_PARM,
+                offset: 0,
+            }],
+        },
+    ))
 }
 
 fn initialize(binding: &'static FunctionBinding<KismetExecResolver>) {
-    let context = unsafe { KismetContext::new(Fixture, OBSERVATION_ENVIRONMENT) };
+    let context = unsafe { observation_context(result_schema) };
     unsafe { initialize_selected_bindings(&context, [binding]) }.unwrap();
 }
 

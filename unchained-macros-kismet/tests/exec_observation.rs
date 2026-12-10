@@ -1,11 +1,11 @@
 #[path = "fixtures/exec_observation.rs"]
 mod fixture;
-use fixture::{static_function, OBSERVATION_ENVIRONMENT};
+use fixture::{observation_context, static_function};
 
 pub type BindingSelector = ();
 use unchained_macros_core::{initialize_selected_bindings, resolver_inventory_for, AddressResolver};
 use unchained_macros_kismet::schema::*;
-use unchained_macros_kismet::{kismet_runtime_bindings, FunctionMetadata, KismetContext, LiveThunkAddress, Reflection};
+use unchained_macros_kismet::{kismet_runtime_bindings, LiveThunkAddress};
 
 struct Library;
 
@@ -39,48 +39,35 @@ unsafe fn warning(_message: &FString) {}
 #[unchained_macros_core::bind_func_entry_listener(Library::Predicate)]
 unsafe fn predicate(_context: &*mut UObject, _flag: &bool) {}
 
-struct Fixture {
-    shared: bool,
-}
-
-unsafe impl Reflection for Fixture {
-    unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
-        Ok(static_function(LiveThunkAddress(123), 1, u16::MAX))
-    }
-
-    unsafe fn find_exec_schema(&self, owner: &str, member: &str) -> Result<(FunctionMetadata, FunctionSchema), String> {
-        assert_eq!((owner, member), ("/Script/Fixture.Library", "PrintWarning"));
-        if self.shared {
-            return Err("Shared exec wrappers".into());
-        }
-        Ok((
-            unsafe { self.find_function(owner, member)? },
-            FunctionSchema {
-                function_identity: 42,
-
-                parameters: vec![PropertyMetadata {
-                    identity: 99,
-                    kind: PropertyKind::String,
-                    size: std::mem::size_of::<FString>(),
-                    array_dim: 1,
-                    flags: PARM | CONST_PARM,
-                    offset: 0,
-                }],
-            },
-        ))
-    }
-}
-
 #[test]
 fn exec_resolution_can_retry_after_an_ambiguous_wrapper() {
     let resolver = resolver_inventory_for::<unchained_macros_kismet::KismetExecResolver>()
         .find(|resolver| resolver.name == "Library__PrintWarning__exec")
         .expect("PrintWarning must register an exec resolver");
-    let context = unsafe { KismetContext::new(Fixture { shared: true }, OBSERVATION_ENVIRONMENT) };
+    let context = unsafe { observation_context(|_, _| Err("Shared exec wrappers".into())) };
     assert!(unsafe { resolver.implementation.resolve(&context) }
         .unwrap_err()
         .contains("Shared exec wrappers"));
-    let context = unsafe { KismetContext::new(Fixture { shared: false }, OBSERVATION_ENVIRONMENT) };
+    let context = unsafe {
+        observation_context(|owner, member| {
+            assert_eq!((owner, member), ("/Script/Fixture.Library", "PrintWarning"));
+            Ok((
+                static_function(LiveThunkAddress(123), 1, u16::MAX),
+                FunctionSchema {
+                    function_identity: 42,
+
+                    parameters: vec![PropertyMetadata {
+                        identity: 99,
+                        kind: PropertyKind::String,
+                        size: std::mem::size_of::<FString>(),
+                        array_dim: 1,
+                        flags: PARM | CONST_PARM,
+                        offset: 0,
+                    }],
+                },
+            ))
+        })
+    };
     assert_eq!(unsafe { resolver.implementation.resolve(&context) }.unwrap().get(), 123);
 }
 
@@ -125,32 +112,19 @@ unsafe extern "system" fn noargs_original(
     NOARGS_ORIGINALS.with(|count| count.set(count.get() + 1));
 }
 
-struct NoArgsReflection;
-
-unsafe impl Reflection for NoArgsReflection {
-    unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
-        Ok(static_function(
-            LiveThunkAddress(noargs_original as *const () as usize),
-            0,
-            u16::MAX,
-        ))
-    }
-
-    unsafe fn find_exec_schema(&self, owner: &str, member: &str) -> Result<(FunctionMetadata, FunctionSchema), String> {
-        Ok((
-            unsafe { self.find_function(owner, member)? },
-            FunctionSchema {
-                function_identity: 43,
-
-                parameters: vec![],
-            },
-        ))
-    }
-}
-
 #[test]
 fn noargs_entry_observes_bounded_callback_reentry() {
-    let context = unsafe { KismetContext::new(NoArgsReflection, OBSERVATION_ENVIRONMENT) };
+    let context = unsafe {
+        observation_context(|_, _| {
+            Ok((
+                static_function(LiveThunkAddress(noargs_original as *const () as usize), 0, u16::MAX),
+                FunctionSchema {
+                    function_identity: 43,
+                    parameters: vec![],
+                },
+            ))
+        })
+    };
 
     unsafe { initialize_selected_bindings(&context, [Library::__UNCHAINED_EXEC_Library_NoArgs_BINDING]) }.unwrap();
 
