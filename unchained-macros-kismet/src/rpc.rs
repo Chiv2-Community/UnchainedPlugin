@@ -44,7 +44,7 @@ async fn resolve_receiver_slots(
         .root_functions()
         .filter(|root| root.start == thunk_address)
         .ensure_one()
-        .sub(BinaryMatcher::address(thunk_address).vtable_calls())
+        .vtable_calls()
         .resolve(ctx)
         .await
         .map_err(|error| error.to_string())?;
