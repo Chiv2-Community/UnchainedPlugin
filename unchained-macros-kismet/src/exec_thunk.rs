@@ -1,7 +1,7 @@
 //! Bounded analysis of native calls in reflected Unreal exec thunks.
 
 use crate::rpc::{ImageThunkAddress, LiveThunkAddress};
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Code, Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 use std::ops::Range;
 use windows::Win32::{
     Foundation::HMODULE,
@@ -228,42 +228,31 @@ fn registers(instruction: &Instruction, mnemonic: Mnemonic, left: Register, righ
         && instruction.op1_register() == right
 }
 
-fn frame_code(instruction: &Instruction, offset: usize) -> bool {
-    instruction.memory_base() == Register::RDX
+fn frame_code(instruction: &Instruction, operand: u32, offset: usize) -> bool {
+    instruction.op_kind(operand) == OpKind::Memory
+        && instruction.memory_base() == Register::RDX
         && instruction.memory_index() == Register::None
         && instruction.memory_displacement64() == offset as u64
-        && instruction.memory_size().size() == 8
 }
 
 fn no_argument_advance(instructions: &[Instruction], offset: usize) -> Result<u64, String> {
-    for (index, window) in instructions.windows(7).enumerate() {
-        let [load, zero, test, save, set, add, store] = window else {
-            unreachable!()
-        };
-
+    for (index, [load, zero, test, save, set, add, store]) in instructions.array_windows().enumerate() {
         let code = load.op0_register();
-
         let counter = zero.op0_register();
-
         let full_counter = counter.full_register();
+        let saved_result = save.op0_register();
 
-        if load.mnemonic() != Mnemonic::Mov
-            || load.op0_kind() != OpKind::Register
-            || !code.is_gpr64()
+        if load.code() != Code::Mov_r64_rm64
+            || !frame_code(load, 1, offset)
             || code == Register::RDX
-            || load.op1_kind() != OpKind::Memory
-            || !frame_code(load, offset)
             || !counter.is_gpr32()
             || full_counter == code
             || full_counter == Register::RDX
             || !registers(zero, Mnemonic::Xor, counter, counter)
             || !registers(test, Mnemonic::Test, code, code)
-            || save.mnemonic() != Mnemonic::Mov
-            || save.op0_kind() != OpKind::Register
-            || !save.op0_register().is_gpr64()
-            || save.op1_kind() != OpKind::Register
-            || save.op1_register() != Register::R8
-            || [Register::RDX, code, full_counter].contains(&save.op0_register())
+            || !registers(save, Mnemonic::Mov, saved_result, Register::R8)
+            || !saved_result.is_gpr64()
+            || [Register::RDX, code, full_counter].contains(&saved_result)
             || set.mnemonic() != Mnemonic::Setne
             || set.op0_kind() != OpKind::Register
             || !set.op0_register().is_gpr8()
@@ -273,10 +262,8 @@ fn no_argument_advance(instructions: &[Instruction], offset: usize) -> Result<u6
                 Register::AH | Register::BH | Register::CH | Register::DH
             )
             || !registers(add, Mnemonic::Add, full_counter, code)
-            || store.mnemonic() != Mnemonic::Mov
-            || store.op0_kind() != OpKind::Memory
-            || !frame_code(store, offset)
-            || store.op1_kind() != OpKind::Register
+            || store.code() != Code::Mov_rm64_r64
+            || !frame_code(store, 0, offset)
             || store.op1_register() != full_counter
         {
             continue;
@@ -463,34 +450,13 @@ mod tests {
         .is_err());
     }
 
-    #[test]
-    fn no_arguments_does_not_accept_an_arbitrary_first_call() {
-        let mut bytes = Vec::new();
-
+    #[test_case::test_case(&[], &[]; "missing frame advancement")]
+    #[test_case::test_case(&[0x48, 0x89, 0xca], ADVANCE; "frame register replaced before advancement")]
+    #[test_case::test_case(&[0xe8, 0, 0, 0, 0], ADVANCE; "helper called before advancement")]
+    fn no_arguments_requires_valid_frame_advancement(prefix: &[u8], advance: &[u8]) {
+        let mut bytes = [prefix, advance].concat();
         call(&mut bytes, 0x1300);
-
         bytes.push(0xc3);
-
-        assert!(no_arguments(&bytes).is_err());
-
-        bytes = vec![0x48, 0x89, 0xca]; // Replace the frame register.
-        bytes.extend_from_slice(ADVANCE);
-
-        call(&mut bytes, 0x1300);
-
-        bytes.push(0xc3);
-
-        assert!(no_arguments(&bytes).is_err());
-
-        bytes.clear();
-
-        call(&mut bytes, 0x1400); // Constructor/helper before advancement.
-        bytes.extend_from_slice(ADVANCE);
-
-        call(&mut bytes, 0x1300);
-
-        bytes.push(0xc3);
-
         assert!(no_arguments(&bytes).is_err());
     }
 
