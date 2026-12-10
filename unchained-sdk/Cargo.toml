@@ -24,6 +24,7 @@ unchained-macros-patternsleuth.workspace = true
 unchained-macros-kismet.workspace = true
 patternsleuth.workspace = true
 binary_bloodhound.workspace = true
+iced-x86.workspace = true
 rust-ctables.workspace = true
 inventory.workspace = true
 serde.workspace = true
