@@ -4,6 +4,7 @@ pub use unchained_macros_kismet_impl::kismet_runtime_bindings;
 
 mod exec_binding;
 pub mod observation;
+pub mod rpc;
 pub mod schema;
 
 pub use exec_binding::{DummyExecTarget, KismetExecResolver};
@@ -38,6 +39,20 @@ pub unsafe trait Reflection {
     /// # Safety
     /// Call on the game thread after the host's reflection prerequisites are ready.
     unsafe fn find_function(&self, owner: &str, member: &str) -> Result<FunctionMetadata, String>;
+
+    /// Find native sending wrappers for the selected RPCs (member name → reflected owner).
+    /// Return image-relative entry offsets, keyed by member. Do not return exec or implementation entries.
+    /// # Safety
+    /// Called on the game thread after reflection is ready. `image` describes the main executable
+    /// loaded at `module_base`; the image's preferred base may differ.
+    unsafe fn rpc_sender_offsets(
+        &self,
+        _image: &patternsleuth::image::Image<'_>,
+        _module_base: usize,
+        _members: &std::collections::BTreeMap<&'static str, &'static str>,
+    ) -> Result<std::collections::HashMap<&'static str, Result<u64, String>>, String> {
+        Err("Reflection adapter does not provide RPC senders".into())
+    }
 
     /// Read a verified primary-vtable slot from the reflected class default object.
     /// # Safety
