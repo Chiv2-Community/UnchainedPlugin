@@ -1,5 +1,9 @@
 //! Entry-only observation leaves original result storage and ownership untouched.
 
+#[path = "fixtures/exec_observation.rs"]
+mod fixture;
+use fixture::{static_function, OBSERVATION_ENVIRONMENT};
+
 pub type BindingSelector = ();
 use std::{
     ffi::c_void,
@@ -12,9 +16,7 @@ use std::{
 
 use unchained_macros_core::AddressResolver;
 use unchained_macros_kismet::schema::*;
-use unchained_macros_kismet::{
-    kismet_runtime_bindings, ExecEnvironment, FunctionMetadata, KismetContext, LiveThunkAddress, Reflection,
-};
+use unchained_macros_kismet::{kismet_runtime_bindings, FunctionMetadata, KismetContext, LiveThunkAddress, Reflection};
 
 static STRING_DROPS: AtomicUsize = AtomicUsize::new(0);
 
@@ -214,14 +216,7 @@ fn native(member: &str) -> (usize, PropertyKind, usize) {
 
 unsafe impl Reflection for Fixture {
     unsafe fn find_function(&self, _: &str, member: &str) -> Result<FunctionMetadata, String> {
-        Ok(FunctionMetadata {
-            is_native: true,
-            is_static: true,
-            network: unchained_macros_kismet::NetworkRole::Local,
-            exec_thunk: LiveThunkAddress(native(member).0),
-            num_parms: 1,
-            return_value_offset: 0,
-        })
+        Ok(static_function(LiveThunkAddress(native(member).0), 1, 0))
     }
 
     unsafe fn find_exec_schema(&self, owner: &str, member: &str) -> Result<(FunctionMetadata, FunctionSchema), String> {
@@ -246,17 +241,7 @@ unsafe impl Reflection for Fixture {
 }
 
 fn context() -> KismetContext {
-    unsafe {
-        KismetContext::new(
-            Fixture,
-            ExecEnvironment {
-                module_base: 1,
-                frame_step: 2,
-                frame_step_explicit: 3,
-                frame_code_offset: 0,
-            },
-        )
-    }
+    unsafe { KismetContext::new(Fixture, OBSERVATION_ENVIRONMENT) }
 }
 
 #[test]
