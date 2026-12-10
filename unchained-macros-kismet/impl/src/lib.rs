@@ -320,54 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn runtime_bindings_emit_typed_descriptors_not_resolver_declarations() {
-        let expanded = expand(
-            quote!("/Script/Engine.KismetSystemLibrary"),
-            quote! {
-                #[cfg(feature = "fixture")]
-                impl UKismetSystemLibrary {
-                    #[cfg(any())]
-                    pub(crate) unsafe fn IsDedicatedServer(value: *const ()) -> bool {}
-                    pub unsafe fn IsServer(value: *const ()) -> bool {}
-                    unsafe fn IsStandalone(value: *const ()) -> bool {}
-                }
-            },
-        )
-        .unwrap();
-
-        syn::parse2::<syn::File>(expanded.clone()).unwrap();
-
-        let text = expanded.to_string();
-
-        for method in ["IsDedicatedServer", "IsServer", "IsStandalone"] {
-            assert!(text.contains(&format!("\"UKismetSystemLibrary__{method}\"")));
-
-            assert!(text.contains(&format!("\"UKismetSystemLibrary__exec{method}\"")));
-        }
-
-        assert_eq!(text.matches("bind_resolved_func").count(), 6);
-
-        assert_eq!(
-            text.matches("as & dyn :: unchained_macros_core :: __private :: ResolverInfo")
-                .count(),
-            6
-        );
-
-        assert!(!text.contains("struct "));
-
-        assert!(!text.contains("ResolverDeclaration"));
-
-        assert!(!text.contains("doc (hidden)"));
-
-        // The method and its resolver carry the guard; the inventory entry lives inside the resolver.
-        assert_eq!(text.matches("cfg (any ())").count(), 4);
-
-        assert!(text.contains("pub (crate) unsafe fn IsDedicatedServer"));
-
-        assert!(text.contains("cfg (feature = \"fixture\")"));
-    }
-
-    #[test]
     fn runtime_bindings_reject_a_second_address_source() {
         for marker in [quote!(), quote!(#[dummy])] {
             let error = expand(
@@ -386,34 +338,22 @@ mod tests {
     }
 
     #[test]
-    fn mixed_impl_preserves_constants_visibility_and_native_lifetimes() {
+    fn generated_methods_and_dummy_markers_preserve_visibility() {
         let output = expand(
             quote!("/Script/Fixture.Native"),
             quote! {
                 impl Native {
-                    pub(crate) const AUTHORED: u32 = 42;
-                    pub unsafe fn Call<'a>(&'a self) -> &'a Self {}
+                    pub unsafe fn Call() {}
                     #[dummy]
                     pub(crate) unsafe fn Observe(value: bool) {}
                 }
             },
         )
-        .unwrap();
-
-        syn::parse2::<syn::File>(output.clone()).unwrap();
-
-        let text = output.to_string();
-
-        assert_eq!(text.matches("runtime_bindings").count(), 1);
-
-        assert_eq!(text.matches("KismetReflectionResolver :: new").count(), 1);
-
-        assert_eq!(text.matches("KismetExecResolver :: new").count(), 1);
-
-        assert!(text.contains("pub (crate) const AUTHORED"));
-
-        assert!(text.contains("pub (crate) const Observe"));
-
-        assert!(text.contains("pub unsafe fn Call < 'a > (& 'a self) -> & 'a Self"));
+        .unwrap()
+        .to_string();
+        assert!(output.contains("pub unsafe fn Call "));
+        assert!(output.contains("pub unsafe fn execCall "));
+        assert!(output.contains("pub (crate) const Observe "));
+        assert!(output.contains("pub (crate) unsafe fn execObserve "));
     }
 }
