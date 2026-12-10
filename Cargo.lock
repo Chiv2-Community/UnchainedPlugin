@@ -4313,7 +4313,7 @@ version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.117",
+ "syn 3.0.10",
  "test-case",
  "unchained-build-plan",
 ]
@@ -4356,7 +4356,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde_json",
- "syn 2.0.117",
+ "syn 3.0.10",
  "toml 0.8.23",
  "tree-sitter",
  "tree-sitter-cpp",
@@ -4386,7 +4386,7 @@ version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.117",
+ "syn 3.0.10",
  "test-case",
  "unchained-build-plan",
 ]
