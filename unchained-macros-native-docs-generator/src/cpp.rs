@@ -51,6 +51,7 @@ impl Definition {
 
 struct Declarations {
     classes: Vec<Definition>,
+    reflected_methods: Vec<Definition>,
     functions: Vec<Definition>,
 }
 
@@ -64,7 +65,7 @@ impl SourceFile {
 
             let mut declarations = Declarations::default();
 
-            class_definitions(tree.root_node(), source, &mut declarations.classes);
+            header_declarations(tree.root_node(), source, &mut declarations);
 
             definitions(tree.root_node(), source, None, &mut declarations.functions);
 
@@ -305,6 +306,12 @@ fn function_declarator(node: Node<'_>) -> Option<Node<'_>> {
 fn declarator_name(node: Node<'_>, source: &str) -> Option<String> {
     let name = function_declarator(node)?.child_by_field_name("declarator")?;
 
+    // UHT spells native VM thunk definitions as DEFINE_FUNCTION(Class::execName).
+    if &source[name.byte_range()] == "DEFINE_FUNCTION" {
+        let parameters = function_declarator(node)?.child_by_field_name("parameters")?;
+        let qualified = source[parameters.byte_range()].strip_prefix('(')?.strip_suffix(')')?;
+        return Some(qualified.split_whitespace().collect());
+    }
     Some(
         source[name.byte_range()]
             .chars()
@@ -474,7 +481,7 @@ fn parse_source(source: &str) -> Result<Tree> {
         .context("C++ parsing was cancelled")
 }
 
-fn class_definitions(node: Node<'_>, source: &str, found: &mut Vec<Definition>) {
+fn header_declarations(node: Node<'_>, source: &str, found: &mut Declarations) {
     if matches!(node.kind(), "type_definition" | "alias_declaration") && !node.has_error() {
         if let Some(name) = node
             .child_by_field_name("name")
@@ -488,7 +495,7 @@ fn class_definitions(node: Node<'_>, source: &str, found: &mut Vec<Definition>) 
 
             if let Some(name) = scoped_name(node, source[name.byte_range()].to_owned(), source).filter(|_| !repeats_tag)
             {
-                found.push(Definition {
+                found.classes.push(Definition {
                     name,
                     line: node.start_position().row + 1,
                     range: node.byte_range(),
@@ -524,7 +531,7 @@ fn class_definitions(node: Node<'_>, source: &str, found: &mut Vec<Definition>) 
                         end += whitespace + 1;
                     }
 
-                    found.push(Definition {
+                    found.classes.push(Definition {
                         name,
                         line: declaration.start_position().row + 1,
                         range: declaration.start_byte()..end,
@@ -535,10 +542,27 @@ fn class_definitions(node: Node<'_>, source: &str, found: &mut Vec<Definition>) 
         }
     }
 
+    // UHT headers place UFUNCTION immediately before the C++ member declaration.
+    if node.kind() == "field_declaration" {
+        if let Some(attribute) = node
+            .prev_named_sibling()
+            .filter(|prev| source[prev.byte_range()].starts_with("UFUNCTION("))
+        {
+            if let Some(name) = qualified_name(node, source) {
+                found.reflected_methods.push(Definition {
+                    name,
+                    line: attribute.start_position().row + 1,
+                    range: attribute.start_byte()..node.end_byte(),
+                    overload: None,
+                });
+            }
+        }
+    }
+
     let mut cursor = node.walk();
 
     for child in node.named_children(&mut cursor) {
-        class_definitions(child, source, found);
+        header_declarations(child, source, found);
     }
 }
 
@@ -558,14 +582,32 @@ pub fn find_class(root: &Path, header: &Path, target: &str) -> Result<Option<Imp
 
 impl SourceIndex {
     pub fn find_class(&mut self, root: &Path, header: &Path, target: &str) -> Result<Option<Implementation>> {
+        self.header_item(root, header, target, |items| &items.classes)
+    }
+
+    pub(crate) fn reflected_declaration(
+        &mut self,
+        root: &Path,
+        header: &Path,
+        target: &str,
+    ) -> Result<Option<Implementation>> {
+        self.header_item(root, header, target, |items| &items.reflected_methods)
+    }
+
+    fn header_item(
+        &mut self,
+        root: &Path,
+        header: &Path,
+        target: &str,
+        select: impl FnOnce(&Declarations) -> &[Definition],
+    ) -> Result<Option<Implementation>> {
         let (_, header) = native_header(root, header)?;
 
         self.load(&header)?;
 
         let (source, declarations) = self.files.get_mut(&header).unwrap().parse(&header)?;
 
-        let mut found = declarations
-            .classes
+        let mut found = select(declarations)
             .iter()
             .filter(|definition| definition.matches(target));
 
