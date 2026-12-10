@@ -1,5 +1,5 @@
 //! Intersect callers of FindFunctionChecked, readers of an RPC's FName, and callers of the ProcessEvent slot.
-use binary_bloodhound::{BinaryMatcher, HasAddress, ValueOrigin};
+use binary_bloodhound::{BinaryMatcher, CallerOpcode, HasAddress, ValueOrigin};
 use iced_x86::{Mnemonic, OpKind, Register};
 use patternsleuth::{
     image::Image,
@@ -31,7 +31,7 @@ pub(super) fn find_rpc_sender_rvas(
     eval(image, |ctx| {
         Box::pin(async move {
             let process_event_calls = BinaryMatcher::address(find_function_checked_image_address)
-                .direct_callers()
+                .callers_via([CallerOpcode::CallRel32])
                 .root_functions()
                 .disassemble()
                 .expand(|instructions| {
