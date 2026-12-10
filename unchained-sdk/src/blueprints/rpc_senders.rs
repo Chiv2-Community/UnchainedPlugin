@@ -126,31 +126,29 @@ fn primary_table(origin: &ValueOrigin) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn dispatch_requires_lookup_result_and_original_receiver() {
+    use test_case::test_case;
+
+    const PASS_RESULT: &[u8] = &[0x48, 0x89, 0xc2]; // mov rdx, rax
+    const RESTORE_THIS: &[u8] = &[0x48, 0x89, 0xf1]; // mov rcx, rsi
+    const OTHER_CALL: &[u8] = &[0xe8, 0, 0, 0, 0];
+
+    #[test_case(&[PASS_RESULT, RESTORE_THIS], Some(24); "passes lookup result on original receiver")]
+    #[test_case(&[OTHER_CALL, PASS_RESULT, RESTORE_THIS], None; "result from another call")]
+    #[test_case(&[PASS_RESULT], None; "receiver not restored")]
+    fn dispatch_slot_checks_lookup_and_receiver(arguments: &[&[u8]], expected: Option<u64>) {
         let prefix = [
             0x48, 0x89, 0xce, // mov rsi, rcx
             0x48, 0x8b, 0x01, // mov rax, [rcx]
             0x48, 0x8b, 0x58, 0x18, // mov rbx, [rax+24]
-            0xe8, 0, 0, 0, 0, // call lookup
+            0xe8, 0, 0, 0, 0, // call lookup at instruction offset 10
         ];
-        let check = |arguments: &[u8]| {
-            let bytes = [&prefix[..], arguments, &[0xff, 0xd3]].concat(); // call rbx
-            let mut registers = VtableCallTracker::default();
-            let mut info = InstructionInfoFactory::new();
-            for op in Decoder::with_ip(64, &bytes, 0x1000, DecoderOptions::NONE) {
-                if op.is_call_near_indirect() {
-                    return dispatch_slot(&op, &registers, InstructionSite(0x100a));
-                }
-                registers.observe(&op, &mut info);
-            }
-            panic!("missing test dispatch");
-        };
-        // mov rdx, rax; mov rcx, rsi
-        assert_eq!(check(&[0x48, 0x89, 0xc2, 0x48, 0x89, 0xf1]), Some(24));
-        assert_eq!(check(&[0x48, 0x89, 0xf1]), None);
-        assert_eq!(check(&[0x48, 0x89, 0xc2]), None);
-        // A later call's result must not stand in for the lookup.
-        assert_eq!(check(&[0xe8, 0, 0, 0, 0, 0x48, 0x89, 0xc2, 0x48, 0x89, 0xf1]), None);
+        let mut registers = VtableCallTracker::default();
+        let mut info = InstructionInfoFactory::new();
+        let setup = [prefix.as_slice(), &arguments.concat()].concat();
+        for op in Decoder::new(64, &setup, DecoderOptions::NONE) {
+            registers.observe(&op, &mut info);
+        }
+        let dispatch = Decoder::new(64, &[0xff, 0xd3], DecoderOptions::NONE).decode(); // call rbx
+        assert_eq!(dispatch_slot(&dispatch, &registers, InstructionSite(10)), expected);
     }
 }
