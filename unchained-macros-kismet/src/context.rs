@@ -164,22 +164,23 @@ impl KismetContext {
                 thunk.0
             )
         })??;
-        let slot = match slots {
-            RpcSlots::RpcVTableOffset(offset) if !with_validation && method == VirtualMethod::Implementation => offset,
-            RpcSlots::RpcVTableOffset(_) => {
+        use RpcSlots::{RpcVTableOffset, ValidatedRpcVTableOffsets};
+        let slot = match (slots, with_validation, method) {
+            (RpcVTableOffset(offset), false, VirtualMethod::Implementation) => offset,
+            (ValidatedRpcVTableOffsets { implementation, .. }, true, VirtualMethod::Implementation) => implementation,
+            (ValidatedRpcVTableOffsets { validator, .. }, true, VirtualMethod::Validator) => validator,
+            (RpcVTableOffset(_), _, _) => {
                 return Err("Expected two calls through the instance's primary vtable, found one".into())
             }
-            RpcSlots::ValidatedRpcVTableOffsets {
-                validator,
-                implementation,
-            } if with_validation => match method {
-                VirtualMethod::Implementation => implementation,
-                VirtualMethod::Validator => validator,
-            },
-            RpcSlots::ValidatedRpcVTableOffsets { .. } => {
+            (ValidatedRpcVTableOffsets { .. }, false, _) => {
                 return Err("Expected one call through the instance's primary vtable, found two. For a validated RPC, use #[kismet_rpc(with_validation = true)].".into());
             }
         };
+        unsafe { self.vtable_method_address(owner, slot) }
+    }
+
+    /// Read a verified slot from the class default object and check its target before binding.
+    pub(super) unsafe fn vtable_method_address(&self, owner: &str, slot: usize) -> Result<usize, String> {
         let target = unsafe { self.reflection.default_object_slot(owner, slot)? };
         unsafe { self.environment.verify_vtable_target(target)? };
         Ok(target)
