@@ -25,7 +25,6 @@ pub enum RpcSlots {
 }
 
 /// Evaluate all unique thunks in one context; keep failures keyed to their live binding addresses.
-#[allow(dead_code, reason = "the post-engine binding batch in PR #75 calls this entry point")]
 pub(crate) async fn resolve_thunks(
     ctx: &AsyncContext<'_>,
     thunks: BTreeMap<LiveThunkAddress, ImageThunkAddress>,
