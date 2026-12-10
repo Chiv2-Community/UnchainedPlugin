@@ -1,8 +1,9 @@
 //! Bounded analysis of native calls in reflected Unreal exec thunks.
 
 use crate::rpc::{ImageThunkAddress, LiveThunkAddress};
-use iced_x86::{Code, Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register};
 use std::ops::Range;
+use unchained_macros_core::instruction_utls::next_ip_after_no_arg_frame_advance;
 use windows::Win32::{
     Foundation::HMODULE,
     System::{
@@ -220,70 +221,6 @@ pub enum ExecThunkParameters {
     NoArguments { frame_code_offset: usize },
 }
 
-fn matches_register_pair(instruction: &Instruction, mnemonic: Mnemonic, left: Register, right: Register) -> bool {
-    instruction.mnemonic() == mnemonic
-        && instruction.op0_kind() == OpKind::Register
-        && instruction.op0_register() == left
-        && instruction.op1_kind() == OpKind::Register
-        && instruction.op1_register() == right
-}
-
-fn frame_code(instruction: &Instruction, operand: u32, offset: usize) -> bool {
-    instruction.op_kind(operand) == OpKind::Memory
-        && instruction.memory_base() == Register::RDX
-        && instruction.memory_index() == Register::None
-        && instruction.memory_displacement64() == offset as u64
-}
-
-fn no_argument_advance(instructions: &[Instruction], offset: usize) -> Result<u64, String> {
-    for (index, [load, zero, test, save, set, add, store]) in instructions.array_windows().enumerate() {
-        let code = load.op0_register();
-        let counter = zero.op0_register();
-        let full_counter = counter.full_register();
-        let saved_result = save.op0_register();
-
-        if load.code() != Code::Mov_r64_rm64
-            || !frame_code(load, 1, offset)
-            || code == Register::RDX
-            || !counter.is_gpr32()
-            || full_counter == code
-            || full_counter == Register::RDX
-            || !matches_register_pair(zero, Mnemonic::Xor, counter, counter)
-            || !matches_register_pair(test, Mnemonic::Test, code, code)
-            || !matches_register_pair(save, Mnemonic::Mov, saved_result, Register::R8)
-            || !saved_result.is_gpr64()
-            || [Register::RDX, code, full_counter].contains(&saved_result)
-            || set.mnemonic() != Mnemonic::Setne
-            || set.op0_kind() != OpKind::Register
-            || !set.op0_register().is_gpr8()
-            || set.op0_register().full_register() != full_counter
-            || matches!(
-                set.op0_register(),
-                Register::AH | Register::BH | Register::CH | Register::DH
-            )
-            || !matches_register_pair(add, Mnemonic::Add, full_counter, code)
-            || store.code() != Code::Mov_rm64_r64
-            || !frame_code(store, 0, offset)
-            || store.op1_register() != full_counter
-        {
-            continue;
-        }
-
-        // The prefix must not call helpers, branch around advancement, or replace the frame.
-        if instructions[..index].iter().any(|instruction| {
-            instruction.flow_control() != FlowControl::Next
-                || (instruction.op0_kind() == OpKind::Register
-                    && instruction.op0_register().full_register() == Register::RDX)
-        }) {
-            return Err("Unsupported prefix before no-argument frame advancement".into());
-        }
-
-        return Ok(store.next_ip());
-    }
-
-    Err("No supported no-argument frame advancement".into())
-}
-
 fn candidate(
     bytes: &[u8],
     LiveThunkAddress(thunk): LiveThunkAddress,
@@ -299,7 +236,7 @@ fn candidate(
     let no_arguments = match parameters {
         ExecThunkParameters::Stepped => None,
         ExecThunkParameters::NoArguments { frame_code_offset } => {
-            Some(no_argument_advance(&instructions, frame_code_offset)?)
+            Some(next_ip_after_no_arg_frame_advance(&instructions, frame_code_offset)?)
         }
     };
 
