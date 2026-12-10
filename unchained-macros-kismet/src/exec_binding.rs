@@ -51,37 +51,6 @@ impl<S> KismetExecResolver<S> {
             lock: Mutex::new(()),
         }
     }
-
-    /// # Safety
-    /// Inputs and trampoline must belong to this verified exec invocation.
-    unsafe fn dispatch_dummy(
-        &'static self,
-        frame: *mut std::ffi::c_void,
-        entry: crate::observation::EntryCallback,
-        original: impl FnOnce(),
-    ) {
-        let state = self
-            .resolved
-            .get()
-            .expect("exec resolver must be initialized before attachment");
-        if state.observation_thread != current_thread_id() {
-            original();
-            return;
-        }
-        if self.arguments.is_empty() {
-            unsafe { entry(crate::observation::Inputs::from_slots(&[])) };
-            original();
-            return;
-        }
-        match state.dispatch {
-            Some(adapter) => {
-                if self.result.is_some() || !unsafe { adapter(frame, self.arguments, &state.properties, entry) } {
-                    original();
-                }
-            }
-            None => original(),
-        }
-    }
 }
 
 impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver for KismetExecResolver<S> {
@@ -108,14 +77,13 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
 
         let address = function.exec_thunk.nonzero()?;
 
-        let parameters = properties.len();
-
         self.resolved
             .set(ResolvedExec {
                 thunk: address,
                 properties: properties.into_boxed_slice(),
                 observation_thread: thread,
-                dispatch: context.dummy_dispatch,
+                // Only a void exec can let the adapter finish its frame.
+                dispatch: context.dummy_dispatch.filter(|_| self.result.is_none()),
             })
             .map_err(|_| "Exec resolver already initialized")?;
 
@@ -124,7 +92,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             self.owner,
             self.member,
             address.get(),
-            parameters
+            self.arguments.len()
         );
 
         Ok(address)
@@ -157,9 +125,22 @@ impl<S: unchained_macros_core::Selector, E: Copy> DummyExecTarget<E, S> {
     ) {
         let original: ExecDispatcher =
             unsafe { std::mem::transmute(self.binding.address().expect("exec trampoline was published").get()) };
-        let forward = || unsafe { original(context, frame, result) };
         let resolver = &self.binding.resolver.implementation;
-        unsafe { resolver.dispatch_dummy(frame, entry, forward) };
+        let state = resolver
+            .resolved
+            .get()
+            .expect("exec resolver must be initialized before attachment");
+        if state.observation_thread == current_thread_id() {
+            if resolver.arguments.is_empty() {
+                unsafe { entry(crate::observation::Inputs::from_slots(&[])) };
+            } else if let Some(adapter) = state.dispatch {
+                // A successful void adapter has already consumed and finished the frame.
+                if unsafe { adapter(frame, resolver.arguments, &state.properties, entry) } {
+                    return;
+                }
+            }
+        }
+        unsafe { original(context, frame, result) };
     }
 
     /// # Safety
