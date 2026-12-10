@@ -1,55 +1,13 @@
-use crate::cfg_attributes;
+use crate::{cfg_attributes, Bindings};
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
 use syn::ext::IdentExt;
 use syn::{FnArg, Type};
 
-fn value_type(ty: &Type) -> syn::Result<&Type> {
-    if let Type::Reference(reference) = ty {
-        if reference.mutability.is_some() || reference.lifetime.is_some() {
-            return Err(syn::Error::new_spanned(
-                ty,
-                "exec observations require immutable call-scoped borrows",
-            ));
-        }
-
-        Ok(&reference.elem)
-    } else {
-        Ok(ty)
-    }
-}
-
-fn parameter(ty: &Type) -> syn::Result<Tokens> {
-    let kind = match ty {
-        Type::Ptr(pointer) if matches!(&*pointer.elem, Type::Path(path) if path.path.segments.last().unwrap().ident == "UObject") => {
-            "ObjectProperty"
-        }
-
-        Type::Path(path) => match path.path.segments.last().unwrap().ident.to_string().as_str() {
-            "bool" => "BoolProperty",
-            "u8" => "ByteProperty",
-            "i32" => "IntProperty",
-            "f32" => "FloatProperty",
-            "FString" => "StrProperty",
-            "FText" => "TextProperty",
-            "FLinearColor" => "StructProperty:LinearColor",
-            _ => return Err(syn::Error::new_spanned(ty, "unsupported exec observation type")),
-        },
-
-        _ => return Err(syn::Error::new_spanned(ty, "unsupported exec observation type")),
-    };
-
-    Ok(quote!(::unchained_macros_kismet::schema::Parameter {
-        kind: #kind, size: ::core::mem::size_of::<#ty>(),
-    }))
-}
-
-pub fn expand_method(
-    owner: &syn::LitStr,
-    filter: &Tokens,
-    class: &syn::Ident,
-    method: &syn::ImplItemFn,
-) -> syn::Result<(Vec<syn::ImplItem>, Tokens)> {
+pub(super) fn emit_dummy(bindings: &mut Bindings<'_>, method: &syn::ImplItemFn) -> syn::Result<()> {
+    let class = bindings.class;
+    let owner = bindings.owner;
+    let filter = bindings.filter;
     let signature = &method.sig;
 
     if !matches!(signature.safety, syn::Safety::Unsafe(_))
@@ -119,66 +77,101 @@ pub fn expand_method(
     let listener_type =
         quote!(::unchained_macros_kismet::DummyExecTarget<unsafe fn(#(&#types),*), crate::BindingSelector>);
 
-    let metadata = vec![
-        syn::parse2(quote! {
-            #(#attributes)*
-            #[allow(non_upper_case_globals)]
-            #[doc = "Entry-only dummy observation marker. This is not a native-call binding."]
-            #visibility const #method_name: () = ();
-        })?,
-        syn::parse2(quote! {
-            #(#attributes_cfg)*
-            #[allow(non_upper_case_globals)]
-            #[doc(hidden)]
-            #visibility const #associated: &'static #listener_type = &#descriptor;
-        })?,
-    ];
-
-    Ok((
-        metadata,
-        quote! {
-            #(#attributes_cfg)*
-            #[allow(non_upper_case_globals)]
-            static #resolver: ::unchained_macros_core::Resolver<::unchained_macros_kismet::KismetExecResolver<crate::BindingSelector>> = {
-                ::unchained_macros_core::__private::inventory::submit! {
-                    &#resolver as &dyn ::unchained_macros_core::__private::ResolverInfo
-                }
-                ::unchained_macros_core::Resolver {
-                    name: concat!(stringify!(#class), "__", #member, "__exec"),
-                    implementation: unsafe { ::unchained_macros_kismet::KismetExecResolver::new(
-                        #owner, #member, &[#(#parameters),*], #result_parameter,
-                    ) },
-                    filter: #filter,
-                }
-            };
-
-            #(#attributes_cfg)*
-            #[allow(non_upper_case_globals)]
-            static #binding: ::unchained_macros_core::FunctionBinding<::unchained_macros_kismet::KismetExecResolver<crate::BindingSelector>> = {
-                ::unchained_macros_core::__private::inventory::submit! {
-                    &#binding as &dyn ::unchained_macros_core::__private::FunctionInfo
-                }
-                ::unchained_macros_core::FunctionBinding::new(concat!(stringify!(#class), "::", #member, " [exec]"), &#resolver)
-            };
-            #(#attributes_cfg)*
-            #[allow(non_upper_case_globals)]
-            static #descriptor: #listener_type =
-                unsafe { ::unchained_macros_kismet::DummyExecTarget::new(&#binding, #dispatch) };
-            #(#attributes_cfg)*
-            #[allow(non_snake_case)]
-            unsafe fn #entry(inputs: ::unchained_macros_kismet::observation::Inputs<'_>) {
-                use ::unchained_macros_core::SupportsEntry as _;
-                #descriptor.observe_entry(|callback| unsafe { callback(#(#arguments),*) });
+    bindings.items.push(syn::parse_quote! {
+        #(#attributes)*
+        #[allow(non_upper_case_globals)]
+        #[doc = "Entry-only dummy observation marker. This is not a native-call binding."]
+        #visibility const #method_name: () = ();
+    });
+    bindings.items.push(syn::parse_quote! {
+        #(#attributes_cfg)*
+        #[allow(non_upper_case_globals)]
+        #[doc(hidden)]
+        #visibility const #associated: &'static #listener_type = &#descriptor;
+    });
+    let backend = quote!(::unchained_macros_kismet::KismetExecResolver<crate::BindingSelector>);
+    bindings.declarations.extend(quote! {
+        #(#attributes_cfg)*
+        #[allow(non_upper_case_globals)]
+        static #resolver: ::unchained_macros_core::Resolver<#backend> = {
+            ::unchained_macros_core::__private::inventory::submit! {
+                &#resolver as &dyn ::unchained_macros_core::__private::ResolverInfo
             }
-
-            #(#attributes_cfg)*
-            #[allow(non_snake_case)]
-            unsafe extern "system" fn #dispatch(context: *mut ::core::ffi::c_void, frame: *mut ::core::ffi::c_void, result: *mut ::core::ffi::c_void) {
-                unsafe { #descriptor.dispatch(context, frame, result, #entry); }
+            ::unchained_macros_core::Resolver {
+                name: concat!(stringify!(#class), "__", #member, "__exec"),
+                implementation: unsafe { ::unchained_macros_kismet::KismetExecResolver::new(
+                    #owner, #member, &[#(#parameters),*], #result_parameter,
+                ) },
+                filter: #filter,
             }
+        };
 
+        #(#attributes_cfg)*
+        #[allow(non_upper_case_globals)]
+        static #binding: ::unchained_macros_core::FunctionBinding<#backend> = {
+            ::unchained_macros_core::__private::inventory::submit! {
+                &#binding as &dyn ::unchained_macros_core::__private::FunctionInfo
+            }
+            ::unchained_macros_core::FunctionBinding::new(concat!(stringify!(#class), "::", #member, " [exec]"), &#resolver)
+        };
+        #(#attributes_cfg)*
+        #[allow(non_upper_case_globals)]
+        static #descriptor: #listener_type =
+            unsafe { ::unchained_macros_kismet::DummyExecTarget::new(&#binding, #dispatch) };
+        #(#attributes_cfg)*
+        #[allow(non_snake_case)]
+        unsafe fn #entry(inputs: ::unchained_macros_kismet::observation::Inputs<'_>) {
+            use ::unchained_macros_core::SupportsEntry as _;
+            #descriptor.observe_entry(|callback| unsafe { callback(#(#arguments),*) });
+        }
+
+        #(#attributes_cfg)*
+        #[allow(non_snake_case)]
+        unsafe extern "system" fn #dispatch(context: *mut ::core::ffi::c_void, frame: *mut ::core::ffi::c_void, result: *mut ::core::ffi::c_void) {
+            unsafe { #descriptor.dispatch(context, frame, result, #entry); }
+        }
+    });
+    Ok(())
+}
+
+fn value_type(ty: &Type) -> syn::Result<&Type> {
+    if let Type::Reference(reference) = ty {
+        if reference.mutability.is_some() || reference.lifetime.is_some() {
+            return Err(syn::Error::new_spanned(
+                ty,
+                "exec observations require immutable call-scoped borrows",
+            ));
+        }
+
+        Ok(&reference.elem)
+    } else {
+        Ok(ty)
+    }
+}
+
+fn parameter(ty: &Type) -> syn::Result<Tokens> {
+    let kind = match ty {
+        Type::Ptr(pointer) if matches!(&*pointer.elem, Type::Path(path) if path.path.segments.last().unwrap().ident == "UObject") => {
+            "ObjectProperty"
+        }
+
+        Type::Path(path) => match path.path.segments.last().unwrap().ident.to_string().as_str() {
+            "bool" => "BoolProperty",
+            "u8" => "ByteProperty",
+            "i32" => "IntProperty",
+            "f32" => "FloatProperty",
+            "FString" => "StrProperty",
+            "FText" => "TextProperty",
+            "FLinearColor" => "StructProperty:LinearColor",
+            _ => return Err(syn::Error::new_spanned(ty, "unsupported exec observation type")),
         },
-    ))
+
+        _ => return Err(syn::Error::new_spanned(ty, "unsupported exec observation type")),
+    };
+
+    Ok(quote!(::unchained_macros_kismet::schema::Parameter {
+        kind: #kind, size: ::core::mem::size_of::<#ty>(),
+    }))
 }
 
 #[cfg(test)]
@@ -255,68 +248,38 @@ mod tests {
         )
         .unwrap();
 
-        let file = syn::parse2::<syn::File>(output).unwrap();
-
-        let syn::Item::Const(scope) = &file.items[0] else {
-            panic!("expected isolated helpers")
+        let scope: syn::ItemConst = syn::parse2(output).unwrap();
+        let assert_guard = |attrs: &[syn::Attribute], feature: &str| {
+            let mut guards = cfg_attributes(attrs);
+            let guard = guards.next().expect("missing cfg guard");
+            assert_eq!(
+                quote!(#guard).to_string(),
+                quote!(#[cfg(feature = #feature)]).to_string()
+            );
+            assert!(guards.next().is_none());
         };
-
-        assert_eq!(cfg_attributes(&scope.attrs).count(), 1);
+        assert_guard(&scope.attrs, "outer");
 
         let syn::Expr::Block(block) = &*scope.expr else {
             panic!("expected block")
         };
 
         for statement in &block.block.stmts {
-            if let syn::Stmt::Macro(item) = statement {
-                assert_eq!(cfg_attributes(&item.attrs).count(), 1);
-
-                continue;
-            }
-
-            let syn::Stmt::Item(item) = statement else {
-                panic!("expected item")
-            };
-
-            let attributes = match item {
-                syn::Item::Static(item) => &item.attrs,
-                syn::Item::Fn(item) => &item.attrs,
-                syn::Item::Impl(item) => &item.attrs,
-                syn::Item::Macro(item) => &item.attrs,
-                _ => panic!("unexpected generated item"),
-            };
-
-            if matches!(item, syn::Item::Impl(_))
-                && attributes.iter().any(|attribute| {
-                    attribute
-                        .path()
-                        .segments
-                        .last()
-                        .is_some_and(|segment| segment.ident == "runtime_bindings")
-                })
-            {
-                let syn::Item::Impl(implementation) = item else {
-                    unreachable!()
-                };
-
-                assert_eq!(cfg_attributes(&implementation.attrs).count(), 1);
-
-                for associated in &implementation.items {
-                    if let syn::ImplItem::Fn(raw) = associated {
-                        assert_eq!(cfg_attributes(&raw.attrs).count(), 1);
-                        continue;
+            match statement {
+                syn::Stmt::Item(syn::Item::Static(item)) => assert_guard(&item.attrs, "inner"),
+                syn::Stmt::Item(syn::Item::Fn(item)) => assert_guard(&item.attrs, "inner"),
+                syn::Stmt::Item(syn::Item::Impl(item)) => {
+                    assert_guard(&item.attrs, "outer");
+                    for associated in &item.items {
+                        match associated {
+                            syn::ImplItem::Fn(wrapper) => assert_guard(&wrapper.attrs, "inner"),
+                            syn::ImplItem::Const(marker) => assert_guard(&marker.attrs, "inner"),
+                            _ => panic!("unexpected associated item"),
+                        }
                     }
-                    let syn::ImplItem::Const(item) = associated else {
-                        panic!("expected dummy metadata")
-                    };
-
-                    assert_eq!(cfg_attributes(&item.attrs).count(), 1);
                 }
-
-                continue;
+                _ => panic!("unexpected helper"),
             }
-
-            assert_eq!(cfg_attributes(attributes).count(), 1);
         }
     }
 
