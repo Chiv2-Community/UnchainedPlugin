@@ -4,7 +4,8 @@ use crate::{
     BindingTarget, DummyDispatch, ExecEnvironment, FunctionMetadata, KismetReflectionResolver, Reflection,
     VirtualMethod,
 };
-use std::collections::HashMap;
+use std::collections::{hash_map, BTreeMap, HashMap};
+use unchained_macros_core::{FunctionBinding, Selector};
 
 /// Game-thread reflection adapter and executable environment.
 pub struct KismetContext {
@@ -40,77 +41,75 @@ impl KismetContext {
     /// Discovery requires the configured module to be the process executable.
     /// # Safety
     /// Run on the game thread with native callers quiescent, after reflection is ready.
-    pub unsafe fn initialize_reflected_bindings<S: unchained_macros_core::Selector>(
-        &mut self,
-        selector: S,
-    ) -> Result<(), String> {
+    pub unsafe fn initialize_reflected_bindings<S: Selector>(&mut self, selector: S) -> Result<(), String> {
         use unchained_macros_core::{initialize_selected_bindings, selected_bindings_for};
         let bindings: Vec<_> = selected_bindings_for::<KismetReflectionResolver<S>>(selector).collect();
+        unsafe { self.prepare_discovery(&bindings)? };
+        let result = unsafe { initialize_selected_bindings(self, bindings) };
+        self.prepared_functions.clear();
+        result
+    }
+
+    unsafe fn prepare_discovery<S: Selector>(
+        &mut self,
+        bindings: &[&FunctionBinding<KismetReflectionResolver<S>>],
+    ) -> Result<(), String> {
+        let mut pending = bindings
+            .iter()
+            .copied()
+            .filter(|binding| {
+                let resolver = &binding.resolver.implementation;
+                resolver.address.get().is_none()
+                    && matches!(resolver.target, BindingTarget::Sender | BindingTarget::Discover(_))
+            })
+            .peekable();
+        let Some(&first) = pending.peek() else { return Ok(()) };
         let mut functions = HashMap::new();
-        let mut thunks = std::collections::BTreeMap::new();
-        let mut image = None;
-        let mut senders = std::collections::BTreeMap::new();
-        for binding in &bindings {
+        let mut receiver_thunks = BTreeMap::new();
+        let mut senders = BTreeMap::new();
+        for binding in pending {
             let resolver = &binding.resolver.implementation;
-            if resolver.address.get().is_some() {
-                continue;
-            }
-            match resolver.target {
-                BindingTarget::Sender => {
-                    if senders
-                        .insert(resolver.member, resolver.owner)
-                        .is_some_and(|owner| owner != resolver.owner)
-                    {
-                        return Err(binding.format_error("RPC sender name is shared by multiple reflected classes"));
-                    }
-                }
-                BindingTarget::Discover(_) => (),
-                _ => continue,
-            }
             let metadata = match functions.entry((resolver.owner, resolver.member)) {
-                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-                std::collections::hash_map::Entry::Vacant(entry) => *entry.insert(
+                hash_map::Entry::Occupied(entry) => *entry.get(),
+                hash_map::Entry::Vacant(entry) => *entry.insert(
                     unsafe { resolver.metadata(self) }
                         .map_err(|e| binding.format_error(e))?
                         .0,
                 ),
             };
-            let image = match &mut image {
-                Some(image) => image,
-                None => image
-                    .insert(read_discovery_image(self.environment.module_base).map_err(|e| binding.format_error(e))?),
-            };
-            let thunk = metadata.exec_thunk;
-            if matches!(resolver.target, BindingTarget::Discover(_)) {
-                if let std::collections::btree_map::Entry::Vacant(entry) = thunks.entry(thunk) {
-                    let address = unsafe { self.resolve_thunk_address(thunk, image.base_address) }
-                        .map_err(|e| binding.format_error(e))?;
-                    entry.insert(address);
+            if matches!(resolver.target, BindingTarget::Sender) {
+                if senders
+                    .insert(resolver.member, resolver.owner)
+                    .is_some_and(|owner| owner != resolver.owner)
+                {
+                    return Err(binding.format_error("RPC sender name is shared by multiple reflected classes"));
                 }
+            } else {
+                receiver_thunks.entry(metadata.exec_thunk).or_insert(binding);
             }
         }
-        if let Some(image) = image {
-            let senders = senders.into_keys().collect();
-            let (slots, offsets) = patternsleuth::resolvers::eval(&image, |ctx| {
-                Box::pin(async {
-                    (
-                        rpc::resolve_thunks(ctx, thunks).await,
-                        rpc::sender_offsets(ctx, &senders).await,
-                    )
+        let image = read_discovery_image(self.environment.module_base).map_err(|e| first.format_error(e))?;
+        if !receiver_thunks.is_empty() {
+            let thunks = receiver_thunks
+                .into_iter()
+                .map(|(thunk, binding)| {
+                    let address = unsafe { self.resolve_thunk_address(thunk, image.base_address) }
+                        .map_err(|e| binding.format_error(e))?;
+                    Ok::<_, String>((thunk, address))
                 })
-            });
-            self.receiver_slots = slots;
-            self.sender_offsets = offsets.unwrap_or_else(|error| {
-                senders
-                    .into_iter()
-                    .map(|member| (member, Err(error.to_string())))
-                    .collect()
-            });
+                .collect::<Result<_, _>>()?;
+            self.receiver_slots =
+                patternsleuth::resolvers::eval(&image, |ctx| Box::pin(rpc::resolve_thunks(ctx, thunks)));
+        }
+        if !senders.is_empty() {
+            self.sender_offsets = unsafe {
+                self.reflection
+                    .rpc_sender_offsets(&image, self.environment.module_base, &senders)
+            }
+            .unwrap_or_else(|error| senders.into_keys().map(|member| (member, Err(error.clone()))).collect());
         }
         self.prepared_functions = functions;
-        let result = unsafe { initialize_selected_bindings(self, bindings) };
-        self.prepared_functions.clear();
-        result
+        Ok(())
     }
 
     pub(super) unsafe fn sender_address(&self, member: &str) -> Result<usize, String> {
@@ -172,7 +171,6 @@ impl KismetContext {
         method: VirtualMethod,
         with_validation: bool,
     ) -> Result<usize, String> {
-        let env = self.environment;
         let slots = self
             .receiver_slots
             .get(&thunk)
@@ -201,7 +199,7 @@ impl KismetContext {
             }
         };
         let target = unsafe { self.reflection.default_object_slot(owner, slot)? };
-        unsafe { env.verify_vtable_target(target)? };
+        unsafe { self.environment.verify_vtable_target(target)? };
         Ok(target)
     }
 }
