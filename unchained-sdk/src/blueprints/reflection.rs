@@ -27,6 +27,18 @@ unsafe fn find(owner: &str, member: &str) -> Result<*const UFunction, String> {
         .ok_or_else(|| format!("Function {owner}::{member} was not found"))
 }
 
+unsafe fn default_object_vtable(owner: &str) -> Result<*const usize, String> {
+    let object = unsafe { UClass::GetDefaultObject(class(owner)?, false) };
+    if object.is_null() {
+        return Err(format!("No default object for {owner}"));
+    }
+    let vtable = unsafe { object.cast::<*const usize>().read() };
+    if vtable.is_null() {
+        return Err(format!("Null vtable for {owner}"));
+    }
+    Ok(vtable)
+}
+
 unsafe fn metadata(function: *const UFunction) -> FunctionMetadata {
     let flags = unsafe { &(*function).function_flags };
     let directions =
@@ -61,13 +73,9 @@ unsafe impl Reflection for EngineReflection {
         module_base: usize,
         members: &std::collections::BTreeMap<&'static str, &'static str>,
     ) -> Result<unchained_macros_kismet::rpc::RpcSenderOffsets, String> {
-        let object = unsafe { UClass::GetDefaultObject(class("/Script/CoreUObject.Object")?, false) };
-        if object.is_null() {
-            return Err("No UObject default object for ProcessEvent slot verification".into());
-        }
-        let uobject_vtable = unsafe { object.cast::<usize>().read() };
+        let uobject_vtable = unsafe { default_object_vtable("/Script/CoreUObject.Object")? };
         // Disassembly uses preferred image addresses; vtable entries contain live pointers.
-        let uobject_vtable_image_address = image_address(uobject_vtable, module_base, image.base_address)?;
+        let uobject_vtable_image_address = image_address(uobject_vtable as usize, module_base, image.base_address)?;
         let find_function_checked = UObject::__UNCHAINED_TARGET_FindFunctionChecked
             .binding()
             .entry_address()
@@ -97,15 +105,10 @@ unsafe impl Reflection for EngineReflection {
     }
 
     unsafe fn default_object_slot(&self, owner: &str, slot: usize) -> Result<usize, String> {
-        let object = unsafe { UClass::GetDefaultObject(class(owner)?, false) };
-        if object.is_null() || slot % size_of::<usize>() != 0 {
-            return Err(format!("Invalid default object or vtable slot for {owner}"));
+        if slot % size_of::<usize>() != 0 {
+            return Err(format!("Unaligned vtable slot {slot:#x} for {owner}"));
         }
-        let table = unsafe { object.cast::<*const usize>().read() };
-        if table.is_null() {
-            return Err(format!("Null vtable for {owner}"));
-        }
-        Ok(unsafe { table.add(slot / size_of::<usize>()).read() })
+        Ok(unsafe { default_object_vtable(owner)?.byte_add(slot).read() })
     }
 
     unsafe fn find_exec_schema(&self, owner: &str, member: &str) -> Result<(FunctionMetadata, FunctionSchema), String> {
