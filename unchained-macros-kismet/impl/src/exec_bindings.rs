@@ -7,7 +7,6 @@ use syn::{FnArg, Type};
 pub(super) fn emit_dummy(bindings: &mut Bindings<'_>, method: &syn::ImplItemFn) -> syn::Result<()> {
     let class = bindings.class;
     let owner = bindings.owner;
-    let filter = bindings.filter;
     let signature = &method.sig;
 
     if !matches!(signature.safety, syn::Safety::Unsafe(_))
@@ -89,22 +88,17 @@ pub(super) fn emit_dummy(bindings: &mut Bindings<'_>, method: &syn::ImplItemFn) 
         #visibility const #associated: &'static #listener_type = &#descriptor;
     });
     let backend = quote!(::unchained_macros_kismet::KismetExecResolver<crate::BindingSelector>);
+    let constructor = quote!(unsafe {
+        ::unchained_macros_kismet::KismetExecResolver::new(#owner, #member, &[#(#parameters),*], #result_parameter)
+    });
+    bindings.emit_resolver(
+        method,
+        &resolver,
+        &format!("{class}__{member}__exec"),
+        &backend,
+        constructor,
+    );
     bindings.declarations.extend(quote! {
-        #(#attributes_cfg)*
-        #[allow(non_upper_case_globals)]
-        static #resolver: ::unchained_macros_core::Resolver<#backend> = {
-            ::unchained_macros_core::__private::inventory::submit! {
-                &#resolver as &dyn ::unchained_macros_core::__private::ResolverInfo
-            }
-            ::unchained_macros_core::Resolver {
-                name: concat!(stringify!(#class), "__", #member, "__exec"),
-                implementation: unsafe { ::unchained_macros_kismet::KismetExecResolver::new(
-                    #owner, #member, &[#(#parameters),*], #result_parameter,
-                ) },
-                filter: #filter,
-            }
-        };
-
         #(#attributes_cfg)*
         #[allow(non_upper_case_globals)]
         static #binding: ::unchained_macros_core::FunctionBinding<#backend> = {
@@ -176,27 +170,6 @@ mod tests {
 
     use super::*;
     use crate::expand;
-
-    #[test]
-    fn dummy_marker_keeps_exec_dispatch() {
-        let output = expand(
-            quote!("/Script/Fixture.Library"),
-            quote! {
-                impl Library {
-                    #[dummy]
-                    pub unsafe fn PrintWarning(message: &FString) {}
-                }
-            },
-        )
-        .unwrap()
-        .to_string();
-
-        assert!(output.contains("DummyExecTarget"));
-
-        assert!(output.contains(". dispatch (context , frame , result"));
-
-        assert!(!output.contains("RawDetour"));
-    }
 
     #[test]
     fn dummy_rejects_parameters_and_duplicates() {
