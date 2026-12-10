@@ -37,9 +37,7 @@ impl MethodAttributes {
                 if dummy {
                     return Err(Error::new_spanned(attr, "duplicate #[dummy]"));
                 }
-                if !matches!(attr.meta, Meta::Path(_)) {
-                    return Err(Error::new_spanned(attr, "#[dummy] takes no parameters"));
-                }
+                attr.meta.require_path_only()?;
                 dummy = true;
             } else if path.is_ident("kismet_virtual") {
                 if !matches!(resolution, NativeTargetResolution::DirectCall) {
