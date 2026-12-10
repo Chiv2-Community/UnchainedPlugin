@@ -241,7 +241,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
         let thunk = function.exec_thunk;
         let target = match self.target {
             BindingTarget::Exec => thunk.0,
-            BindingTarget::Sender => unsafe { context.sender_address(self.member)? },
+            BindingTarget::Sender => unsafe { context.find_rpc_sender_address(self.member)? },
             BindingTarget::Native => unsafe { context.environment.resolve_direct_call_target(thunk, arguments)? },
             BindingTarget::Explicit(slot) => {
                 let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
