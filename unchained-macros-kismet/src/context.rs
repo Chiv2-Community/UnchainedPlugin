@@ -113,7 +113,7 @@ impl KismetContext {
         Ok(())
     }
 
-    pub(super) unsafe fn sender_address(&self, member: &str) -> Result<usize, String> {
+    pub(super) unsafe fn find_rpc_sender_address(&self, member: &str) -> Result<usize, String> {
         let offset = self
             .sender_offsets
             .as_ref()
