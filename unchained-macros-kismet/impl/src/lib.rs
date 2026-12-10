@@ -219,9 +219,24 @@ impl Bindings<'_> {
         );
         let name = &method.sig.ident;
         let key = format!("{}__{name}", self.class);
+        let backend = quote!(::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>);
+        self.emit_resolver(&method, &resolver, &key, &backend, constructor);
+        method
+            .attrs
+            .push(syn::parse_quote!(#[bind_resolved_func(#backend, &#resolver)]));
+        self.items.push(ImplItem::Fn(method));
+    }
+
+    fn emit_resolver(
+        &mut self,
+        method: &ImplItemFn,
+        resolver: &Ident,
+        key: &str,
+        backend: &Tokens,
+        constructor: Tokens,
+    ) {
         let filter = self.filter;
         let guards = cfg_attributes(&method.attrs);
-        let backend = quote!(::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>);
         self.declarations.extend(quote! {
             #(#guards)*
             #[allow(non_upper_case_globals)]
@@ -232,10 +247,6 @@ impl Bindings<'_> {
                 ::unchained_macros_core::Resolver { name: #key, filter: #filter, implementation: #constructor }
             };
         });
-        method
-            .attrs
-            .push(syn::parse_quote!(#[bind_resolved_func(#backend, &#resolver)]));
-        self.items.push(ImplItem::Fn(method));
     }
 }
 
