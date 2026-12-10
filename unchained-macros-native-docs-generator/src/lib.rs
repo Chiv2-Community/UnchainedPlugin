@@ -187,16 +187,13 @@ fn configured_root(manifest: &Path, name: &str, default: &str, local: &toml::Val
         .to_string())
 }
 
-fn native_source(source: &str, roots: &BTreeMap<&str, String>) -> Result<Option<Source>> {
-    let Some(url) = source
-        .lines()
-        .take_while(|line| line.starts_with("//!"))
-        .find_map(|line| {
-            line.strip_prefix("//! Native source: <")?
-                .split_once('>')
-                .map(|pair| pair.0)
-        })
-    else {
+const SOURCE_PREFIX: &str = "Native source: <";
+
+fn native_source<'a>(
+    mut notes: impl Iterator<Item = &'a str>,
+    roots: &BTreeMap<&str, String>,
+) -> Result<Option<Source>> {
+    let Some(url) = notes.find_map(|line| line.strip_prefix(SOURCE_PREFIX)?.split_once('>').map(|(url, _)| url)) else {
         return Ok(None);
     };
 
@@ -207,9 +204,13 @@ fn native_source(source: &str, roots: &BTreeMap<&str, String>) -> Result<Option<
         .map(|parts| parts.collect::<Vec<_>>())
         .unwrap_or_default();
 
-    let key = match parts.as_slice() {
-        ["Chiv2-Community", "ArgonSDK", "blob" | "tree", _, ..] => "ARGON_SDK_SOURCE_LOCATION",
-        ["EpicGames", "UnrealEngine", "blob" | "tree", _, ..] => "UE_SOURCE_LOCATION",
+    let (key, path) = match (parsed.host_str(), parts.as_slice()) {
+        (Some("github.com"), ["Chiv2-Community", "ArgonSDK", "blob" | "tree", _, path @ ..]) => {
+            ("ARGON_SDK_SOURCE_LOCATION", path)
+        }
+        (Some("github.com"), ["EpicGames", "UnrealEngine", "blob" | "tree", _, path @ ..]) => {
+            ("UE_SOURCE_LOCATION", path)
+        }
         _ => {
             return Ok(Some(Source {
                 url: url.to_owned(),
@@ -218,14 +219,7 @@ fn native_source(source: &str, roots: &BTreeMap<&str, String>) -> Result<Option<
         }
     };
 
-    if parsed.host_str() != Some("github.com") {
-        return Ok(Some(Source {
-            url: url.to_owned(),
-            local: None,
-        }));
-    }
-
-    let relative = parts[4..].join("/");
+    let relative = path.join("/");
 
     let root = &roots[key];
 
@@ -539,7 +533,11 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
         // Syn skips the shebang text but keeps its newline when tokenizing.
         let source = &source[file.shebang.as_deref().map_or(0, str::len)..];
 
-        let file_source = native_source(source, &roots)?;
+        let module_notes = source
+            .lines()
+            .map_while(|line| line.strip_prefix("//!"))
+            .filter_map(|line| line.strip_prefix(' '));
+        let file_source = native_source(module_notes, &roots)?;
 
         for item in file.items {
             let native_type = match &item {
@@ -554,22 +552,15 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                 if attr(attrs, "runtime_bindings").is_some() {
                     let documentation = notes(attrs);
 
-                    let item_source = documentation
-                        .lines()
-                        .filter(|line| line.starts_with("Native source: <"))
-                        .map(|line| format!("//! {line}"))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-
                     types.push(NativeType {
                         name: name.to_string(),
                         label,
                         notes: documentation
                             .lines()
-                            .filter(|line| !line.starts_with("Native source: <"))
+                            .filter(|line| !line.starts_with(SOURCE_PREFIX))
                             .collect::<Vec<_>>()
                             .join("\n"),
-                        source: native_source(&item_source, &roots)?.or_else(|| file_source.clone()),
+                        source: native_source(documentation.lines(), &roots)?.or_else(|| file_source.clone()),
                     });
                 }
             }
