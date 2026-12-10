@@ -1,5 +1,5 @@
 //! Intersect callers of FindFunctionChecked, readers of an RPC's FName, and callers of the ProcessEvent slot.
-use binary_bloodhound::{BinaryMatcher, Control, FunctionEntry, HasAddress, ValueOrigin};
+use binary_bloodhound::{BinaryMatcher, HasAddress, ValueOrigin};
 use iced_x86::{Mnemonic, OpKind, Register};
 use patternsleuth::{
     image::Image,
@@ -10,13 +10,13 @@ use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Copy)]
 struct NamedSenderCandidate {
-    function: FunctionEntry,
+    function_entry: u64,
     rpc_name: &'static str,
 }
 
 impl HasAddress for NamedSenderCandidate {
     fn address(&self) -> u64 {
-        self.function.start
+        self.function_entry
     }
 }
 
@@ -31,7 +31,7 @@ pub(super) fn find_rpc_sender_rvas(
     eval(image, |ctx| {
         Box::pin(async move {
             let process_event_calls = BinaryMatcher::address(find_function_checked_image_address)
-                .callers()
+                .direct_callers()
                 .root_functions()
                 .disassemble()
                 .expand(|instructions| {
@@ -48,25 +48,11 @@ pub(super) fn find_rpc_sender_rvas(
                         .collect::<BTreeSet<_>>()
                         .into_iter()
                         .map(|rpc_name| NamedSenderCandidate {
-                            function: *instructions.parent().value,
+                            function_entry: instructions.parent().start,
                             rpc_name,
                         })
                         .collect()
                 })
-                // callers() includes tail jumps; require a reachable direct call inside the candidate.
-                .walk_disassembly(
-                    |candidate| *candidate.value,
-                    |candidate, op| {
-                        let bounds = candidate.function.start..candidate.function.end;
-                        if !bounds.contains(&op.ip()) || op.next_ip() > bounds.end {
-                            return Ok(Control::Break);
-                        }
-                        if op.is_call_near() && op.near_branch_target() == find_function_checked_image_address {
-                            return Ok(Control::Return(candidate));
-                        }
-                        Ok(Control::Continue(candidate))
-                    },
-                )
                 .vtable_calls()
                 .filter(|call| {
                     call.vptr_byte_offset == 0
@@ -84,7 +70,7 @@ pub(super) fn find_rpc_sender_rvas(
                 sender_entries_by_rpc
                     .entry(candidate.rpc_name)
                     .or_default()
-                    .insert(candidate.function.start);
+                    .insert(candidate.function_entry);
             }
             Ok(rpc_names_by_packed_fname
                 .into_values()
