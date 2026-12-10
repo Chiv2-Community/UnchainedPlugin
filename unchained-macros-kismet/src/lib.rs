@@ -301,25 +301,11 @@ mod tests {
         assert_eq!(function(num_parms, return_offset).arguments().unwrap(), arguments);
     }
 
-    #[test]
-    fn invalid_function_metadata_is_rejected() {
-        let mut info = function(1, 0);
-
-        info.is_native = false;
-
-        assert!(info.arguments().unwrap_err().contains("not native"));
-
-        info.is_native = true;
-
-        info.exec_thunk = LiveThunkAddress(0);
-
-        assert!(info.arguments().unwrap_err().contains("null"));
-
-        info.exec_thunk = LiveThunkAddress(1);
-
-        info.num_parms = 0;
-
-        assert!(info.arguments().unwrap_err().contains("parameter count"));
+    #[test_case::test_case(FunctionMetadata { is_native: false, ..function(1, 0) }, "not native"; "non-native function")]
+    #[test_case::test_case(FunctionMetadata { exec_thunk: LiveThunkAddress(0), ..function(1, 0) }, "null"; "missing exec thunk")]
+    #[test_case::test_case(function(0, 0), "parameter count"; "return without a parameter")]
+    fn invalid_function_metadata_is_rejected(info: FunctionMetadata, diagnostic: &str) {
+        assert!(info.arguments().unwrap_err().contains(diagnostic));
     }
 
     #[test]
