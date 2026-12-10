@@ -1,12 +1,18 @@
 //! Recognize `this->ProcessEvent(this->FindFunctionChecked(NAME_Member), params)` in UHT wrappers.
-use binary_bloodhound::{BinaryMatcher, InstructionSite, ValueOrigin, VtableCallTracker};
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, OpKind, Register};
+use binary_bloodhound::{BinaryMatcher, Control, FunctionEntry, InstructionSite, ValueOrigin, VtableCallTracker};
+use iced_x86::{FlowControl, Instruction, InstructionInfoFactory, OpKind, Register};
 use patternsleuth::{
     image::Image,
     resolvers::{ensure_one, eval, Result},
     MemoryTrait,
 };
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
+
+thread_local! {
+    // iced-x86 reuses its register and memory access buffers across instructions.
+    static INSTRUCTION_INFO: std::cell::RefCell<InstructionInfoFactory> =
+        std::cell::RefCell::new(InstructionInfoFactory::new());
+}
 
 pub(super) fn discover(
     image: &Image<'_>,
@@ -15,37 +21,32 @@ pub(super) fn discover(
     object_table: u64,
     process_event: u64,
 ) -> Result<HashMap<&'static str, std::result::Result<u64, String>>> {
-    let callers = BinaryMatcher::address(lookup).callers().root_functions();
-    let callers: BTreeSet<_> = eval(image, |ctx| Box::pin(callers.resolve(ctx)))?
-        .into_iter()
-        .map(|root| (root.start, root.end))
-        .collect();
-    let mut matches = HashMap::<_, Vec<_>>::new();
-    for (start, mut end) in callers {
-        // MSVC can split a single wrapper into contiguous chained unwind entries.
-        while image
-            .get_root_function(end)?
-            .is_some_and(|root| root.range.start == start)
-        {
-            end = image.get_function(end)?.expect("root has a function entry").range.end;
-        }
-        let bytes = image.memory.range(start..end)?;
-        let mut paths = vec![(start, VtableCallTracker::default(), None)];
-        let mut visited = HashSet::new();
-        let mut info = InstructionInfoFactory::new();
-        while let Some((ip, mut registers, mut found)) = paths.pop() {
-            if !(start..end).contains(&ip) {
-                continue;
-            }
-            let decoder = Decoder::with_ip(64, &bytes[(ip - start) as usize..], ip, DecoderOptions::NONE);
-            for op in decoder {
-                if op.is_invalid() || !visited.insert(op.ip()) {
-                    break;
+    let wrappers = BinaryMatcher::address(lookup)
+        .callers()
+        .root_functions()
+        .try_map(|root| contiguous_entry(image, *root.value))
+        .walk_disassembly(
+            |root| (root.start..root.end, VtableCallTracker::default(), None),
+            |(range, mut registers, mut found), op| {
+                if !range.contains(&op.ip()) || op.next_ip() > range.end {
+                    return Ok(Control::Break);
                 }
-                let this = registers.origin(Register::RCX) == Some(&ValueOrigin::EntryRegister(Register::RCX));
-                let argument = registers.origin(Register::RDX);
-                if this && op.is_call_near() && op.near_branch_target() == lookup {
-                    found = match argument {
+                // Do not follow a tail jump or decode data beyond a terminating instruction.
+                match op.flow_control() {
+                    FlowControl::UnconditionalBranch if !range.contains(&op.near_branch_target()) => {
+                        return Ok(Control::Break)
+                    }
+                    FlowControl::IndirectBranch
+                    | FlowControl::Interrupt
+                    | FlowControl::Exception
+                    | FlowControl::XbeginXabortXend => return Ok(Control::Break),
+                    _ => (),
+                }
+                if op.is_call_near()
+                    && op.near_branch_target() == lookup
+                    && registers.origin(Register::RCX) == Some(&ValueOrigin::EntryRegister(Register::RCX))
+                {
+                    found = match registers.origin(Register::RDX) {
                         Some(ValueOrigin::GlobalLoad { slot }) => image
                             .memory
                             .u64_le(slot.0)
@@ -56,31 +57,25 @@ pub(super) fn discover(
                     };
                 }
                 if let Some((member, site)) = found {
-                    // Read the slot on UObject: controller subclasses can override ProcessEvent.
-                    let target = dispatch_slot(&op, &registers, site)
+                    // Controller subclasses may override ProcessEvent. Verify its slot on UObject.
+                    let target = dispatch_slot(op, &registers, site)
                         .and_then(|slot| object_table.checked_add(slot))
                         .and_then(|entry| image.memory.u64_le(entry).ok());
                     if target == Some(process_event) {
-                        matches.entry(member).or_default().push(start);
-                        break;
+                        return Ok(Control::Return(member));
                     }
                 }
-                registers.observe(&op, &mut info);
-                match op.flow_control() {
-                    FlowControl::Next | FlowControl::Call | FlowControl::IndirectCall => (),
-                    FlowControl::ConditionalBranch => paths.push((op.near_branch_target(), registers.clone(), found)),
-                    FlowControl::UnconditionalBranch => {
-                        paths.push((op.near_branch_target(), registers, found));
-                        break;
-                    }
-                    _ => break,
-                }
-            }
-        }
+                INSTRUCTION_INFO.with_borrow_mut(|info| registers.observe(op, info));
+                Ok(Control::Continue((range, registers, found)))
+            },
+        );
+    let mut matches = HashMap::<_, Vec<_>>::new();
+    for wrapper in eval(image, |ctx| Box::pin(wrappers.resolve(ctx)))? {
+        matches.entry(*wrapper.value).or_default().push(wrapper.parent().start);
     }
     Ok(names
-        .into_values()
-        .map(|member| {
+        .values()
+        .map(|&member| {
             let offset = ensure_one(matches.remove(member).unwrap_or_default())
                 .map_err(|e| format!("RPC wrapper for {member}: {e}"))
                 .and_then(|start| {
@@ -91,6 +86,21 @@ pub(super) fn discover(
             (member, offset)
         })
         .collect())
+}
+
+/// MSVC can split one sender (e.g. ClientReceiveChat) into contiguous chained unwind entries.
+fn contiguous_entry(image: &Image<'_>, mut root: FunctionEntry) -> Result<FunctionEntry> {
+    while image
+        .get_root_function(root.end)?
+        .is_some_and(|next| next.range.start == root.start)
+    {
+        root.end = image
+            .get_function(root.end)?
+            .expect("root has a function entry")
+            .range
+            .end;
+    }
+    Ok(root)
 }
 
 /// Require the original receiver, the result of this exact lookup, and a primary-vtable call.
@@ -126,6 +136,7 @@ fn primary_table(origin: &ValueOrigin) -> bool {
 mod tests {
     use super::*;
 
+    use iced_x86::{Decoder, DecoderOptions};
     use test_case::test_case;
 
     const PASS_RESULT: &[u8] = &[0x48, 0x89, 0xc2]; // mov rdx, rax
