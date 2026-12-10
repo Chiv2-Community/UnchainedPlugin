@@ -66,19 +66,17 @@ impl ExecEnvironment {
     /// Validate an explicit slot in the UObject instance’s vtable against the first call
     /// after the final parameter step. Later calls may destroy wrapper temporaries.
     /// # Safety
-    /// Both addresses must belong to the live module, and the caller must independently verify
+    /// The thunk must belong to the live module, and the caller must independently verify
     /// which object instance the thunk uses in this build.
-    pub(super) unsafe fn verify_virtual(
+    pub(super) unsafe fn verify_explicit_slot(
         self,
         LiveThunkAddress(thunk): LiveThunkAddress,
-        target: usize,
         slot: usize,
     ) -> Result<(), String> {
         let code = unsafe { self.extent(thunk)? };
-        unsafe { self.verify_vtable_target(target)? };
         let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
-        let mut stepped = false;
-        let mut matched = None;
+        let mut expecting_dispatch = false;
+        let mut matches_slot = false;
         for op in Decoder::with_ip(64, bytes, thunk as u64, DecoderOptions::NONE) {
             if op.is_invalid() {
                 return Err("Invalid virtual exec instruction".into());
@@ -89,18 +87,17 @@ impl ExecEnvironment {
             if op.op0_kind() == OpKind::NearBranch64
                 && [self.frame_step, self.frame_step_explicit].contains(&(op.near_branch_target() as usize))
             {
-                stepped = true;
-                matched = None;
-            } else if stepped && matched.is_none() {
-                matched = Some(
-                    op.op0_kind() == OpKind::Memory
-                        && op.memory_base().is_gpr64()
-                        && op.memory_index() == Register::None
-                        && op.memory_displacement64() == slot as u64,
-                );
+                expecting_dispatch = true;
+                matches_slot = false;
+            } else if expecting_dispatch {
+                expecting_dispatch = false;
+                matches_slot = op.op0_kind() == OpKind::Memory
+                    && op.memory_base().is_gpr64()
+                    && op.memory_index() == Register::None
+                    && op.memory_displacement64() == slot as u64;
             }
         }
-        if matched == Some(true) {
+        if matches_slot {
             Ok(())
         } else {
             Err(format!("Virtual exec does not call expected slot {slot:#x}"))

@@ -247,9 +247,8 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             BindingTarget::Sender => unsafe { context.find_rpc_sender_address(self.member)? },
             BindingTarget::Native => unsafe { context.environment.resolve_direct_call_target(thunk, arguments)? },
             BindingTarget::Explicit(slot) => {
-                let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
-                unsafe { context.environment.verify_virtual(thunk, target, slot)? };
-                target
+                unsafe { context.environment.verify_explicit_slot(thunk, slot)? };
+                unsafe { context.vtable_method_address(self.owner, slot)? }
             }
             BindingTarget::Discover(method) => unsafe {
                 context.virtual_method_address(self.owner, thunk, method, matches!(self.rpc, Some((_, true))))?
