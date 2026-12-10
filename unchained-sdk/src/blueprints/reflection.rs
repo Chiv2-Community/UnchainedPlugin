@@ -65,27 +65,35 @@ unsafe impl Reflection for EngineReflection {
         if object.is_null() {
             return Err("No UObject default object for ProcessEvent slot verification".into());
         }
-        let table = unsafe { object.cast::<usize>().read() };
+        let uobject_vtable = unsafe { object.cast::<usize>().read() };
         // Disassembly uses preferred image addresses; vtable entries contain live pointers.
-        let table = image_address(table, module_base, image.base_address)?;
-        let lookup = UObject::__UNCHAINED_TARGET_FindFunctionChecked
+        let uobject_vtable_image_address = image_address(uobject_vtable, module_base, image.base_address)?;
+        let find_function_checked = UObject::__UNCHAINED_TARGET_FindFunctionChecked
             .binding()
             .entry_address()
             .ok_or("UObject::FindFunctionChecked is unbound")?;
-        let lookup = image_address(lookup.get(), module_base, image.base_address)?;
-        let process_event = UObject::__UNCHAINED_TARGET_ProcessEvent
+        let find_function_checked_image_address =
+            image_address(find_function_checked.get(), module_base, image.base_address)?;
+        let process_event_runtime_address = UObject::__UNCHAINED_TARGET_ProcessEvent
             .binding()
             .entry_address()
             .ok_or("UObject::ProcessEvent is unbound")?
             .get();
-        let mut names = std::collections::HashMap::new();
+        let mut rpc_names_by_packed_fname = std::collections::HashMap::new();
         for (&member, &owner) in members {
             let object = unsafe { &(*find(owner, member)?).ustruct.ufield.uobject };
             let name = object.uobject_base_utility.uobject_base.name_private;
-            let key = u64::from(name.comparison_index.value) | (u64::from(name.number) << 32);
-            names.insert(key, member);
+            let packed_fname = u64::from(name.comparison_index.value) | (u64::from(name.number) << 32);
+            rpc_names_by_packed_fname.insert(packed_fname, member);
         }
-        super::rpc_senders::discover(image, names, lookup, table, process_event as u64).map_err(|e| e.to_string())
+        super::rpc_senders::find_rpc_sender_rvas(
+            image,
+            rpc_names_by_packed_fname,
+            find_function_checked_image_address,
+            uobject_vtable_image_address,
+            process_event_runtime_address as u64,
+        )
+        .map_err(|e| e.to_string())
     }
 
     unsafe fn default_object_slot(&self, owner: &str, slot: usize) -> Result<usize, String> {
