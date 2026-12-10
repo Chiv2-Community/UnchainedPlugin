@@ -1,7 +1,11 @@
+#[path = "fixtures/exec_observation.rs"]
+mod fixture;
+use fixture::{static_function, OBSERVATION_ENVIRONMENT};
+
 pub type BindingSelector = ();
 use unchained_macros_core::AddressResolver;
 use unchained_macros_kismet::schema::*;
-use unchained_macros_kismet::{kismet_runtime_bindings, ExecEnvironment, FunctionMetadata, KismetContext, Reflection};
+use unchained_macros_kismet::{kismet_runtime_bindings, FunctionMetadata, KismetContext, LiveThunkAddress, Reflection};
 
 struct Library;
 
@@ -53,12 +57,7 @@ struct Fixture {
 
 unsafe impl Reflection for Fixture {
     unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
-        Ok(FunctionMetadata {
-            is_native: true,
-            exec_thunk: 123,
-            num_parms: 1,
-            return_value_offset: u16::MAX,
-        })
+        Ok(static_function(LiveThunkAddress(123), 1, u16::MAX))
     }
 
     unsafe fn find_exec_schema(&self, owner: &str, member: &str) -> Result<(FunctionMetadata, FunctionSchema), String> {
@@ -85,17 +84,7 @@ unsafe impl Reflection for Fixture {
 
 #[test]
 fn exec_resolver_uses_unique_wrapper_not_shared_dummy_body() {
-    let context = unsafe {
-        KismetContext::new(
-            Fixture { shared: false },
-            ExecEnvironment {
-                module_base: 1,
-                frame_step: 2,
-                frame_step_explicit: 3,
-                frame_code_offset: 0,
-            },
-        )
-    };
+    let context = unsafe { KismetContext::new(Fixture { shared: false }, OBSERVATION_ENVIRONMENT) };
 
     let resolver = unsafe {
         unchained_macros_kismet::KismetExecResolver::<()>::new(
@@ -114,17 +103,7 @@ fn exec_resolver_uses_unique_wrapper_not_shared_dummy_body() {
 
 #[test]
 fn ambiguous_exec_wrapper_is_rejected_before_attachment() {
-    let context = unsafe {
-        KismetContext::new(
-            Fixture { shared: true },
-            ExecEnvironment {
-                module_base: 1,
-                frame_step: 2,
-                frame_step_explicit: 3,
-                frame_code_offset: 0,
-            },
-        )
-    };
+    let context = unsafe { KismetContext::new(Fixture { shared: true }, OBSERVATION_ENVIRONMENT) };
 
     let resolver = unsafe {
         unchained_macros_kismet::KismetExecResolver::<()>::new(
@@ -188,12 +167,11 @@ struct NoArgsReflection;
 
 unsafe impl Reflection for NoArgsReflection {
     unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
-        Ok(FunctionMetadata {
-            is_native: true,
-            exec_thunk: noargs_original as *const () as usize,
-            num_parms: 0,
-            return_value_offset: u16::MAX,
-        })
+        Ok(static_function(
+            LiveThunkAddress(noargs_original as *const () as usize),
+            0,
+            u16::MAX,
+        ))
     }
 
     unsafe fn find_exec_schema(&self, owner: &str, member: &str) -> Result<(FunctionMetadata, FunctionSchema), String> {
@@ -210,17 +188,7 @@ unsafe impl Reflection for NoArgsReflection {
 
 #[test]
 fn noargs_entry_observes_bounded_callback_reentry() {
-    let context = unsafe {
-        KismetContext::new(
-            NoArgsReflection,
-            ExecEnvironment {
-                module_base: 1,
-                frame_step: 2,
-                frame_step_explicit: 3,
-                frame_code_offset: 0,
-            },
-        )
-    };
+    let context = unsafe { KismetContext::new(NoArgsReflection, OBSERVATION_ENVIRONMENT) };
 
     let address = unsafe {
         Library::__UNCHAINED_EXEC_Library_NoArgs_RESOLVER

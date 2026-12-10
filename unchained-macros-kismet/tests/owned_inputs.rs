@@ -1,5 +1,9 @@
 //! Entry listeners borrow VM owners without taking or duplicating ownership.
 
+#[path = "fixtures/exec_observation.rs"]
+mod fixture;
+use fixture::{static_function, OBSERVATION_ENVIRONMENT};
+
 pub type BindingSelector = ();
 use std::{
     ffi::c_void,
@@ -12,7 +16,7 @@ use std::{
 
 use unchained_macros_core::AddressResolver;
 use unchained_macros_kismet::schema::*;
-use unchained_macros_kismet::{kismet_runtime_bindings, ExecEnvironment, FunctionMetadata, KismetContext, Reflection};
+use unchained_macros_kismet::{kismet_runtime_bindings, FunctionMetadata, KismetContext, LiveThunkAddress, Reflection};
 
 static STRING_DROPS: AtomicUsize = AtomicUsize::new(0);
 
@@ -97,12 +101,11 @@ struct Fixture;
 
 unsafe impl Reflection for Fixture {
     unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
-        Ok(FunctionMetadata {
-            is_native: true,
-            exec_thunk: original as *const () as usize,
-            num_parms: 2,
-            return_value_offset: u16::MAX,
-        })
+        Ok(static_function(
+            LiveThunkAddress(original as *const () as usize),
+            2,
+            u16::MAX,
+        ))
     }
 
     unsafe fn find_exec_schema(&self, owner: &str, member: &str) -> Result<(FunctionMetadata, FunctionSchema), String> {
@@ -136,18 +139,7 @@ unsafe impl Reflection for Fixture {
 
 #[test]
 fn entry_borrows_do_not_steal_retain_or_double_drop_vm_owners() {
-    let context = unsafe {
-        KismetContext::new(
-            Fixture,
-            ExecEnvironment {
-                module_base: 1,
-                frame_step: 2,
-                frame_step_explicit: 3,
-                frame_code_offset: 0,
-            },
-        )
-        .with_dummy_dispatch(adapter)
-    };
+    let context = unsafe { KismetContext::new(Fixture, OBSERVATION_ENVIRONMENT).with_dummy_dispatch(adapter) };
 
     let address = unsafe {
         Library::__UNCHAINED_EXEC_Library_Owners_RESOLVER

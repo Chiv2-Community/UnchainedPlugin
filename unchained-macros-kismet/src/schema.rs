@@ -147,7 +147,9 @@ mod tests {
         (
             crate::FunctionMetadata {
                 is_native: true,
-                exec_thunk: 1,
+                is_static: true,
+                network: crate::NetworkRole::Local,
+                exec_thunk: crate::LiveThunkAddress(1),
                 num_parms: 2,
                 return_value_offset: 8,
             },
@@ -252,7 +254,9 @@ mod tests {
         ] {
             let function = crate::FunctionMetadata {
                 is_native: true,
-                exec_thunk: 1,
+                is_static: true,
+                network: crate::NetworkRole::Local,
+                exec_thunk: crate::LiveThunkAddress(1),
                 num_parms: 1,
                 return_value_offset: 0,
             };
