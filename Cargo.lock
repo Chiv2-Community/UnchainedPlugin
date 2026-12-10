@@ -4296,6 +4296,7 @@ dependencies = [
 name = "unchained-macros-core"
 version = "0.1.0"
 dependencies = [
+ "iced-x86",
  "inventory",
  "log",
  "paste",

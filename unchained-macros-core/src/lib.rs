@@ -7,6 +7,7 @@ pub use unchained_macros_core_impl::{
 
 mod binding;
 mod detour;
+pub mod instruction_utls;
 mod listener;
 mod patch;
 mod registry;
