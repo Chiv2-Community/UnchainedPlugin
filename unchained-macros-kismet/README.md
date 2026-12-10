@@ -110,8 +110,8 @@ impl ATBLPlayerController {
 This generates `execServerSetPlatformOSSUniqueId` (VM ABI) and
 `ServerSetPlatformOSSUniqueId_Implementation` (detourable native ABI).
 The root name binds the native sender that calls `ProcessEvent`. During post-engine initialization,
-Kismet asks the host's `Reflection` adapter for the sender entries. The SDK identifies wrappers that
-pass the reflected name to `FindFunctionChecked` and its result to the receiver's `ProcessEvent`.
+Kismet asks the host's `Reflection` adapter for the sender entries. The SDK requires one function that loads the reflected
+name cache, calls `FindFunctionChecked`, and calls the receiver's `ProcessEvent` slot.
 Missing or ambiguous senders fail discovery. Calling `_Implementation` directly executes the body locally.
 Binding checks native instance/network flags, void
 return and argument count. The unsafe declaration supplies the native argument
