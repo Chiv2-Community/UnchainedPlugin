@@ -12,7 +12,9 @@ use std::{
 
 use unchained_macros_core::AddressResolver;
 use unchained_macros_kismet::schema::*;
-use unchained_macros_kismet::{kismet_runtime_bindings, ExecEnvironment, FunctionMetadata, KismetContext, Reflection};
+use unchained_macros_kismet::{
+    kismet_runtime_bindings, ExecEnvironment, FunctionMetadata, KismetContext, LiveThunkAddress, Reflection,
+};
 
 static STRING_DROPS: AtomicUsize = AtomicUsize::new(0);
 
@@ -99,7 +101,9 @@ unsafe impl Reflection for Fixture {
     unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
         Ok(FunctionMetadata {
             is_native: true,
-            exec_thunk: original as *const () as usize,
+            is_static: true,
+            network: unchained_macros_kismet::NetworkRole::Local,
+            exec_thunk: LiveThunkAddress(original as *const () as usize),
             num_parms: 2,
             return_value_offset: u16::MAX,
         })

@@ -7,7 +7,7 @@ use crate::Chivalry2::Engine::{EFunctionFlags, UClass, UObject};
 use crate::Chivalry2::Engine::{FProperty, UFunction};
 use std::ptr;
 use unchained_macros_kismet::schema::{FunctionSchema, PropertyKind, PropertyMetadata, PARM};
-use unchained_macros_kismet::{FunctionMetadata, Reflection};
+use unchained_macros_kismet::{FunctionMetadata, NetworkRole, Reflection};
 use widestring::U16CString;
 
 pub(crate) struct EngineReflection;
@@ -28,10 +28,22 @@ unsafe fn find(owner: &str, member: &str) -> Result<*const UFunction, String> {
 }
 
 unsafe fn metadata(function: *const UFunction) -> FunctionMetadata {
+    let flags = unsafe { &(*function).function_flags };
+    let directions =
+        EFunctionFlags::FUNC_NetServer | EFunctionFlags::FUNC_NetClient | EFunctionFlags::FUNC_NetMulticast;
     FunctionMetadata {
-        is_native: unsafe { (*function).function_flags.contains(EFunctionFlags::FUNC_Native) },
-        // Read storage directly; a null pointer must not become an invalid Rust fn value.
-        exec_thunk: unsafe { ptr::addr_of!((*function).func).cast::<usize>().read() },
+        is_native: flags.contains(EFunctionFlags::FUNC_Native),
+        is_static: flags.contains(EFunctionFlags::FUNC_Static),
+        network: if !flags.contains(EFunctionFlags::FUNC_Net) {
+            NetworkRole::Local
+        } else if (flags.bits() & directions.bits()).count_ones() == 1 {
+            NetworkRole::Rpc {
+                with_validation: flags.contains(EFunctionFlags::FUNC_NetValidate),
+            }
+        } else {
+            NetworkRole::InvalidDirection
+        },
+        exec_thunk: unsafe { (*function).func },
         num_parms: unsafe { (*function).num_parms },
         return_value_offset: unsafe { (*function).return_value_offset },
     }

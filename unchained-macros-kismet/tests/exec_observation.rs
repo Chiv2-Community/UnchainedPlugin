@@ -1,7 +1,9 @@
 pub type BindingSelector = ();
 use unchained_macros_core::AddressResolver;
 use unchained_macros_kismet::schema::*;
-use unchained_macros_kismet::{kismet_runtime_bindings, ExecEnvironment, FunctionMetadata, KismetContext, Reflection};
+use unchained_macros_kismet::{
+    kismet_runtime_bindings, ExecEnvironment, FunctionMetadata, KismetContext, LiveThunkAddress, Reflection,
+};
 
 struct Library;
 
@@ -55,7 +57,9 @@ unsafe impl Reflection for Fixture {
     unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
         Ok(FunctionMetadata {
             is_native: true,
-            exec_thunk: 123,
+            is_static: true,
+            network: unchained_macros_kismet::NetworkRole::Local,
+            exec_thunk: LiveThunkAddress(123),
             num_parms: 1,
             return_value_offset: u16::MAX,
         })
@@ -190,7 +194,9 @@ unsafe impl Reflection for NoArgsReflection {
     unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
         Ok(FunctionMetadata {
             is_native: true,
-            exec_thunk: noargs_original as *const () as usize,
+            is_static: true,
+            network: unchained_macros_kismet::NetworkRole::Local,
+            exec_thunk: LiveThunkAddress(noargs_original as *const () as usize),
             num_parms: 0,
             return_value_offset: u16::MAX,
         })

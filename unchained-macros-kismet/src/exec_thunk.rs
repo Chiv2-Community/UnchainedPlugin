@@ -1,6 +1,6 @@
-//! Bounded discovery of direct native callees in verified Unreal exec-thunk shapes.
-//! This is not ABI inference. Indirect dispatch and tail calls fail closed.
+//! Bounded analysis of native calls in reflected Unreal exec thunks.
 
+use crate::rpc::LiveThunkAddress;
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 use std::ops::Range;
 use windows::Win32::{
@@ -15,6 +15,187 @@ use windows::Win32::{
         Threading::GetCurrentProcess,
     },
 };
+
+/// Verified executable addresses and the host's FFrame layout.
+#[derive(Clone, Copy, Debug)]
+pub struct ExecEnvironment {
+    pub module_base: usize,
+    /// Native entries, never binding wrappers or detour trampolines.
+    pub frame_step: usize,
+    pub frame_step_explicit: usize,
+    pub frame_code_offset: usize,
+}
+
+impl ExecEnvironment {
+    /// Select the thunk parameter convention from the reflected argument count.
+    pub(super) unsafe fn resolve_direct_call_target(
+        self,
+        thunk: LiveThunkAddress,
+        arguments: u8,
+    ) -> Result<usize, String> {
+        if self.module_base == 0 || self.frame_step == 0 || self.frame_step_explicit == 0 {
+            return Err("Kismet executable environment contains a null address".into());
+        }
+
+        let parameters = if arguments == 0 {
+            ExecThunkParameters::NoArguments {
+                frame_code_offset: self.frame_code_offset,
+            }
+        } else {
+            ExecThunkParameters::Stepped
+        };
+
+        unsafe { self.decode_direct_call_target(thunk, parameters) }
+    }
+
+    /// Validate an explicit slot in the UObject instance’s vtable against the first call
+    /// after the final parameter step. Later calls may destroy wrapper temporaries.
+    /// # Safety
+    /// Both addresses must belong to the live module, and the caller must independently verify
+    /// which object instance the thunk uses in this build.
+    pub(super) unsafe fn verify_virtual(
+        self,
+        LiveThunkAddress(thunk): LiveThunkAddress,
+        target: usize,
+        slot: usize,
+    ) -> Result<(), String> {
+        let code = unsafe { self.extent(thunk)? };
+        unsafe { self.verify_vtable_target(target)? };
+        let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
+        let mut stepped = false;
+        let mut matched = None;
+        for op in Decoder::with_ip(64, bytes, thunk as u64, DecoderOptions::NONE) {
+            if op.is_invalid() {
+                return Err("Invalid virtual exec instruction".into());
+            }
+            if op.mnemonic() != Mnemonic::Call {
+                continue;
+            }
+            if op.op0_kind() == OpKind::NearBranch64
+                && [self.frame_step, self.frame_step_explicit].contains(&(op.near_branch_target() as usize))
+            {
+                stepped = true;
+                matched = None;
+            } else if stepped && matched.is_none() {
+                matched = Some(
+                    op.op0_kind() == OpKind::Memory
+                        && op.memory_base().is_gpr64()
+                        && op.memory_index() == Register::None
+                        && op.memory_displacement64() == slot as u64,
+                );
+            }
+        }
+        if matched == Some(true) {
+            Ok(())
+        } else {
+            Err(format!("Virtual exec does not call expected slot {slot:#x}"))
+        }
+    }
+
+    pub(super) unsafe fn executable_range(self, address: usize, end: usize) -> bool {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+
+        let read = unsafe {
+            VirtualQuery(
+                Some(address as *const _),
+                &mut info,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+
+        read != 0
+            && info.AllocationBase as usize == self.module_base
+            && info.State == MEM_COMMIT
+            && !info.Protect.contains(PAGE_GUARD)
+            && (info.Protect.0 & (PAGE_EXECUTE_READ.0 | PAGE_EXECUTE_READWRITE.0 | PAGE_EXECUTE_WRITECOPY.0)) != 0
+            && (info.BaseAddress as usize)
+                .checked_add(info.RegionSize)
+                .is_some_and(|limit| end <= limit)
+    }
+
+    pub(super) unsafe fn verify_vtable_target(self, target: usize) -> Result<(), String> {
+        let end = target.checked_add(1).ok_or("Vtable target address overflow")?;
+        if unsafe { self.executable_range(target, end) } {
+            Ok(())
+        } else {
+            Err("Vtable target is outside the game module's executable memory".into())
+        }
+    }
+
+    pub(super) unsafe fn extent(self, address: usize) -> Result<Range<usize>, String> {
+        let mut image = 0;
+
+        let Some(entry) = (unsafe { RtlLookupFunctionEntry(address as u64, &mut image, None).as_ref() }) else {
+            return Err("Code has no x64 unwind entry; leaf/no-op bodies are unsupported".into());
+        };
+
+        let start = image
+            .checked_add(u64::from(entry.BeginAddress))
+            .ok_or("Unwind address overflow")? as usize;
+
+        let end = image
+            .checked_add(u64::from(entry.EndAddress))
+            .ok_or("Unwind address overflow")? as usize;
+
+        if image as usize != self.module_base
+            || start != address
+            || end <= start
+            || !unsafe { self.executable_range(start, end) }
+        {
+            return Err("Address is not an executable function entry in the game module".into());
+        }
+
+        Ok(start..end)
+    }
+
+    /// Decode the direct call following parameter handling and return its live target address.
+    /// # Safety
+    /// The environment and thunk must belong to the live game module. The step addresses
+    /// and parameter convention must match the independently verified native declaration.
+    pub unsafe fn decode_direct_call_target(
+        self,
+        thunk: LiveThunkAddress,
+        parameters: ExecThunkParameters,
+    ) -> Result<usize, String> {
+        let mut module = MODULEINFO::default();
+
+        unsafe {
+            GetModuleInformation(
+                GetCurrentProcess(),
+                HMODULE(self.module_base as isize),
+                &mut module,
+                size_of::<MODULEINFO>() as u32,
+            )
+        }
+        .map_err(|error| error.to_string())?;
+
+        let end = self
+            .module_base
+            .checked_add(module.SizeOfImage as usize)
+            .ok_or("Module range overflow")?;
+
+        let range = unsafe { self.extent(thunk.0) }?;
+
+        if range.end > end {
+            return Err("Exec thunk exceeds the game module".into());
+        }
+
+        let bytes = unsafe { std::slice::from_raw_parts(range.start as *const u8, range.len()) };
+
+        let target = candidate(
+            bytes,
+            thunk,
+            self.frame_step,
+            self.frame_step_explicit,
+            self.module_base..end,
+            parameters,
+        )?;
+
+        unsafe { self.extent(target) }?;
+
+        Ok(target)
+    }
+}
 
 /// Parameter handling verified from the reflected UFunction metadata.
 #[derive(Clone, Copy)]
@@ -105,7 +286,7 @@ fn no_argument_advance(instructions: &[Instruction], offset: usize) -> Result<u6
 
 fn candidate(
     bytes: &[u8],
-    thunk: usize,
+    LiveThunkAddress(thunk): LiveThunkAddress,
     step: usize,
     explicit: usize,
     module: Range<usize>,
@@ -133,7 +314,7 @@ fn candidate(
 
         if instruction.mnemonic() == Mnemonic::Call {
             if instruction.op0_kind() != OpKind::NearBranch64 {
-                return Err("Indirect calls in exec thunks require an explicit receiver resolver".into());
+                return Err("Indirect calls in exec thunks require a resolver for the object instance".into());
             }
 
             let callee = instruction.near_branch_target() as usize;
@@ -174,138 +355,10 @@ fn candidate(
     target.ok_or_else(|| "No direct native body after parameter handling; inlined thunks are unsupported".into())
 }
 
-/// Validate an explicitly verified UObject-receiver slot against the first call
-/// after the final parameter step. Later calls may destroy wrapper temporaries.
-/// # Safety
-/// Both addresses must belong to the live module, and receiver provenance must
-/// be independently verified for this thunk and build.
-pub(crate) unsafe fn verify_virtual(
-    thunk: usize,
-    target: usize,
-    slot: usize,
-    env: crate::ExecEnvironment,
-) -> Result<(), String> {
-    let code = unsafe { extent(thunk, env.module_base)? };
-    unsafe { extent(target, env.module_base)? };
-    let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
-    let mut stepped = false;
-    let mut matched = None;
-    for op in Decoder::with_ip(64, bytes, thunk as u64, DecoderOptions::NONE) {
-        if op.is_invalid() {
-            return Err("Invalid virtual exec instruction".into());
-        }
-        if op.mnemonic() != Mnemonic::Call {
-            continue;
-        }
-        if op.op0_kind() == OpKind::NearBranch64
-            && [env.frame_step, env.frame_step_explicit].contains(&(op.near_branch_target() as usize))
-        {
-            stepped = true;
-            matched = None;
-        } else if stepped && matched.is_none() {
-            matched = Some(
-                op.op0_kind() == OpKind::Memory
-                    && op.memory_base().is_gpr64()
-                    && op.memory_index() == Register::None
-                    && op.memory_displacement64() == slot as u64,
-            );
-        }
-    }
-    if matched == Some(true) {
-        Ok(())
-    } else {
-        Err(format!("Virtual exec does not call expected slot {slot:#x}"))
-    }
-}
-
-unsafe fn executable_range(address: usize, end: usize) -> bool {
-    let mut info = MEMORY_BASIC_INFORMATION::default();
-
-    let read = unsafe {
-        VirtualQuery(
-            Some(address as *const _),
-            &mut info,
-            size_of::<MEMORY_BASIC_INFORMATION>(),
-        )
-    };
-
-    read != 0
-        && info.State == MEM_COMMIT
-        && !info.Protect.contains(PAGE_GUARD)
-        && (info.Protect.0 & (PAGE_EXECUTE_READ.0 | PAGE_EXECUTE_READWRITE.0 | PAGE_EXECUTE_WRITECOPY.0)) != 0
-        && (info.BaseAddress as usize)
-            .checked_add(info.RegionSize)
-            .is_some_and(|limit| end <= limit)
-}
-
-unsafe fn extent(address: usize, base: usize) -> Result<Range<usize>, String> {
-    let mut image = 0;
-
-    let entry = unsafe { RtlLookupFunctionEntry(address as u64, &mut image, None).as_ref() }
-        .ok_or("Code has no x64 unwind entry; leaf/no-op bodies are unsupported")?;
-
-    let start = image
-        .checked_add(u64::from(entry.BeginAddress))
-        .ok_or("Unwind address overflow")? as usize;
-
-    let end = image
-        .checked_add(u64::from(entry.EndAddress))
-        .ok_or("Unwind address overflow")? as usize;
-
-    if image as usize != base || start != address || end <= start || !unsafe { executable_range(start, end) } {
-        return Err("Address is not an executable function entry in the game module".into());
-    }
-
-    Ok(start..end)
-}
-
-/// # Safety
-/// `base` must identify the live game module; `step` and `explicit` must be its
-/// verified frame-step entry addresses, not Rust wrappers or trampolines.
-/// Only use with independently verified direct-call native declarations.
-/// `parameters` must match reflection metadata; a return value is not an argument.
-pub unsafe fn native_body(
-    thunk: usize,
-    base: usize,
-    step: usize,
-    explicit: usize,
-    parameters: ExecThunkParameters,
-) -> Result<usize, String> {
-    let mut module = MODULEINFO::default();
-
-    unsafe {
-        GetModuleInformation(
-            GetCurrentProcess(),
-            HMODULE(base as isize),
-            &mut module,
-            size_of::<MODULEINFO>() as u32,
-        )
-    }
-    .map_err(|error| error.to_string())?;
-
-    let end = base
-        .checked_add(module.SizeOfImage as usize)
-        .ok_or("Module range overflow")?;
-
-    let range = unsafe { extent(thunk, base) }?;
-
-    if range.end > end {
-        return Err("Exec thunk exceeds the game module".into());
-    }
-
-    let bytes = unsafe { std::slice::from_raw_parts(range.start as *const u8, range.len()) };
-
-    let target = candidate(bytes, thunk, step, explicit, base..end, parameters)?;
-
-    unsafe { extent(target, base) }?;
-
-    Ok(target)
-}
-
 #[cfg(test)]
 mod tests {
 
-    use super::{candidate, ExecThunkParameters};
+    use super::{candidate, ExecThunkParameters, LiveThunkAddress};
 
     fn call(bytes: &mut Vec<u8>, target: usize) {
         let next = 0x1000 + bytes.len() + 5;
@@ -332,7 +385,7 @@ mod tests {
         assert_eq!(
             candidate(
                 &bytes,
-                0x1000,
+                LiveThunkAddress(0x1000),
                 0x1100,
                 0x1200,
                 0x1000..0x2000,
@@ -367,7 +420,7 @@ mod tests {
     fn no_arguments(bytes: &[u8]) -> Result<usize, String> {
         candidate(
             bytes,
-            0x1000,
+            LiveThunkAddress(0x1000),
             0x1100,
             0x1200,
             0x1000..0x2000,
@@ -393,7 +446,7 @@ mod tests {
 
         assert!(candidate(
             &bytes,
-            0x1000,
+            LiveThunkAddress(0x1000),
             0x1100,
             0x1200,
             0x1000..0x2000,
@@ -403,7 +456,7 @@ mod tests {
 
         assert!(candidate(
             &bytes,
-            0x1000,
+            LiveThunkAddress(0x1000),
             0x1100,
             0x1200,
             0x1000..0x2000,
@@ -503,7 +556,15 @@ mod tests {
                 frame_code_offset: 0x20,
             },
         ] {
-            assert!(candidate(bytes, 0x1000, 0x1100, 0x1200, 0x1000..0x2000, parameters).is_err());
+            assert!(candidate(
+                bytes,
+                LiveThunkAddress(0x1000),
+                0x1100,
+                0x1200,
+                0x1000..0x2000,
+                parameters
+            )
+            .is_err());
         }
     }
 }

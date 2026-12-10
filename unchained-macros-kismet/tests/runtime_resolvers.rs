@@ -11,7 +11,9 @@ use std::{
 };
 
 use unchained_macros_core as bindings;
-use unchained_macros_kismet::{ExecEnvironment, FunctionMetadata, KismetContext, KismetReflectionResolver, Reflection};
+use unchained_macros_kismet::{
+    ExecEnvironment, FunctionMetadata, KismetContext, KismetReflectionResolver, LiveThunkAddress, Reflection,
+};
 
 static READY: AtomicBool = AtomicBool::new(false);
 
@@ -86,7 +88,9 @@ unsafe impl Reflection for FixtureReflection {
 
         Ok(FunctionMetadata {
             is_native: true,
-            exec_thunk,
+            is_static: true,
+            network: unchained_macros_kismet::NetworkRole::Local,
+            exec_thunk: LiveThunkAddress(exec_thunk),
             num_parms: 2,
             return_value_offset: 0,
         })
