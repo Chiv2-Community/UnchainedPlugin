@@ -3,15 +3,13 @@ mod fixture;
 use fixture::{static_function, OBSERVATION_ENVIRONMENT};
 
 pub type BindingSelector = ();
-use unchained_macros_core::{initialize_selected_bindings, AddressResolver};
+use unchained_macros_core::{initialize_selected_bindings, resolver_inventory_for, AddressResolver};
 use unchained_macros_kismet::schema::*;
 use unchained_macros_kismet::{kismet_runtime_bindings, FunctionMetadata, KismetContext, LiveThunkAddress, Reflection};
 
 struct Library;
 
 struct FString;
-
-struct FText;
 
 struct UObject;
 
@@ -22,9 +20,6 @@ include!("fixtures/exec_access.rs");
 impl Library {
     #[dummy]
     pub unsafe fn PrintWarning(message: &FString) {}
-
-    #[dummy]
-    pub unsafe fn PrintText(message: &FText) {}
 
     #[dummy]
     pub unsafe fn Predicate(context: *mut UObject, flag: std::primitive::bool) -> bool {}
@@ -54,6 +49,7 @@ unsafe impl Reflection for Fixture {
     }
 
     unsafe fn find_exec_schema(&self, owner: &str, member: &str) -> Result<(FunctionMetadata, FunctionSchema), String> {
+        assert_eq!((owner, member), ("/Script/Fixture.Library", "PrintWarning"));
         if self.shared {
             return Err("Shared exec wrappers".into());
         }
@@ -76,43 +72,16 @@ unsafe impl Reflection for Fixture {
 }
 
 #[test]
-fn exec_resolver_uses_unique_wrapper_not_shared_dummy_body() {
-    let context = unsafe { KismetContext::new(Fixture { shared: false }, OBSERVATION_ENVIRONMENT) };
-
-    let resolver = unsafe {
-        unchained_macros_kismet::KismetExecResolver::<()>::new(
-            "/Script/Fixture.Library",
-            "PrintWarning",
-            &[Parameter {
-                kind: "StrProperty",
-                size: std::mem::size_of::<FString>(),
-            }],
-            None,
-        )
-    };
-
-    assert_eq!(unsafe { resolver.resolve(&context) }.unwrap().get(), 123);
-}
-
-#[test]
-fn ambiguous_exec_wrapper_is_rejected_before_attachment() {
+fn exec_resolution_can_retry_after_an_ambiguous_wrapper() {
+    let resolver = resolver_inventory_for::<unchained_macros_kismet::KismetExecResolver>()
+        .find(|resolver| resolver.name == "Library__PrintWarning__exec")
+        .expect("PrintWarning must register an exec resolver");
     let context = unsafe { KismetContext::new(Fixture { shared: true }, OBSERVATION_ENVIRONMENT) };
-
-    let resolver = unsafe {
-        unchained_macros_kismet::KismetExecResolver::<()>::new(
-            "/Script/Fixture.Library",
-            "PrintWarning",
-            &[Parameter {
-                kind: "StrProperty",
-                size: std::mem::size_of::<FString>(),
-            }],
-            None,
-        )
-    };
-
-    assert!(unsafe { resolver.resolve(&context) }
+    assert!(unsafe { resolver.implementation.resolve(&context) }
         .unwrap_err()
         .contains("Shared exec wrappers"));
+    let context = unsafe { KismetContext::new(Fixture { shared: false }, OBSERVATION_ENVIRONMENT) };
+    assert_eq!(unsafe { resolver.implementation.resolve(&context) }.unwrap().get(), 123);
 }
 
 thread_local! {
