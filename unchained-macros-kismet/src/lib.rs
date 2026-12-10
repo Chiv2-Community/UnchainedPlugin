@@ -142,42 +142,45 @@ impl<S> KismetReflectionResolver<S> {
 
     fn validate(&self, function: &FunctionMetadata) -> Result<u8, String> {
         let arguments = function.arguments()?;
-        if let Some((arity, expected_validation)) = self.rpc {
-            if function.is_static {
-                return Err("Static native method. Remove #[kismet_rpc] and the self parameter.".into());
+        let Some((arity, expected_validation)) = self.rpc else {
+            if function.is_static
+                && matches!(
+                    self.target,
+                    BindingTarget::Discover(VirtualMethod::Implementation) | BindingTarget::Explicit(_)
+                )
+            {
+                return Err(
+                    "Static native method. Remove #[kismet_virtual] and declare it without a self parameter.".into(),
+                );
             }
-            let with_validation = match function.network {
-                NetworkRole::Local => return Err("Native instance method, not a network RPC. Remove #[kismet_rpc].".into()),
-                NetworkRole::InvalidDirection => return Err("Expected exactly one RPC direction. Use #[runtime_bindings] and #[bind_resolved_func] with a resolver for this function.".into()),
-                NetworkRole::Rpc { with_validation } => with_validation,
+            return Ok(arguments);
+        };
+
+        if function.is_static {
+            return Err("Static native method. Remove #[kismet_rpc] and the self parameter.".into());
+        }
+        let with_validation = match function.network {
+            NetworkRole::Local => return Err("Native instance method, not a network RPC. Remove #[kismet_rpc].".into()),
+            NetworkRole::InvalidDirection => return Err("Expected exactly one RPC direction. Use #[runtime_bindings] and #[bind_resolved_func] with a resolver for this function.".into()),
+            NetworkRole::Rpc { with_validation } => with_validation,
+        };
+        if expected_validation != with_validation {
+            let attribute = if with_validation {
+                "#[kismet_rpc(with_validation = true)]"
+            } else {
+                "#[kismet_rpc]"
             };
-            if expected_validation != with_validation {
-                let attribute = if with_validation {
-                    "#[kismet_rpc(with_validation = true)]"
-                } else {
-                    "#[kismet_rpc]"
-                };
-                return Err(format!(
-                    "RPC declaration disagrees with FUNC_NetValidate. Use {attribute}."
-                ));
-            }
-            if function.return_value_offset != u16::MAX {
-                return Err("Expected a void RPC; UFunction returns a value.".into());
-            }
-            if arity != usize::from(arguments) {
-                return Err(format!(
-                    "Declaration has {arity} arguments; UFunction has {arguments}. Correct the native parameter list."
-                ));
-            }
-        } else if function.is_static
-            && matches!(
-                self.target,
-                BindingTarget::Discover(VirtualMethod::Implementation) | BindingTarget::Explicit(_)
-            )
-        {
-            return Err(
-                "Static native method. Remove #[kismet_virtual] and declare it without a self parameter.".into(),
-            );
+            return Err(format!(
+                "RPC declaration disagrees with FUNC_NetValidate. Use {attribute}."
+            ));
+        }
+        if function.return_value_offset != u16::MAX {
+            return Err("Expected a void RPC; UFunction returns a value.".into());
+        }
+        if arity != usize::from(arguments) {
+            return Err(format!(
+                "Declaration has {arity} arguments; UFunction has {arguments}. Correct the native parameter list."
+            ));
         }
         Ok(arguments)
     }
@@ -279,7 +282,7 @@ pub use exec_thunk::{ExecEnvironment, ExecThunkParameters};
 mod tests {
 
     use super::*;
-    use std::{cell::Cell, rc::Rc};
+    use std::cell::RefCell;
     use unchained_macros_core::AddressResolver;
 
     fn function(num_parms: u8, return_value_offset: u16) -> FunctionMetadata {
@@ -308,21 +311,18 @@ mod tests {
         assert!(info.arguments().unwrap_err().contains(diagnostic));
     }
 
-    #[test]
-    fn rpc_metadata_is_checked_before_resolving_any_target() {
-        struct WrongArity;
-        unsafe impl Reflection for WrongArity {
-            unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
-                Ok(FunctionMetadata {
-                    network: NetworkRole::Rpc { with_validation: true },
-                    is_static: false,
-                    ..function(2, u16::MAX)
-                })
+    // Each reflection lookup consumes one response; unexpected lookups fail the test.
+    fn reflection_context(responses: Vec<Result<FunctionMetadata, String>>) -> KismetContext {
+        struct Fixture(RefCell<std::vec::IntoIter<Result<FunctionMetadata, String>>>);
+        unsafe impl Reflection for Fixture {
+            unsafe fn find_function(&self, owner: &str, member: &str) -> Result<FunctionMetadata, String> {
+                assert_eq!((owner, member), ("/Script/Fixture.Native", "Call"));
+                self.0.borrow_mut().next().expect("unexpected reflection lookup")
             }
         }
-        let context = unsafe {
+        unsafe {
             KismetContext::new(
-                WrongArity,
+                Fixture(RefCell::new(responses.into_iter())),
                 ExecEnvironment {
                     module_base: 0,
                     frame_step: 0,
@@ -330,78 +330,57 @@ mod tests {
                     frame_code_offset: 0,
                 },
             )
+        }
+    }
+
+    #[test]
+    fn rpc_metadata_is_checked_before_resolving_any_target() {
+        let metadata = FunctionMetadata {
+            network: NetworkRole::Rpc { with_validation: true },
+            is_static: false,
+            ..function(2, u16::MAX)
         };
         type Resolver = KismetReflectionResolver<()>;
         let class = "/Script/Fixture.Native";
         for binding in [
             Resolver::exec(class, "Call").with_rpc(3, true),
+            unsafe { Resolver::rpc_sender(class, "Call", 3, true) },
             unsafe { Resolver::discover_virtual(class, "Call") }.with_rpc(3, true),
             unsafe { Resolver::rpc_validator(class, "Call", 3) },
         ] {
+            let context = reflection_context(vec![Ok(metadata)]);
             assert!(unsafe { binding.resolve(&context) }
                 .unwrap_err()
                 .contains("3 arguments"));
         }
     }
 
-    struct MetadataReflection {
-        reads: Rc<Cell<usize>>,
-        ready: Rc<Cell<bool>>,
-    }
-
-    // SAFETY: Only copied invalid metadata is returned; tests reject it before decoding.
-    unsafe impl Reflection for MetadataReflection {
-        unsafe fn find_function(&self, owner: &str, member: &str) -> Result<FunctionMetadata, String> {
-            assert_eq!((owner, member), ("/Script/Fixture.Native", "Call"));
-
-            self.reads.set(self.reads.get() + 1);
-
-            if !self.ready.get() {
-                return Err("class not loaded".into());
-            }
-
+    #[test]
+    fn failed_lookup_and_metadata_validation_remain_retryable() {
+        unsafe extern "system" fn fixture_exec(
+            _: *mut std::ffi::c_void,
+            _: *mut std::ffi::c_void,
+            _: *mut std::ffi::c_void,
+        ) {
+        }
+        let entry = fixture_exec as *const () as usize;
+        let context = reflection_context(vec![
+            Err("class not loaded".into()),
             Ok(FunctionMetadata {
                 exec_thunk: LiveThunkAddress(0),
                 ..function(1, 0)
-            })
-        }
-    }
-
-    #[test]
-    fn failed_lookup_and_metadata_validation_remain_retryable() {
-        let reads = Rc::new(Cell::new(0));
-
-        let ready = Rc::new(Cell::new(false));
-
-        // An unusable environment ensures metadata errors never reach native decoding.
-        let context = unsafe {
-            KismetContext::new(
-                MetadataReflection {
-                    reads: reads.clone(),
-                    ready: ready.clone(),
-                },
-                ExecEnvironment {
-                    module_base: 0,
-                    frame_step: 0,
-                    frame_step_explicit: 0,
-                    frame_code_offset: 0,
-                },
-            )
-        };
-
-        let resolver = KismetReflectionResolver::<()>::new("/Script/Fixture.Native", "Call");
-
-        for expected in ["class not loaded", "class not loaded", "null", "null"] {
-            if reads.get() == 2 {
-                ready.set(true);
-            }
-
+            }),
+            Ok(FunctionMetadata {
+                exec_thunk: LiveThunkAddress(entry),
+                ..function(1, 0)
+            }),
+        ]);
+        let resolver = KismetReflectionResolver::<()>::exec("/Script/Fixture.Native", "Call");
+        for expected in ["class not loaded", "null"] {
             assert!(unsafe { resolver.resolve(&context) }.unwrap_err().contains(expected));
-
-            assert!(resolver.address.get().is_none());
         }
-
-        assert_eq!(reads.get(), 4);
+        assert_eq!(unsafe { resolver.resolve(&context) }.unwrap().get(), entry);
+        assert_eq!(unsafe { resolver.resolve(&context) }.unwrap().get(), entry);
     }
 
     #[test]
