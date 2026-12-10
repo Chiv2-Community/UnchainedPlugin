@@ -14,7 +14,7 @@ use std::{
     },
 };
 
-use unchained_macros_core::AddressResolver;
+use unchained_macros_core::initialize_selected_bindings;
 use unchained_macros_kismet::schema::*;
 use unchained_macros_kismet::{kismet_runtime_bindings, FunctionMetadata, KismetContext, LiveThunkAddress, Reflection};
 
@@ -50,7 +50,6 @@ include!("fixtures/exec_access.rs");
 
 impl Library {
     exec_access!(
-        __UNCHAINED_EXEC_Library_Owners_RESOLVER,
         __UNCHAINED_EXEC_Library_Owners_BINDING,
         __UNCHAINED_EXEC_Library_Owners_dispatch
     );
@@ -141,14 +140,7 @@ unsafe impl Reflection for Fixture {
 fn entry_borrows_do_not_steal_retain_or_double_drop_vm_owners() {
     let context = unsafe { KismetContext::new(Fixture, OBSERVATION_ENVIRONMENT).with_dummy_dispatch(adapter) };
 
-    let address = unsafe {
-        Library::__UNCHAINED_EXEC_Library_Owners_RESOLVER
-            .implementation
-            .resolve(&context)
-    }
-    .unwrap();
-
-    unsafe { Library::__UNCHAINED_EXEC_Library_Owners_BINDING.initialize_address(address) }.unwrap();
+    unsafe { initialize_selected_bindings(&context, [Library::__UNCHAINED_EXEC_Library_Owners_BINDING]) }.unwrap();
 
     unsafe {
         Library::__UNCHAINED_TARGET_Owners
