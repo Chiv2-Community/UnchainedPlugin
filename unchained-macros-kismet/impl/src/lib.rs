@@ -186,10 +186,7 @@ impl Bindings<'_> {
         }
         self.emit_exec(&method, member, &check);
         if dummy {
-            let (metadata, helpers) = exec_bindings::expand_method(self.owner, self.filter, self.class, &method)?;
-            self.items.extend(metadata);
-            self.declarations.extend(helpers);
-            return Ok(());
+            return exec_bindings::emit_dummy(self, &method);
         }
         let constructor = resolution.resolver(self.owner, member);
         self.emit_binding(method, quote!((#constructor)#check));
