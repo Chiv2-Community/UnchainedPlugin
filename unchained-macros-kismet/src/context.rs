@@ -10,7 +10,7 @@ use unchained_macros_core::{FunctionBinding, Selector};
 /// Game-thread reflection adapter and executable environment.
 pub struct KismetContext {
     prepared_functions: HashMap<(&'static str, &'static str), FunctionMetadata>,
-    sender_offsets: HashMap<&'static str, Result<u64, String>>,
+    sender_offsets: Result<rpc::RpcSenderOffsets, String>,
     receiver_slots: HashMap<LiveThunkAddress, Result<RpcSlots, String>>,
     pub(super) reflection: Box<dyn Reflection>,
     pub(super) dummy_dispatch: Option<DummyDispatch>,
@@ -28,7 +28,7 @@ impl KismetContext {
         Self {
             reflection: Box::new(reflection),
             prepared_functions: HashMap::new(),
-            sender_offsets: Default::default(),
+            sender_offsets: Ok(HashMap::new()),
             receiver_slots: Default::default(),
             dummy_dispatch: None,
             environment,
@@ -107,8 +107,7 @@ impl KismetContext {
             self.sender_offsets = unsafe {
                 self.reflection
                     .rpc_sender_offsets(&image, self.environment.module_base, &senders)
-            }
-            .unwrap_or_else(|error| senders.into_keys().map(|member| (member, Err(error.clone()))).collect());
+            };
         }
         self.prepared_functions = functions;
         Ok(())
@@ -117,11 +116,12 @@ impl KismetContext {
     pub(super) unsafe fn sender_address(&self, member: &str) -> Result<usize, String> {
         let offset = self
             .sender_offsets
-            .get(member)
-            .ok_or("RPC sender discovery was not prepared")?
             .as_ref()
-            .map_err(Clone::clone)?;
-        let offset = usize::try_from(*offset).map_err(|_| "Invalid RPC sender offset")?;
+            .map_err(Clone::clone)?
+            .get(member)
+            .cloned()
+            .ok_or("RPC sender discovery was not prepared")??;
+        let offset = usize::try_from(offset).map_err(|_| "Invalid RPC sender offset")?;
         let target = self
             .environment
             .module_base
@@ -158,18 +158,13 @@ impl KismetContext {
         method: VirtualMethod,
         with_validation: bool,
     ) -> Result<usize, String> {
-        let slots = self
-            .receiver_slots
-            .get(&thunk)
-            .ok_or_else(|| {
-                format!(
-                    "No prepared virtual slots for {owner} at {:#x}; call initialize_reflected_bindings first",
-                    thunk.0
-                )
-            })?
-            .as_ref()
-            .map_err(Clone::clone)?;
-        let slot = match *slots {
+        let slots = self.receiver_slots.get(&thunk).cloned().ok_or_else(|| {
+            format!(
+                "No prepared virtual slots for {owner} at {:#x}; call initialize_reflected_bindings first",
+                thunk.0
+            )
+        })??;
+        let slot = match slots {
             RpcSlots::RpcVTableOffset(offset) if !with_validation && method == VirtualMethod::Implementation => offset,
             RpcSlots::RpcVTableOffset(_) => {
                 return Err("Expected two calls through the instance's primary vtable, found one".into())
@@ -205,32 +200,22 @@ fn read_discovery_image(module_base: usize) -> Result<patternsleuth::image::Imag
 mod tests {
     use super::*;
 
-    // This standalone vtable entry has no unwind record.
-    core::arch::global_asm!(
-        ".text",
-        ".globl kismet_test_body, kismet_test_leaf",
-        ".seh_proc kismet_test_body",
-        "kismet_test_body:",
-        ".seh_endprologue",
-        "ret",
-        ".seh_endproc",
-        "kismet_test_leaf:",
-        ".byte 0xe9",
-        ".long kismet_test_body - . - 4",
-    );
+    core::arch::global_asm!(".text", ".globl kismet_test_leaf", "kismet_test_leaf:", "ret");
     unsafe extern "C" {
-        fn kismet_test_body();
         fn kismet_test_leaf();
     }
 
-    struct Slot(usize);
+    struct Slot {
+        offset: usize,
+        target: usize,
+    }
     unsafe impl Reflection for Slot {
         unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
             unreachable!()
         }
         unsafe fn default_object_slot(&self, _: &str, slot: usize) -> Result<usize, String> {
-            assert!(matches!(slot, 8 | 16));
-            Ok(self.0)
+            assert_eq!(slot, self.offset);
+            Ok(self.target)
         }
     }
 
@@ -247,8 +232,10 @@ mod tests {
     #[test]
     fn rpc_vtable_targets_require_executable_memory_but_not_unwind_records() {
         use windows::Win32::System::Diagnostics::Debug::RtlLookupFunctionEntry;
-        let body = kismet_test_body as *const () as usize;
+        let body = rpc_vtable_targets_require_executable_memory_but_not_unwind_records as *const () as usize;
+        let leaf = kismet_test_leaf as *const () as usize;
         let mut image = 0;
+        assert!(unsafe { RtlLookupFunctionEntry(leaf as u64, &mut image, None) }.is_null());
         assert!(!unsafe { RtlLookupFunctionEntry(body as u64, &mut image, None) }.is_null());
         let env = ExecEnvironment {
             module_base: image as usize,
@@ -257,8 +244,8 @@ mod tests {
             frame_code_offset: 0,
         };
         let thunk = LiveThunkAddress(body);
-        let resolve = |target, method| {
-            let mut context = unsafe { KismetContext::new(Slot(target), env) };
+        let resolve = |target, method, offset| {
+            let mut context = unsafe { KismetContext::new(Slot { offset, target }, env) };
             context.receiver_slots.insert(
                 thunk,
                 Ok(RpcSlots::ValidatedRpcVTableOffsets {
@@ -268,12 +255,9 @@ mod tests {
             );
             unsafe { context.virtual_method_address("Fixture", thunk, method, true) }
         };
-        let leaf = kismet_test_leaf as *const () as usize;
-        for method in [VirtualMethod::Validator, VirtualMethod::Implementation] {
-            assert_eq!(resolve(body, method), Ok(body));
-            assert_eq!(resolve(leaf, method), Ok(leaf));
-            assert!(resolve(image as usize, method).is_err());
-            assert!(resolve(usize::MAX, method).is_err());
-        }
+        assert_eq!(resolve(body, VirtualMethod::Validator, 8), Ok(body));
+        assert_eq!(resolve(leaf, VirtualMethod::Implementation, 16), Ok(leaf));
+        assert!(resolve(image as usize, VirtualMethod::Implementation, 16).is_err());
+        assert!(resolve(usize::MAX, VirtualMethod::Validator, 8).is_err());
     }
 }

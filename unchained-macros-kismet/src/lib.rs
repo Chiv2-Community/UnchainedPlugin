@@ -62,7 +62,7 @@ pub unsafe trait Reflection {
         _image: &patternsleuth::image::Image<'_>,
         _module_base: usize,
         _members: &std::collections::BTreeMap<&'static str, &'static str>,
-    ) -> Result<std::collections::HashMap<&'static str, Result<u64, String>>, String> {
+    ) -> Result<rpc::RpcSenderOffsets, String> {
         Err("Reflection adapter does not provide RPC senders".into())
     }
 

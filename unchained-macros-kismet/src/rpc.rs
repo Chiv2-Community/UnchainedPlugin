@@ -7,6 +7,9 @@ use binary_bloodhound::{BinaryMatcher, ValueOrigin, VtableCall};
 use iced_x86::Register;
 use patternsleuth::resolvers::AsyncContext;
 
+/// Image-relative sender entry or discovery error for each requested RPC name.
+pub type RpcSenderOffsets = std::collections::HashMap<&'static str, Result<u64, String>>;
+
 /// Address of a reflected exec thunk in the running game. May be zero before validation.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
