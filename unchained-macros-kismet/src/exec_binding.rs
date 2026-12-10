@@ -1,4 +1,4 @@
-use crate::{schema::Parameter, KismetContext, LiveThunkAddress};
+use crate::{schema::Parameter, KismetContext};
 use std::{
     num::NonZeroUsize,
     sync::{Mutex, OnceLock},
@@ -20,7 +20,7 @@ pub struct KismetExecResolver<S = ()> {
 }
 
 struct ResolvedExec {
-    thunk: LiveThunkAddress,
+    thunk: NonZeroUsize,
     properties: Box<[usize]>,
     observation_thread: u32,
     dispatch: Option<crate::DummyDispatch>,
@@ -92,7 +92,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
         let _guard = self.lock.lock().map_err(|_| "Exec resolver lock poisoned")?;
 
         if let Some(state) = self.resolved.get() {
-            return state.thunk.nonzero();
+            return Ok(state.thunk);
         }
 
         let thread = context.observation_thread;
@@ -112,7 +112,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
 
         self.resolved
             .set(ResolvedExec {
-                thunk: function.exec_thunk,
+                thunk: address,
                 properties: properties.into_boxed_slice(),
                 observation_thread: thread,
                 dispatch: context.dummy_dispatch,
