@@ -72,6 +72,7 @@ impl Detour {
         if !self.notes.is_empty() {
             docs.push_str(&format!("\n\n{}", self.notes));
         }
+        docs.push_str("\n\n");
         docs.push_str(appendix);
         docs
     }
@@ -396,7 +397,7 @@ impl RpcPipeline {
         for (member, (marker, notes)) in self.members.iter().zip(sections) {
             let target = format!("{}::{member}", self.owner);
             let source = self.source.as_ref();
-            let original = native_implementation(source, &target, false, watches, sources, None).or_else(|| {
+            let original = native_implementation(source, &target, watches, sources, None).or_else(|| {
                 let (root, header) = source?.local.as_ref()?;
                 sources.reflected_declaration(root, header, &target).ok().flatten()
             });
@@ -442,7 +443,6 @@ impl RpcPipeline {
 fn native_implementation(
     source: Option<&Source>,
     target: &str,
-    class: bool,
     watches: &mut BTreeSet<PathBuf>,
     sources: &mut cpp::SourceIndex,
     parameter_types: Option<&signature::BindingSignature>,
@@ -451,42 +451,30 @@ fn native_implementation(
 
     watches.insert(root.join(header));
 
-    if !class {
-        watches.insert(cpp::module_directory(&root.join(header), root));
-    }
-
-    if class {
-        sources.find_class(root, header, target).ok().flatten()
-    } else {
-        sources
-            .find_implementation_for_binding(root, header, target, parameter_types)
-            .ok()
-            .flatten()
-    }
+    watches.insert(cpp::module_directory(&root.join(header), root));
+    sources
+        .find_implementation_for_binding(root, header, target, parameter_types)
+        .ok()
+        .flatten()
 }
 
-fn append_native(
-    docs: &mut String,
+fn native_section(
     implementation: Option<&cpp::Implementation>,
     source: Option<&Source>,
     title: &str,
     name: &str,
-) -> Result<()> {
-    docs.push_str("\n\n");
-
+) -> Result<String> {
     if let Some(implementation) = implementation {
-        docs.push_str(&format!(
+        Ok(format!(
             "{title}: {}\n\n{}",
             linked(name, &file_link(&implementation.path, implementation.line)?),
             block("cpp", &implementation.code)
-        ));
+        ))
     } else if source.is_some_and(|source| source.local.is_none()) {
-        docs.push_str(CONFIGURATION_NOTE);
+        Ok(CONFIGURATION_NOTE.to_owned())
     } else {
-        docs.push_str(NO_CPP_SOURCES);
+        Ok(NO_CPP_SOURCES.to_owned())
     }
-
-    Ok(())
 }
 
 fn write_document(directory: &Path, key: &str, docs: &str, written: &mut BTreeSet<String>) -> Result<()> {
@@ -793,24 +781,18 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
     let mut written = BTreeSet::new();
 
     for native in types {
-        let mut docs = native.notes;
-
-        let implementation = native_implementation(
-            native.source.as_ref(),
-            &native.name,
-            true,
-            &mut watches,
-            &mut sources,
-            None,
-        );
-
-        append_native(
-            &mut docs,
+        let implementation = native.source.as_ref().and_then(|source| {
+            let (root, header) = source.local.as_ref()?;
+            watches.insert(root.join(header));
+            sources.find_class(root, header, &native.name).ok().flatten()
+        });
+        let section = native_section(
             implementation.as_ref(),
             native.source.as_ref(),
             &format!("Native {} definition", native.label),
             &native.name,
         )?;
+        let docs = format!("{}\n\n{section}", native.notes);
 
         write_document(
             &directory,
@@ -826,7 +808,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
         if let Some(pipeline) = rpc_docs.get(&binding.target) {
             write_document(&directory, &key, pipeline, &mut written)?;
             for detour in matching {
-                let docs = detour.render(&binding, None, &format!("\n\n{pipeline}"));
+                let docs = detour.render(&binding, None, pipeline);
                 write_document(&directory, &format!("detour-{}", detour.name), &docs, &mut written)?;
             }
             continue;
@@ -856,7 +838,6 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
             native_implementation(
                 binding.source.as_ref(),
                 &format!("{target}{}", binding.overload.as_deref().unwrap_or("")),
-                false,
                 &mut watches,
                 &mut sources,
                 binding.parameter_types.as_ref(),
@@ -874,14 +855,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                 }
             }
         }
-        let mut appendix = String::new();
-        append_native(
-            &mut appendix,
-            implementation.as_ref(),
-            binding.source.as_ref(),
-            title,
-            name,
-        )?;
+        let appendix = native_section(implementation.as_ref(), binding.source.as_ref(), title, name)?;
         let mut docs = format!(
             "Native binding to {}.\nResolved by {resolution}",
             linked(&binding.target, source_link)
@@ -899,6 +873,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
         if !binding.notes.is_empty() {
             docs.push_str(&format!("\n\n{}", binding.notes));
         }
+        docs.push_str("\n\n");
         docs.push_str(&appendix);
         write_document(&directory, &key, &docs, &mut written)?;
 
@@ -1141,13 +1116,8 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
 
     #[test]
     fn missing_source_links_do_not_request_local_configuration() {
-        let mut docs = String::new();
-
-        append_native(&mut docs, None, None, "Native implementation", "Native::Call").unwrap();
-
-        assert!(docs.ends_with(NO_CPP_SOURCES));
-
-        assert!(!docs.contains(CONFIGURATION_NOTE));
+        let section = native_section(None, None, "Native implementation", "Native::Call").unwrap();
+        assert_eq!(section, NO_CPP_SOURCES);
     }
 
     #[test]
