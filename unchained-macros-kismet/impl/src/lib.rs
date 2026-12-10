@@ -1,6 +1,7 @@
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
+use syn::ext::IdentExt;
 use syn::{Ident, ImplItem, ImplItemFn, ItemImpl, LitStr, Type};
 
 mod exec_bindings;
@@ -12,7 +13,7 @@ use method_attributes::MethodAttributes;
 #[proc_macro_attribute]
 pub fn kismet_runtime_bindings(args: TokenStream, item: TokenStream) -> TokenStream {
     expand(args.into(), item.into())
-        .unwrap_or_else(|error| error.to_compile_error())
+        .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
 
@@ -36,7 +37,8 @@ fn class_path(args: Tokens) -> syn::Result<(syn::LitStr, Tokens)> {
     })
     .parse2(args)?;
 
-    if !owner.value().starts_with("/Script/") || !owner.value().contains('.') || owner.value().contains('\0') {
+    let path = owner.value();
+    if !path.starts_with("/Script/") || !path.contains('.') || path.contains('\0') {
         return Err(syn::Error::new_spanned(
             owner,
             "expected a /Script/Package.Class path without NUL",
@@ -61,7 +63,7 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
 
     let class = &ty.path.segments.last().unwrap().ident;
 
-    let implementation_cfg: Vec<_> = cfg_attributes(&implementation.attrs).cloned().collect();
+    let implementation_cfg = cfg_attributes(&implementation.attrs);
 
     let mut bindings = Bindings {
         class,
@@ -148,7 +150,7 @@ struct Bindings<'a> {
 impl Bindings<'_> {
     fn expand_method(&mut self, mut method: ImplItemFn) -> syn::Result<()> {
         let MethodAttributes { rpc, dummy, resolution } = MethodAttributes::take(&mut method)?;
-        let name = method.sig.ident.to_string();
+        let name = method.sig.ident.unraw().to_string();
         let member = match resolution {
             NativeTargetResolution::DirectCall => &name,
             _ => name.strip_suffix("_Implementation").unwrap_or(&name),
@@ -170,10 +172,12 @@ impl Bindings<'_> {
                 quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::rpc_sender(#owner, #member, #arity, #validated) }),
                 &Tokens::new(),
             );
-            method.sig.ident = format_ident!("{member}_Implementation", span = proc_macro2::Span::mixed_site());
+            let root = &method.sig.ident;
+            let span = proc_macro2::Span::mixed_site().located_at(root.span());
+            method.sig.ident = format_ident!("{}_Implementation", root, span = span);
             if validated {
                 let mut validator = method.clone();
-                validator.sig.ident = format_ident!("{member}_Validate");
+                validator.sig.ident = format_ident!("{member}_Validate", span = span);
                 validator.sig.output = syn::parse_quote!(-> bool);
                 let constructor = quote!(unsafe {
                     ::unchained_macros_kismet::KismetReflectionResolver::rpc_validator(#owner, #member, #arity)
@@ -193,7 +197,7 @@ impl Bindings<'_> {
     }
 
     fn emit_exec(&mut self, method: &ImplItemFn, member: &str, check: &Tokens) {
-        let exec = format_ident!("exec{}", member);
+        let exec = format_ident!("exec{}", member, span = method.sig.ident.span());
         let owner = self.owner;
         let vis = &method.vis;
         let guards = cfg_attributes(&method.attrs);
@@ -252,6 +256,25 @@ mod tests {
         ] {
             assert!(rpc_arity(&signature).is_err());
         }
+    }
+
+    #[test]
+    fn raw_identifiers_bind_the_unescaped_engine_name() {
+        let output = expand(
+            quote!("/Script/Fixture.Controller"),
+            quote! {
+                impl Controller {
+                    #[kismet_rpc]
+                    unsafe fn r#type(self: *mut Self) {}
+                    #[dummy]
+                    unsafe fn r#match() {}
+                }
+            },
+        )
+        .unwrap()
+        .to_string();
+        assert!(output.contains("rpc_sender (\"/Script/Fixture.Controller\" , \"type\""));
+        assert!(output.contains("KismetExecResolver :: new (\"/Script/Fixture.Controller\" , \"match\""));
     }
 
     #[test]
