@@ -58,13 +58,26 @@ struct Detour {
     declaration: String,
 }
 
+struct NativeTarget<'a> {
+    name: &'a str,
+    title: &'a str,
+}
+
+struct ResolvedNativeTarget<'a> {
+    target: NativeTarget<'a>,
+    implementation: cpp::Implementation,
+}
+
 impl Binding {
-    fn native_targets(&self) -> impl Iterator<Item = (&str, &'static str)> {
-        std::iter::once((self.target.as_str(), "Native implementation")).chain(
-            self.rpc_implementation
-                .as_deref()
-                .map(|target| (target, "Related RPC implementation")),
-        )
+    fn native_targets(&self) -> impl Iterator<Item = NativeTarget<'_>> {
+        std::iter::once(NativeTarget {
+            name: &self.target,
+            title: "Native implementation",
+        })
+        .chain(self.rpc_implementation.as_deref().map(|name| NativeTarget {
+            name,
+            title: "Related RPC implementation",
+        }))
     }
 }
 
@@ -461,14 +474,12 @@ fn native_implementation(
         .flatten()
 }
 
-fn native_section(
-    implementation: Option<(cpp::Implementation, &str, &str)>,
-    source: Option<&Source>,
-) -> Result<String> {
-    if let Some((implementation, title, name)) = implementation {
+fn native_section(resolved: Option<ResolvedNativeTarget<'_>>, source: Option<&Source>) -> Result<String> {
+    if let Some(ResolvedNativeTarget { target, implementation }) = resolved {
         Ok(format!(
-            "{title}: {}\n\n{}",
-            linked(name, &file_link(&implementation.path, implementation.line)?),
+            "{}: {}\n\n{}",
+            target.title,
+            linked(target.name, &file_link(&implementation.path, implementation.line)?),
             block("cpp", &implementation.code)
         ))
     } else if source.is_some_and(|source| source.local.is_none()) {
@@ -719,8 +730,8 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
     for binding in &bindings {
         if let Some((root, header)) = binding.source.as_ref().and_then(|source| source.local.as_ref()) {
             // Unavailable roots/headers retain the usual unavailable-source footer.
-            for (target, _) in binding.native_targets() {
-                let _ = sources.plan_implementation(root, header, target);
+            for target in binding.native_targets() {
+                let _ = sources.plan_implementation(root, header, target.name);
             }
         }
     }
@@ -754,7 +765,13 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
         });
         let title = format!("Native {} definition", native.label);
         let section = native_section(
-            implementation.map(|definition| (definition, title.as_str(), native.name.as_str())),
+            implementation.map(|implementation| ResolvedNativeTarget {
+                target: NativeTarget {
+                    name: &native.name,
+                    title: &title,
+                },
+                implementation,
+            }),
             native.source.as_ref(),
         )?;
         let docs = format!("{}\n\n{section}", native.notes);
@@ -799,15 +816,15 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
             format!("`{}` (upstream resolver)", binding.resolver)
         };
 
-        let implementation = binding.native_targets().find_map(|(target, title)| {
+        let implementation = binding.native_targets().find_map(|target| {
             native_implementation(
                 binding.source.as_ref(),
-                &format!("{target}{}", binding.overload.as_deref().unwrap_or("")),
+                &format!("{}{}", target.name, binding.overload.as_deref().unwrap_or("")),
                 &mut watches,
                 &mut sources,
                 binding.parameter_types.as_ref(),
             )
-            .map(|definition| (definition, title, target))
+            .map(|implementation| ResolvedNativeTarget { target, implementation })
         });
         let appendix = native_section(implementation, binding.source.as_ref())?;
         let mut docs = format!(
