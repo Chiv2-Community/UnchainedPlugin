@@ -6,7 +6,6 @@
 use binary_bloodhound::{BinaryMatcher, ValueOrigin, VtableCall};
 use iced_x86::Register;
 use patternsleuth::resolvers::AsyncContext;
-use std::collections::{BTreeMap, HashMap};
 
 /// Address of a reflected exec thunk in the running game. May be zero before validation.
 #[repr(transparent)]
@@ -24,19 +23,7 @@ pub enum RpcSlots {
     ValidatedRpcVTableOffsets { validator: usize, implementation: usize },
 }
 
-/// Evaluate all unique thunks in one context; keep failures keyed to their live binding addresses.
-pub(crate) async fn resolve_thunks(
-    ctx: &AsyncContext<'_>,
-    thunks: BTreeMap<LiveThunkAddress, ImageThunkAddress>,
-) -> HashMap<LiveThunkAddress, Result<RpcSlots, String>> {
-    let mut results = HashMap::with_capacity(thunks.len());
-    for (thunk, image_address) in thunks {
-        results.insert(thunk, resolve_receiver_slots(ctx, image_address).await);
-    }
-    results
-}
-
-async fn resolve_receiver_slots(
+pub(crate) async fn resolve_receiver_slots(
     ctx: &AsyncContext<'_>,
     ImageThunkAddress(thunk_address): ImageThunkAddress,
 ) -> Result<RpcSlots, String> {
