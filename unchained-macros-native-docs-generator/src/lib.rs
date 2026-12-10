@@ -273,11 +273,10 @@ fn native_target(path: &syn::Path) -> String {
         .join("::")
 }
 
-fn binding_resolver(attribute: &Attribute) -> syn::Result<(syn::Path, Option<syn::Expr>)> {
+fn binding_args<A: syn::parse::Parse, B: syn::parse::Parse>(attribute: &Attribute) -> syn::Result<(A, Option<B>)> {
     attribute.parse_args_with(|input: syn::parse::ParseStream| {
-        let path = input.parse()?;
-
-        let descriptor = if input.is_empty() {
+        let first = input.parse()?;
+        let second = if input.is_empty() {
             None
         } else {
             input.parse::<syn::Token![,]>()?;
@@ -285,7 +284,7 @@ fn binding_resolver(attribute: &Attribute) -> syn::Result<(syn::Path, Option<syn
             Some(input.parse()?)
         };
 
-        Ok((path, descriptor))
+        Ok((first, second))
     })
 }
 
@@ -606,24 +605,14 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                 }
 
                 Item::Impl(item) => {
-                    let owner = item.self_ty.to_token_stream().to_string().replace(' ', "");
-
                     let runtime_owner = attr(&item.attrs, "kismet_runtime_bindings")
-                        .map(|attribute| {
-                            attribute.parse_args_with(|input: syn::parse::ParseStream| {
-                                let owner = input.parse::<syn::LitStr>()?;
-                                if !input.is_empty() {
-                                    input.parse::<syn::Token![,]>()?;
-                                    input.parse::<syn::Path>()?;
-                                }
-                                Ok(owner)
-                            })
-                        })
-                        .transpose()?;
+                        .map(binding_args::<syn::LitStr, syn::Path>)
+                        .transpose()?
+                        .map(|(owner, _)| owner.value());
 
                     let method_owner = match item.self_ty.as_ref() {
                         syn::Type::Path(path) => path.path.segments.last().unwrap().ident.to_string(),
-                        _ => owner.clone(),
+                        _ => item.self_ty.to_token_stream().to_string().replace(' ', ""),
                     };
 
                     for method in item.items {
@@ -658,35 +647,22 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                         }
                         for (name, signature) in signatures {
                             let binding = binding.filter(|_| method.sig.ident == name);
-                            let (resolver_name, descriptor) = if let Some(binding) = binding {
-                                let (resolver, descriptor) = binding_resolver(binding)?;
-
-                                if let Some(descriptor) = descriptor {
-                                    (
+                            let (resolver_name, descriptor) =
+                                match binding.map(binding_args::<syn::Path, syn::Expr>).transpose()? {
+                                    Some((path, None)) => (path.segments.last().unwrap().ident.to_string(), None),
+                                    Some((path, Some(expr))) => (
                                         format!("{method_owner}__{name}"),
-                                        Some(format!(
-                                            "{}, {}",
-                                            resolver.to_token_stream(),
-                                            descriptor.to_token_stream(),
-                                        )),
-                                    )
-                                } else {
-                                    (resolver.segments.last().unwrap().ident.to_string(), None)
-                                }
-                            } else {
-                                (format!("{method_owner}__{name}"), None)
-                            };
+                                        Some(format!("{}, {}", path.to_token_stream(), expr.to_token_stream())),
+                                    ),
+                                    None => (format!("{method_owner}__{name}"), None),
+                                };
 
                             if let Some(reflected_path) = runtime_owner.as_ref().filter(|_| binding.is_none()) {
                                 resolvers.insert(
                                     resolver_name.clone(),
                                     (
                                         link.clone(),
-                                        format!(
-                                            "Reflection native body: {}::{}",
-                                            reflected_path.value(),
-                                            method.sig.ident
-                                        ),
+                                        format!("Reflection native body: {reflected_path}::{}", method.sig.ident),
                                     ),
                                 );
                             }
@@ -725,10 +701,9 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
 
                 Item::Fn(item) => {
                     if let Some(attribute) = attr(&item.attrs, "bind_func_detour") {
-                        use syn::parse::Parser;
-
-                        let args = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
-                            .parse2(attribute.meta.require_list()?.tokens.clone())?;
+                        let args = attribute.parse_args_with(
+                            syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated,
+                        )?;
 
                         let Some(syn::Expr::Path(target)) = args.first() else {
                             continue;
@@ -908,7 +883,7 @@ mod tests {
             syn::parse_quote!(#[bind_resolved_func(crate::Backend, &DESCRIPTOR)]),
             syn::parse_quote!(#[bind_resolved_func(crate::Backend<T>, select_descriptor(1, 2))]),
         ] {
-            assert!(binding_resolver(&attribute).is_ok());
+            assert!(binding_args::<syn::Path, syn::Expr>(&attribute).is_ok());
         }
 
         for attribute in [
@@ -917,7 +892,7 @@ mod tests {
             syn::parse_quote!(#[bind_resolved_func(Backend, &DESCRIPTOR, &OTHER)]),
             syn::parse_quote!(#[bind_resolved_func(Backend, &DESCRIPTOR,)]),
         ] {
-            assert!(binding_resolver(&attribute).is_err());
+            assert!(binding_args::<syn::Path, syn::Expr>(&attribute).is_err());
         }
     }
 
