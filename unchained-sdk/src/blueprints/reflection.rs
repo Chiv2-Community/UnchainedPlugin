@@ -74,7 +74,7 @@ unsafe impl Reflection for EngineReflection {
             let packed_fname = u64::from(name.comparison_index.value) | (u64::from(name.number) << 32);
             rpc_names_by_packed_fname.insert(packed_fname, member);
         }
-        super::rpc_senders::find_rpc_sender_rvas(
+        super::rpc::find_rpc_sender_rvas(
             image,
             rpc_names_by_packed_fname,
             find_function_checked_image_address,
