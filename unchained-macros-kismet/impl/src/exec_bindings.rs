@@ -51,7 +51,7 @@ pub fn expand_method(
 ) -> syn::Result<(Vec<syn::ImplItem>, Tokens)> {
     let signature = &method.sig;
 
-    if signature.unsafety.is_none()
+    if !matches!(signature.safety, syn::Safety::Unsafe(_))
         || signature.abi.is_some()
         || signature.asyncness.is_some()
         || signature.constness.is_some()

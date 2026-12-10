@@ -47,7 +47,7 @@ log = "0.4"
 log4rs = { version = "1.4.0", features = ["log_kv", "json_encoder", "gzip"] }
 memchr = "2"
 memmap2 = "0.9.4"
-darling = "0.23"
+darling = "0.24"
 object = "0.32.2"
 parking_lot = "0.12.1"
 chrono = { version = "0.4", features = ["serde"] }
