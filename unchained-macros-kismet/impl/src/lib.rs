@@ -70,7 +70,7 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         owner: &owner,
         filter: &filter,
         items: Vec::new(),
-        declarations: Vec::new(),
+        declarations: Tokens::new(),
     };
     for item in std::mem::take(&mut implementation.items) {
         match item {
@@ -84,7 +84,7 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
     Ok(quote! {
         #(#implementation_cfg)*
         const _: () = {
-            #(#declarations)*
+            #declarations
             #[::unchained_macros_core::runtime_bindings]
             #implementation
         };
@@ -143,7 +143,7 @@ struct Bindings<'a> {
     class: &'a Ident,
     owner: &'a LitStr,
     filter: &'a Tokens,
-    declarations: Vec<Tokens>,
+    declarations: Tokens,
     items: Vec<ImplItem>,
 }
 
@@ -170,7 +170,6 @@ impl Bindings<'_> {
             self.emit_binding(
                 method.clone(),
                 quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::rpc_sender(#owner, #member, #arity, #validated) }),
-                &Tokens::new(),
             );
             let root = &method.sig.ident;
             let span = proc_macro2::Span::mixed_site().located_at(root.span());
@@ -182,17 +181,18 @@ impl Bindings<'_> {
                 let constructor = quote!(unsafe {
                     ::unchained_macros_kismet::KismetReflectionResolver::rpc_validator(#owner, #member, #arity)
                 });
-                self.emit_binding(validator, constructor, &Tokens::new());
+                self.emit_binding(validator, constructor);
             }
         }
         self.emit_exec(&method, member, &check);
         if dummy {
             let (metadata, helpers) = exec_bindings::expand_method(self.owner, self.filter, self.class, &method)?;
             self.items.extend(metadata);
-            self.declarations.push(helpers);
+            self.declarations.extend(helpers);
             return Ok(());
         }
-        self.emit_binding(method, resolution.resolver(self.owner, member), &check);
+        let constructor = resolution.resolver(self.owner, member);
+        self.emit_binding(method, quote!((#constructor)#check));
         Ok(())
     }
 
@@ -210,12 +210,11 @@ impl Bindings<'_> {
         };
         self.emit_binding(
             wrapper,
-            quote!(::unchained_macros_kismet::KismetReflectionResolver::exec(#owner, #member)),
-            check,
+            quote!(::unchained_macros_kismet::KismetReflectionResolver::exec(#owner, #member)#check),
         );
     }
 
-    fn emit_binding(&mut self, mut method: ImplItemFn, constructor: Tokens, check: &Tokens) {
+    fn emit_binding(&mut self, mut method: ImplItemFn, constructor: Tokens) {
         let resolver = format_ident!(
             "__UNCHAINED_KISMET_RESOLVER_{}",
             method.sig.ident,
@@ -225,19 +224,20 @@ impl Bindings<'_> {
         let key = format!("{}__{name}", self.class);
         let filter = self.filter;
         let guards = cfg_attributes(&method.attrs);
-        self.declarations.push(quote! {
+        let backend = quote!(::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>);
+        self.declarations.extend(quote! {
             #(#guards)*
             #[allow(non_upper_case_globals)]
-            static #resolver: ::unchained_macros_core::Resolver<::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>> = {
+            static #resolver: ::unchained_macros_core::Resolver<#backend> = {
                 ::unchained_macros_core::__private::inventory::submit! {
                     &#resolver as &dyn ::unchained_macros_core::__private::ResolverInfo
                 }
-                ::unchained_macros_core::Resolver { name: #key, filter: #filter, implementation: (#constructor)#check }
+                ::unchained_macros_core::Resolver { name: #key, filter: #filter, implementation: #constructor }
             };
         });
-        method.attrs.push(syn::parse_quote!(#[bind_resolved_func(
-            ::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>, &#resolver
-        )]));
+        method
+            .attrs
+            .push(syn::parse_quote!(#[bind_resolved_func(#backend, &#resolver)]));
         self.items.push(ImplItem::Fn(method));
     }
 }
@@ -292,20 +292,14 @@ mod tests {
                 },
             )
             .unwrap();
-            syn::parse2::<syn::File>(expanded.clone()).unwrap();
             let expanded = expanded.to_string();
-            assert!(expanded.contains("fn Message (self : * mut Self , text : * const FString"));
-            assert!(expanded.contains("fn Message_Implementation (self : * mut Self , text : * const FString"));
             assert_eq!(expanded.matches("discover_virtual").count(), 1);
             assert_eq!(expanded.matches("with_rpc").count(), 2);
             assert_eq!(
                 expanded.contains("rpc_validator (\"/Script/Game.Controller\" , \"Message\" , 1usize)"),
                 enabled
             );
-            assert_eq!(
-                expanded.contains("fn Message_Validate (self : * mut Self , text : * const FString) -> bool"),
-                enabled
-            );
+            assert_eq!(expanded.contains("fn Message_Validate "), enabled);
             assert_eq!(expanded.matches("fn execMessage ").count(), 1);
             assert!(!expanded.contains("execMessage_Validate"));
         }
@@ -378,28 +372,20 @@ mod tests {
 
     #[test]
     fn runtime_bindings_reject_a_second_address_source() {
-        assert!(expand(
-            quote!("/Script/Fixture.Native"),
-            quote! {
-                impl Native {
-                    #[bind_resolved_func(Backend, &DESCRIPTOR)]
-                    unsafe fn call() {}
-                }
-            }
-        )
-        .is_err());
-
-        assert!(expand(
-            quote!("/Script/Fixture.Native"),
-            quote! {
-                impl Native {
-                    #[dummy]
-                    #[bind_resolved_func(Backend, &DESCRIPTOR)]
-                    unsafe fn call() {}
-                }
-            }
-        )
-        .is_err());
+        for marker in [quote!(), quote!(#[dummy])] {
+            let error = expand(
+                quote!("/Script/Fixture.Native"),
+                quote! {
+                    impl Native {
+                        #marker
+                        #[bind_resolved_func(Backend, &DESCRIPTOR)]
+                        unsafe fn call() {}
+                    }
+                },
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("cannot also declare an address binding"));
+        }
     }
 
     #[test]

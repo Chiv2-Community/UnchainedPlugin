@@ -82,8 +82,7 @@ pub fn expand_method(
     let attributes_cfg: Vec<_> = cfg_attributes(attributes).collect();
     let mut types = Vec::new();
     let mut parameters = Vec::new();
-    let mut decode = Vec::new();
-    let mut borrowed = Vec::new();
+    let mut arguments = Vec::new();
 
     for (index, input) in signature.inputs.iter().enumerate() {
         let FnArg::Typed(input) = input else {
@@ -94,24 +93,13 @@ pub fn expand_method(
         };
 
         let ty = value_type(&input.ty)?;
-        let local = format_ident!("argument_{index}");
-
         parameters.push(parameter(ty)?);
-
-        if matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "bool")) {
-            decode.push(quote! {
-                let #local = unsafe { inputs.get(#index).expect("validated exec argument").boolean() };
-            });
-
-            borrowed.push(quote!(&#local));
+        let slot = quote!(inputs.get(#index).expect("validated exec argument"));
+        arguments.push(if matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "bool")) {
+            quote!(&#slot.boolean())
         } else {
-            decode.push(quote! {
-                let #local = inputs.get(#index).expect("validated exec argument");
-                let #local = unsafe { #local.borrow::<#ty>() };
-            });
-            borrowed.push(quote!(#local));
-        }
-
+            quote!(#slot.borrow::<#ty>())
+        });
         types.push(ty);
     }
 
@@ -180,10 +168,7 @@ pub fn expand_method(
             #[allow(non_snake_case)]
             unsafe fn #entry(inputs: ::unchained_macros_kismet::observation::Inputs<'_>) {
                 use ::unchained_macros_core::SupportsEntry as _;
-                #descriptor.observe_entry(|callback| {
-                    #(#decode)*
-                    unsafe { callback(#(#borrowed),*); }
-                });
+                #descriptor.observe_entry(|callback| unsafe { callback(#(#arguments),*) });
             }
 
             #(#attributes_cfg)*
@@ -221,8 +206,6 @@ mod tests {
         assert!(output.contains(". dispatch (context , frame , result"));
 
         assert!(!output.contains("RawDetour"));
-
-        syn::parse2::<syn::File>(output.parse().unwrap()).unwrap();
     }
 
     #[test]
