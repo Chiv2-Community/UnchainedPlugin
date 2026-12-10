@@ -4396,6 +4396,7 @@ version = "0.1.0"
 dependencies = [
  "binary_bloodhound",
  "bitflags 2.11.0",
+ "iced-x86",
  "inventory",
  "patternsleuth",
  "region",
