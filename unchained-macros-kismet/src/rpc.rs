@@ -1,17 +1,7 @@
 //! Discover native RPC implementation and validation slots from a reflected Windows x64 exec thunk.
 //!
-//! UE 4.25 generates an exec wrapper for each RPC. On Windows x64, `RCX` points
-//! to the object instance at wrapper entry. The wrapper calls `_Implementation`
-//! through that object's primary vtable. For a `WithValidation` RPC, it first
-//! calls `_Validate` through the same vtable and calls `_Implementation` only
-//! if validation succeeds.
-//!
-//! We identify the methods by filtering vtable calls to that entry object and
-//! ordering their callsites by address. An ordinary wrapper has one matching
-//! callsite (`_Implementation`); a `WithValidation` wrapper has two, with
-//! `_Validate` before `_Implementation`.
-//!
-//! Results are byte offsets in the instance's primary vtable, not function addresses.
+//! UE 4.25 wrappers dispatch through the entry object's primary vtable (`RCX` on Windows x64).
+//! A validated wrapper calls `_Validate` before `_Implementation`; callsite order determines the roles.
 
 use binary_bloodhound::{BinaryMatcher, ValueOrigin};
 use iced_x86::Register;
@@ -115,8 +105,8 @@ mod tests {
     }
 
     #[test]
-    fn batch_keeps_an_invalid_root_from_masking_a_valid_result() {
-        let bytes = wrapper(&[24]);
+    fn batch_resolves_validated_slots_in_call_order_and_rejects_an_interior_address() {
+        let bytes = wrapper(&[48, 24]);
         let results = eval(&fixture(&bytes), |ctx| {
             Box::pin(resolve_thunks(
                 ctx,
@@ -127,23 +117,14 @@ mod tests {
                 .into(),
             ))
         });
-        assert_eq!(results[&LiveThunkAddress(0x9000)], Ok(RpcSlots::RpcVTableOffset(24)));
-        assert!(results[&LiveThunkAddress(0x9001)].is_err());
-    }
-
-    #[test]
-    fn validated_roles_follow_callsite_order_not_slot_order() {
-        let bytes = wrapper(&[48, 24]);
-        let slots = eval(&fixture(&bytes), |ctx| {
-            Box::pin(resolve_receiver_slots(ctx, ImageThunkAddress(0x1000)))
-        });
         assert_eq!(
-            slots,
+            results[&LiveThunkAddress(0x9000)],
             Ok(RpcSlots::ValidatedRpcVTableOffsets {
                 validator: 48,
                 implementation: 24
             })
         );
+        assert!(results[&LiveThunkAddress(0x9001)].is_err());
     }
 
     #[test]
