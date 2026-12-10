@@ -201,26 +201,8 @@ impl KismetContext {
             }
         };
         let target = unsafe { self.reflection.default_object_slot(owner, slot)? };
-        if method != VirtualMethod::Validator {
-            return Ok(unsafe { env.extent(target)? }.start);
-        }
-        if let Some(body) = unsafe { env.unwind_extent(target)? } {
-            return Ok(body.start);
-        }
-        // A validator may be a leaf stub consisting of a direct jump to the real body.
-        let end = target.checked_add(5).ok_or("Invalid validator stub address")?;
-        if !unsafe { env.executable_range(target, end) } {
-            return Err("Invalid validated RPC target".into());
-        }
-        let stub = unsafe { std::slice::from_raw_parts(target as *const u8, 5) };
-        if stub[0] != 0xe9 {
-            return Err("Unsupported validator leaf stub".into());
-        }
-        let offset = i32::from_le_bytes(stub[1..].try_into().unwrap());
-        let body = end
-            .checked_add_signed(offset as isize)
-            .ok_or("Invalid validator jump")?;
-        Ok(unsafe { env.extent(body)? }.start)
+        unsafe { env.verify_vtable_target(target)? };
+        Ok(target)
     }
 }
 
@@ -238,17 +220,14 @@ fn read_discovery_image(module_base: usize) -> Result<patternsleuth::image::Imag
 mod tests {
     use super::*;
 
-    // Both jumps have the same valid destination. Only the standalone leaf may be followed.
+    // This standalone vtable entry has no unwind record.
     core::arch::global_asm!(
         ".text",
-        ".globl kismet_test_body, kismet_test_interior, kismet_test_leaf",
+        ".globl kismet_test_body, kismet_test_leaf",
         ".seh_proc kismet_test_body",
         "kismet_test_body:",
         ".seh_endprologue",
         "ret",
-        "kismet_test_interior:",
-        ".byte 0xe9",
-        ".long kismet_test_body - . - 4",
         ".seh_endproc",
         "kismet_test_leaf:",
         ".byte 0xe9",
@@ -256,7 +235,6 @@ mod tests {
     );
     unsafe extern "C" {
         fn kismet_test_body();
-        fn kismet_test_interior();
         fn kismet_test_leaf();
     }
 
@@ -266,7 +244,7 @@ mod tests {
             unreachable!()
         }
         unsafe fn default_object_slot(&self, _: &str, slot: usize) -> Result<usize, String> {
-            assert_eq!(slot, 8);
+            assert!(matches!(slot, 8 | 16));
             Ok(self.0)
         }
     }
@@ -282,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn validator_follows_only_unwindless_jumps() {
+    fn rpc_vtable_targets_require_executable_memory_but_not_unwind_records() {
         use windows::Win32::System::Diagnostics::Debug::RtlLookupFunctionEntry;
         let body = kismet_test_body as *const () as usize;
         let mut image = 0;
@@ -294,7 +272,7 @@ mod tests {
             frame_code_offset: 0,
         };
         let thunk = LiveThunkAddress(body);
-        let resolve = |target| {
+        let resolve = |target, method| {
             let mut context = unsafe { KismetContext::new(Slot(target), env) };
             context.receiver_slots.insert(
                 thunk,
@@ -303,13 +281,14 @@ mod tests {
                     implementation: 16,
                 }),
             );
-            unsafe { context.resolve_virtual_method_thunk_address("Fixture", thunk, VirtualMethod::Validator, true) }
+            unsafe { context.resolve_virtual_method_thunk_address("Fixture", thunk, method, true) }
         };
-        assert_eq!(resolve(body), Ok(body));
-        assert_eq!(resolve(kismet_test_leaf as *const () as usize), Ok(body));
-        assert_eq!(
-            resolve(kismet_test_interior as *const () as usize).unwrap_err(),
-            "Address is not an executable function entry in the game module"
-        );
+        let leaf = kismet_test_leaf as *const () as usize;
+        for method in [VirtualMethod::Validator, VirtualMethod::Implementation] {
+            assert_eq!(resolve(body, method), Ok(body));
+            assert_eq!(resolve(leaf, method), Ok(leaf));
+            assert!(resolve(image as usize, method).is_err());
+            assert!(resolve(usize::MAX, method).is_err());
+        }
     }
 }

@@ -919,20 +919,32 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
         }
 
         for detour in matching {
-            let mut docs = format!("Overrides in-game calls to {}.\n\n{}\n\nInvoking `{}` in this project directly skips this detour.\n\nResolved by {resolution}",
-                linked(&binding.target, &binding.link), block("rust,ignore", &binding.signature), binding.target);
+            let mut docs = format!(
+                "Overrides in-game calls to {}.\n\n{}\n\nInvoking `{}` in this project directly skips this detour.",
+                linked(&binding.target, &binding.link),
+                block("rust,ignore", &binding.signature),
+                binding.target
+            );
 
+            if pipeline.is_none() {
+                docs.push_str(&format!("\n\nResolved by {resolution}"));
+            }
             if !detour.notes.is_empty() {
                 docs.push_str(&format!("\n\n{}", detour.notes));
             }
 
-            append_native(
-                &mut docs,
-                implementation.as_ref(),
-                binding.source.as_ref(),
-                implementation_title,
-                implementation_name,
-            )?;
+            if let Some(pipeline) = pipeline {
+                docs.push_str("\n\n");
+                docs.push_str(pipeline);
+            } else {
+                append_native(
+                    &mut docs,
+                    implementation.as_ref(),
+                    binding.source.as_ref(),
+                    implementation_title,
+                    implementation_name,
+                )?;
+            }
 
             write_document(&directory, &format!("detour-{}", detour.name), &docs, &mut written)?;
         }
@@ -1083,6 +1095,9 @@ impl Controller {
     #[kismet_rpc]
     pub unsafe fn Notify(self: *mut Self) {}
 }
+#[bind_func_detour(Controller::Message)]
+unsafe fn send_message(this: *mut Controller, value: i32) {}
+/// Handle the message locally.
 #[bind_func_detour(Controller::Message_Implementation)]
 unsafe fn handle_message(this: *mut Controller, value: i32) {}
 #[bind_func_detour(Controller::Message_Validate)]
@@ -1096,17 +1111,22 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
         let sender = docs("binding-Controller__Message");
         assert!(sender.starts_with("Controller::Message RPC Pipeline\n\n# [`Controller::Message`]"));
         assert!(!sender.contains("Reflection native body") && !sender.contains("Overwritten by"));
-        for (suffix, detour, output) in [
-            ("Implementation", "handle_message", "()"),
-            ("Validate", "validate_message", "bool"),
+        for (name, detour, output) in [
+            ("Message", "send_message", "()"),
+            ("Message_Implementation", "handle_message", "()"),
+            ("Message_Validate", "validate_message", "bool"),
         ] {
-            let name = format!("Message_{suffix}");
             let binding = docs(&format!("binding-Controller__{name}"));
             assert_eq!(binding, sender);
-            assert!(docs(&format!("detour-{detour}")).contains(&format!(
+            let hover = docs(&format!("detour-{detour}"));
+            assert!(hover.contains(&format!(
                 "pub unsafe fn {name}(self: *mut Self, value: i32) -> {output};"
             )));
+            assert!(hover.contains(&format!("Invoking `Controller::{name}`")));
+            assert!(hover.trim_end().ends_with(sender.trim_end()));
+            assert!(!hover.contains("Reflection native body"));
         }
+        assert!(docs("detour-handle_message").contains("Handle the message locally."));
         let sections: Vec<_> = sender.split("\n\n#").skip(1).collect();
         assert_eq!(sections.len(), 4);
         for (section, remaining_marker) in sections.iter().zip([" ", "##### ", "# ", "## "]) {

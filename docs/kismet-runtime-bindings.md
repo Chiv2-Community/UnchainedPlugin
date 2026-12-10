@@ -70,6 +70,13 @@ unsafe fn completed_server_check(result: &bool) {
 For behavior changes, use `#[bind_func_detour(Type::Method)]` with the native
 signature. Call `Type::Method` inside the detour to invoke the original.
 
+For a `#[kismet_rpc]` declaration, target `Type::Foo` to intercept the sender,
+`Type::Foo_Implementation` to intercept the local body, or `Type::Foo_Validate`
+to intercept the validator when `with_validation = true`. A detour on the local
+body does not suppress the outgoing RPC. Hover over the detour to see its target
+signature and the RPC pipeline. The `execFoo` section describes Unreal's
+reflected wrapper; it has a different ABI from the native methods.
+
 Each native binding supports one callback: detour, entry listener, or exit
 listener. Conditions are attachment-time gates; a false condition skips hook creation.
 Listeners take immutable call-scoped borrows and return `()`.

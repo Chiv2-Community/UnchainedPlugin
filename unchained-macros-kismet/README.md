@@ -123,6 +123,8 @@ and a `bool` return. The default is `false`; the setting must match the reflecte
 `FUNC_NetValidate` flag in either direction. Discovery requires exactly two matching callsites with distinct
 slots. It uses the supported Unreal wrapper layout: the validator callsite appears
 first in address order, followed by the implementation. It does not decode the verdict test.
+The resolver binds each vtable entry as stored, including leaf functions and jump stubs.
+Entries must point into executable memory in the game module; they need no unwind record.
 
 For manually constructed resolvers, use `rpc_validator(owner, member, arity)` for
 `_Validate` and `discover_virtual(owner, member).with_rpc(arity, true)` for

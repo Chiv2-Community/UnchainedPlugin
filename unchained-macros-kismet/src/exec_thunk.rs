@@ -60,7 +60,7 @@ impl ExecEnvironment {
         slot: usize,
     ) -> Result<(), String> {
         let code = unsafe { self.extent(thunk)? };
-        unsafe { self.extent(target)? };
+        unsafe { self.verify_vtable_target(target)? };
         let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
         let mut stepped = false;
         let mut matched = None;
@@ -113,16 +113,20 @@ impl ExecEnvironment {
                 .is_some_and(|limit| end <= limit)
     }
 
-    pub(super) unsafe fn extent(self, address: usize) -> Result<Range<usize>, String> {
-        unsafe { self.unwind_extent(address)? }
-            .ok_or_else(|| "Code has no x64 unwind entry; leaf/no-op bodies are unsupported".into())
+    pub(super) unsafe fn verify_vtable_target(self, target: usize) -> Result<(), String> {
+        let end = target.checked_add(1).ok_or("Vtable target address overflow")?;
+        if unsafe { self.executable_range(target, end) } {
+            Ok(())
+        } else {
+            Err("Vtable target is outside the game module's executable memory".into())
+        }
     }
 
-    pub(super) unsafe fn unwind_extent(self, address: usize) -> Result<Option<Range<usize>>, String> {
+    pub(super) unsafe fn extent(self, address: usize) -> Result<Range<usize>, String> {
         let mut image = 0;
 
         let Some(entry) = (unsafe { RtlLookupFunctionEntry(address as u64, &mut image, None).as_ref() }) else {
-            return Ok(None);
+            return Err("Code has no x64 unwind entry; leaf/no-op bodies are unsupported".into());
         };
 
         let start = image
@@ -141,7 +145,7 @@ impl ExecEnvironment {
             return Err("Address is not an executable function entry in the game module".into());
         }
 
-        Ok(Some(start..end))
+        Ok(start..end)
     }
 
     /// Decode the direct call following parameter handling and return its live target address.

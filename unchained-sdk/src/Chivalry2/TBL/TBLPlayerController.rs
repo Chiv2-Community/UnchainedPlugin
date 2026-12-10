@@ -151,10 +151,10 @@ impl ATBLPlayerController {
     #[kismet_rpc(with_validation = true)]
     pub unsafe fn ServerToggleAutospawn(self: *mut Self, enabled: bool, leave_current_wave: bool) {}
 
-    /// # ClientReceiveChat
+    /// ## ClientReceiveChat
     /// Sends a chat message from the server to this controller’s owning client.
     ///
-    /// # ClientReceiveChat_Implementation
+    /// ## ClientReceiveChat_Implementation
     /// Adds the message to the client's chat overlay.
     #[kismet_rpc]
     pub unsafe fn ClientReceiveChat(
