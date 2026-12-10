@@ -93,25 +93,7 @@ fn notes(attrs: &[Attribute]) -> String {
 }
 
 fn text(source: &str, span: Span) -> &str {
-    let offset = |position: proc_macro2::LineColumn| {
-        let mut lines = source.split_inclusive('\n');
-
-        let preceding = lines
-            .by_ref()
-            .take(position.line.saturating_sub(1))
-            .map(str::len)
-            .sum::<usize>();
-
-        let line = lines.next().unwrap_or("");
-
-        preceding
-            + line
-                .char_indices()
-                .nth(position.column)
-                .map_or(line.len(), |(byte, _)| byte)
-    };
-
-    &source[offset(span.start())..offset(span.end())]
+    &source[span.byte_range()]
 }
 
 fn file_link(path: &Path, line: usize) -> Result<String> {
@@ -548,10 +530,12 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
 
     for path in files {
         let source = fs::read_to_string(&path)?;
+        let source = source.strip_prefix('\u{feff}').unwrap_or(&source);
+        let file = syn::parse_file(source).with_context(|| format!("Cannot parse {}", path.display()))?;
+        // Syn skips the shebang text but keeps its newline when tokenizing.
+        let source = &source[file.shebang.as_deref().map_or(0, str::len)..];
 
-        let file = syn::parse_file(&source).with_context(|| format!("Cannot parse {}", path.display()))?;
-
-        let file_source = native_source(&source, &roots)?;
+        let file_source = native_source(source, &roots)?;
 
         for item in file.items {
             let native_type = match &item {
@@ -607,7 +591,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                                     name.clone(),
                                     (
                                         file_link(&path, item.mac.span().start().line)?,
-                                        preview(text(&source, item.span()))
+                                        preview(text(source, item.span()))
                                     )
                                 )
                                 .is_none(),
@@ -656,7 +640,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                             .and_then(|_| attr(&method.attrs, "kismet_rpc"))
                             .map(with_validation)
                             .transpose()?;
-                        let signatures = native_signatures(&method, &source, rpc);
+                        let signatures = native_signatures(&method, source, rpc);
                         if let Some(validated) = rpc {
                             let name = method.sig.ident.to_string();
                             let mut members = vec![name.clone()];
@@ -755,7 +739,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                             name: item.sig.ident.to_string(),
                             notes: notes(&item.attrs),
                             link: file_link(&path, item.sig.ident.span().start().line)?,
-                            declaration: text(&source, item.span()).to_owned(),
+                            declaration: text(source, item.span()).to_owned(),
                         });
                     }
                 }
@@ -1036,7 +1020,11 @@ mod tests {
                 "#[bind_func_detour(Native::Call)] unsafe fn unicode_detour() {{ /* λ */ trace!(\"{payload}\"); }}"
             );
 
-            fs::write(root.join("src/unchained/runtime_modifications/Test.rs"), &declaration).unwrap();
+            fs::write(
+                root.join("src/unchained/runtime_modifications/Test.rs"),
+                format!("\u{feff}#!/usr/bin/env rust-script\n{declaration}"),
+            )
+            .unwrap();
 
             generate(
                 &[
