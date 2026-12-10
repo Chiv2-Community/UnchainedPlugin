@@ -4324,7 +4324,6 @@ dependencies = [
  "binary_bloodhound",
  "iced-x86",
  "log",
- "object",
  "patternsleuth",
  "test-case",
  "unchained-build-plan",
