@@ -220,7 +220,7 @@ pub enum ExecThunkParameters {
     NoArguments { frame_code_offset: usize },
 }
 
-fn registers(instruction: &Instruction, mnemonic: Mnemonic, left: Register, right: Register) -> bool {
+fn matches_register_pair(instruction: &Instruction, mnemonic: Mnemonic, left: Register, right: Register) -> bool {
     instruction.mnemonic() == mnemonic
         && instruction.op0_kind() == OpKind::Register
         && instruction.op0_register() == left
@@ -248,9 +248,9 @@ fn no_argument_advance(instructions: &[Instruction], offset: usize) -> Result<u6
             || !counter.is_gpr32()
             || full_counter == code
             || full_counter == Register::RDX
-            || !registers(zero, Mnemonic::Xor, counter, counter)
-            || !registers(test, Mnemonic::Test, code, code)
-            || !registers(save, Mnemonic::Mov, saved_result, Register::R8)
+            || !matches_register_pair(zero, Mnemonic::Xor, counter, counter)
+            || !matches_register_pair(test, Mnemonic::Test, code, code)
+            || !matches_register_pair(save, Mnemonic::Mov, saved_result, Register::R8)
             || !saved_result.is_gpr64()
             || [Register::RDX, code, full_counter].contains(&saved_result)
             || set.mnemonic() != Mnemonic::Setne
@@ -261,7 +261,7 @@ fn no_argument_advance(instructions: &[Instruction], offset: usize) -> Result<u6
                 set.op0_register(),
                 Register::AH | Register::BH | Register::CH | Register::DH
             )
-            || !registers(add, Mnemonic::Add, full_counter, code)
+            || !matches_register_pair(add, Mnemonic::Add, full_counter, code)
             || store.code() != Code::Mov_rm64_r64
             || !frame_code(store, 0, offset)
             || store.op1_register() != full_counter
