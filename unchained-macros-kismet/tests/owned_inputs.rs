@@ -2,7 +2,7 @@
 
 #[path = "fixtures/exec_observation.rs"]
 mod fixture;
-use fixture::{static_function, OBSERVATION_ENVIRONMENT};
+use fixture::{observation_context, static_function};
 
 pub type BindingSelector = ();
 use std::{
@@ -14,9 +14,9 @@ use std::{
     },
 };
 
-use unchained_macros_core::AddressResolver;
+use unchained_macros_core::initialize_selected_bindings;
 use unchained_macros_kismet::schema::*;
-use unchained_macros_kismet::{kismet_runtime_bindings, FunctionMetadata, KismetContext, LiveThunkAddress, Reflection};
+use unchained_macros_kismet::{kismet_runtime_bindings, LiveThunkAddress};
 
 static STRING_DROPS: AtomicUsize = AtomicUsize::new(0);
 
@@ -50,7 +50,6 @@ include!("fixtures/exec_access.rs");
 
 impl Library {
     exec_access!(
-        __UNCHAINED_EXEC_Library_Owners_RESOLVER,
         __UNCHAINED_EXEC_Library_Owners_BINDING,
         __UNCHAINED_EXEC_Library_Owners_dispatch
     );
@@ -97,58 +96,40 @@ unsafe fn adapter(
     true
 }
 
-struct Fixture;
-
-unsafe impl Reflection for Fixture {
-    unsafe fn find_function(&self, _: &str, _: &str) -> Result<FunctionMetadata, String> {
-        Ok(static_function(
-            LiveThunkAddress(original as *const () as usize),
-            2,
-            u16::MAX,
-        ))
-    }
-
-    unsafe fn find_exec_schema(&self, owner: &str, member: &str) -> Result<(FunctionMetadata, FunctionSchema), String> {
-        Ok((
-            unsafe { self.find_function(owner, member)? },
-            FunctionSchema {
-                function_identity: 42,
-
-                parameters: vec![
-                    PropertyMetadata {
-                        identity: 11,
-                        kind: PropertyKind::String,
-                        size: size_of::<FString>(),
-                        array_dim: 1,
-                        flags: PARM | CONST_PARM,
-                        offset: 0,
-                    },
-                    PropertyMetadata {
-                        identity: 12,
-                        kind: PropertyKind::Text,
-                        size: size_of::<FText>(),
-                        array_dim: 1,
-                        flags: PARM | CONST_PARM,
-                        offset: size_of::<FString>(),
-                    },
-                ],
-            },
-        ))
-    }
-}
-
 #[test]
 fn entry_borrows_do_not_steal_retain_or_double_drop_vm_owners() {
-    let context = unsafe { KismetContext::new(Fixture, OBSERVATION_ENVIRONMENT).with_dummy_dispatch(adapter) };
+    let context = unsafe {
+        observation_context(|_, _| {
+            Ok((
+                static_function(LiveThunkAddress(original as *const () as usize), 2, u16::MAX),
+                FunctionSchema {
+                    function_identity: 42,
 
-    let address = unsafe {
-        Library::__UNCHAINED_EXEC_Library_Owners_RESOLVER
-            .implementation
-            .resolve(&context)
-    }
-    .unwrap();
+                    parameters: vec![
+                        PropertyMetadata {
+                            identity: 11,
+                            kind: PropertyKind::String,
+                            size: size_of::<FString>(),
+                            array_dim: 1,
+                            flags: PARM | CONST_PARM,
+                            offset: 0,
+                        },
+                        PropertyMetadata {
+                            identity: 12,
+                            kind: PropertyKind::Text,
+                            size: size_of::<FText>(),
+                            array_dim: 1,
+                            flags: PARM | CONST_PARM,
+                            offset: size_of::<FString>(),
+                        },
+                    ],
+                },
+            ))
+        })
+        .with_dummy_dispatch(adapter)
+    };
 
-    unsafe { Library::__UNCHAINED_EXEC_Library_Owners_BINDING.initialize_address(address) }.unwrap();
+    unsafe { initialize_selected_bindings(&context, [Library::__UNCHAINED_EXEC_Library_Owners_BINDING]) }.unwrap();
 
     unsafe {
         Library::__UNCHAINED_TARGET_Owners

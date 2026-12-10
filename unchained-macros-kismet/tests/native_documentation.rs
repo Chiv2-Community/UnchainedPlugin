@@ -135,7 +135,7 @@ int Explicit::Direct() { return WrongDescriptorSignature(); }
         "Reflection native body:",
         "Native implementation:",
         "Fixture.cpp#L",
-        "Keep the native receiver alive.",
+        "Keep the native instance alive.",
         "Authored method comment.",
         "Dummy entry safety note.",
         "Entry-only dummy observation marker.",
@@ -143,7 +143,7 @@ int Explicit::Direct() { return WrongDescriptorSignature(); }
         assert!(reflected.contains(expected), "missing {expected}");
     }
 
-    assert_eq!(reflected.matches("Keep the native receiver alive.").count(), 1);
+    assert_eq!(reflected.matches("Keep the native instance alive.").count(), 1);
 
     assert_eq!(reflected.matches("Authored method comment.").count(), 1);
 

@@ -36,9 +36,9 @@ For Chivalry 2, use [`unchained_sdk::initialize` and its post-engine callback](.
 For another game, pass these two arguments to `KismetContext::new`:
 
 - **`Reflection`:** Implement `find_function(owner, member)` to look up a `UFunction` and return
-  its native flag, exec address, parameter count, and return offset. For `#[dummy]` listeners,
+  its native and static flags, network role (including validation), exec address, parameter count, and return offset. For `#[dummy]` listeners,
   also implement `find_exec_schema` to return that metadata and the parameter layout from the
-  same `UFunction`. See the SDK’s [reflection adapter](../unchained-sdk/src/blueprints/reflection.rs).
+  same `UFunction`. Virtual bindings also need `default_object_slot`. See the SDK’s [reflection adapter](../unchained-sdk/src/blueprints/reflection.rs).
 - **`ExecEnvironment`:** Supply the module base, the offset of `FFrame::Code`, and the original
   entry addresses of `FFrame::Step` and `FFrame::StepExplicitProperty`. Ordinary native bindings
   use those addresses to decode the exec thunk; they do not require either Step detour.
@@ -52,19 +52,19 @@ binding to `Foo`'s reflected exec pointer. Its frame must already describe that
 invocation. It is not the native C++ calling convention.
 
 On the game thread, once reflection is ready and callers are quiescent, construct the context.
-Call `initialize_bindings_for::<KismetReflectionResolver<S>>` for native methods and
+Call `context.initialize_reflected_bindings(selector)` for native methods and
 `initialize_bindings_for::<KismetExecResolver<S>>` for dummy wrappers. Attach each backend’s
 hooks after its bindings and aliases are published. See the plugin’s
 [startup sequence](../unchained-plugin/src/unchained/runtime_modifications/unchained_integration/runtime_bindings.rs).
 
 ## Decoder limits
 
-The library validates native
-status, null exec pointers, and parameter counts before decoding. A return
+Before decoding, the library checks native status and the exec pointer. RPC bindings require an instance method and check its
+argument count, void return, network direction, and validation flag. A return
 parameter is excluded from the argument count. The reflection adapter cannot
 override the decoded native address.
 
-`native_body(thunk, module_base, frame_step, frame_step_explicit, parameters)` is Windows x64 only.
+`ExecEnvironment::decode_direct_call_target(thunk, parameters)` is Windows x64 only.
 It uses unwind metadata to bound the thunk and checks executable mappings.
 `ExecThunkParameters::Stepped` discovers the first direct call after the last
 recognized frame-step call. For functions with no non-return parameters,
@@ -81,11 +81,54 @@ branches before the native call, and contradictory frame-step calls.
 Inlined bodies and shipping-folded leaf stubs are unsupported.
 There is **no fallback to the exec thunk**, whose ABI is different.
 Generalized VM argument marshalling and interface/vtable recovery are not included.
-For verified context-object virtual calls, `#[kismet_virtual(0x…)]` declares
+For a context-object virtual call, use `#[kismet_virtual]` to discover
+the slot from the reflected thunk. The post-engine binding pass shares one PatternSleuth
+evaluation across the selected bindings. It looks up their live `UFunction`s,
+then scans each distinct exec thunk once, scoping `vtable_calls()` to its PE root.
+The validator and implementation bindings read the same ordered slots. Ordinary discovery requires exactly one call
+through the primary vtable of the instance passed to the thunk. For validated RPCs use
+`#[kismet_rpc(with_validation = true)]` below.
+
+For independently verified context-object virtual calls, `#[kismet_virtual(0x…)]` declares
 the primary-vtable byte offset. The resolver checks the stepped thunk's call
 operand and reads the concrete entry from the class default object. An RPC
 method ending in `_Implementation` uses the reflected name without that suffix.
-Interface subobjects require a separately verified receiver.
+For interface subobjects, verify which subobject pointer the call uses.
+
+### RPC declarations
+
+Declare a native instance RPC once, using its registered name:
+
+```rust,ignore
+#[kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
+impl ATBLPlayerController {
+    #[kismet_rpc]
+    pub unsafe fn ServerSetPlatformOSSUniqueId(self: *mut Self, id: *const FUniqueNetIdRepl) {}
+}
+```
+
+This generates `execServerSetPlatformOSSUniqueId` (VM ABI) and
+`ServerSetPlatformOSSUniqueId_Implementation` (detourable native ABI).
+The root name binds the native sender that calls `ProcessEvent`. Kismet uses the registered name
+cache and the Windows x64 UHT dispatch sequence to find its native entry during post-engine
+initialization. Missing or ambiguous senders fail discovery. Calling `_Implementation` directly executes the body locally.
+Binding checks native instance/network flags, void
+return and argument count. The unsafe declaration supplies the native argument
+types; the generated native methods reuse them verbatim. RPCs without validation can also use
+`#[kismet_virtual(offset)]` to select an independently verified slot.
+
+Use `#[kismet_rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
+This also generates `Name_Validate` with the native implementation’s arguments
+and a `bool` return. The default is `false`; the setting must match the reflected
+`FUNC_NetValidate` flag in either direction. Discovery requires exactly two matching callsites with distinct
+slots. It uses the supported Unreal wrapper layout: the validator callsite appears
+first in address order, followed by the implementation. It does not decode the verdict test.
+The resolver binds each vtable entry as stored, including leaf functions and jump stubs.
+Entries must point into executable memory in the game module; they need no unwind record.
+
+For manually constructed resolvers, use `rpc_validator(owner, member, arity)` for
+`_Validate` and `discover_virtual(owner, member).with_rpc(arity, true)` for
+`_Implementation`. Both check the reflected RPC's void return and argument count.
 
 ## Dummy entry listeners
 

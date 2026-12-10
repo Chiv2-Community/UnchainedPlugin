@@ -3,7 +3,7 @@ use crate::{
     docs::attach_native_documentation,
     signature::{
         concrete_signature, consume_native_parameter_metadata, named_parameters, native_type, normalized_mutability,
-        parameter_type, validate_binding,
+        parameter_type, receiver_type, validate_binding,
     },
 };
 
@@ -131,7 +131,7 @@ fn call_wrapper(
         .inputs
         .iter()
         .map(|argument| match argument {
-            FnArg::Receiver(receiver) => (quote!(self), &receiver.ty),
+            FnArg::Receiver(receiver) => (quote!(self), receiver_type(receiver).into_token_stream()),
             FnArg::Typed(argument) => {
                 let Pat::Ident(name) = argument.pat.as_ref() else {
                     unreachable!()
@@ -139,7 +139,7 @@ fn call_wrapper(
 
                 let name = &name.ident;
 
-                (quote!(#name), &argument.ty)
+                (quote!(#name), argument.ty.to_token_stream())
             }
         })
         .unzip();
@@ -285,10 +285,10 @@ fn native_dispatch(
 ) -> syn::Result<(Tokens, syn::Ident, Tokens)> {
     let name = &signature.ident;
 
-    let target = format_ident!("__UNCHAINED_NATIVE_TARGET_{}", name);
+    let target = format_ident!("__UNCHAINED_NATIVE_TARGET_{}", name, span = Span::mixed_site());
 
-    let entry_dispatch = format_ident!("__unchained_entry_dispatch_{}", name);
-    let exit_dispatch = format_ident!("__unchained_exit_dispatch_{}", name);
+    let entry_dispatch = format_ident!("__unchained_entry_dispatch_{}", name, span = Span::mixed_site());
+    let exit_dispatch = format_ident!("__unchained_exit_dispatch_{}", name, span = Span::mixed_site());
 
     let backend = &resolver.backend;
 
