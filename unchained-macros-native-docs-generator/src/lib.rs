@@ -58,6 +58,25 @@ struct Detour {
     declaration: String,
 }
 
+impl Detour {
+    fn render(&self, binding: &Binding, resolution: Option<&str>, appendix: &str) -> String {
+        let mut docs = format!(
+            "Overrides in-game calls to {}.\n\n{}\n\nInvoking `{}` in this project directly skips this detour.",
+            linked(&binding.target, &binding.link),
+            block("rust,ignore", &binding.signature),
+            binding.target
+        );
+        if let Some(resolution) = resolution {
+            docs.push_str(&format!("\n\nResolved by {resolution}"));
+        }
+        if !self.notes.is_empty() {
+            docs.push_str(&format!("\n\n{}", self.notes));
+        }
+        docs.push_str(appendix);
+        docs
+    }
+}
+
 fn attr<'a>(attrs: &'a [Attribute], name: &str) -> Option<&'a Attribute> {
     attrs
         .iter()
@@ -292,26 +311,24 @@ fn native_signatures(method: &syn::ImplItemFn, source: &str, rpc: Option<bool>) 
     };
     let declaration = text(source, span);
     let name = &sig.ident;
+    let mut signatures = vec![(name.to_string(), format!("{declaration};"))];
     let Some(validated) = rpc else {
-        return vec![(name.to_string(), format!("{declaration};"))];
+        return signatures;
     };
 
     // Replace only the identifier in the authored signature; the instance pointer and arguments
     // belong to the native method, not the reflected exec wrapper.
     let end = name.span().byte_range().end - span.byte_range().start;
     let (prefix, rest) = declaration.split_at(end);
-    let mut signatures = vec![
-        (name.to_string(), format!("{declaration};")),
-        (
-            format!("{name}_Implementation"),
-            format!("{prefix}_Implementation{rest};"),
-        ),
-    ];
     if validated {
         let args_end = sig.paren_token.span.close().byte_range().end - name.span().byte_range().end;
         let args = &rest[..args_end];
         signatures.push((format!("{name}_Validate"), format!("{prefix}_Validate{args} -> bool;")));
     }
+    signatures.push((
+        format!("{name}_Implementation"),
+        format!("{prefix}_Implementation{rest};"),
+    ));
     let exec = format!("exec{name}");
     let vm_signature = format!("unsafe fn {exec}(context: *mut ::core::ffi::c_void, frame: *mut ::core::ffi::c_void, result: *mut ::core::ffi::c_void);");
     signatures.push((exec, vm_signature));
@@ -641,23 +658,17 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                             .map(with_validation)
                             .transpose()?;
                         let signatures = native_signatures(&method, source, rpc);
-                        if let Some(validated) = rpc {
-                            let name = method.sig.ident.to_string();
-                            let mut members = vec![name.clone()];
-                            if validated {
-                                members.push(format!("{name}_Validate"));
-                            }
-                            members.push(format!("{name}_Implementation"));
-                            members.push(format!("exec{name}"));
+                        let documentation = notes(&method.attrs);
+                        let link = file_link(&path, method.sig.ident.span().start().line)?;
+                        if rpc.is_some() {
                             pipelines.push(RpcPipeline {
                                 owner: method_owner.clone(),
-                                members,
+                                members: signatures.iter().map(|(name, _)| name.clone()).collect(),
                                 source: file_source.clone(),
-                                notes: notes(&method.attrs),
+                                notes: documentation.clone(),
                             });
                         }
                         for (name, signature) in signatures {
-                            let documentation = notes(&method.attrs);
                             let binding = binding.filter(|_| method.sig.ident == name);
                             let (resolver_name, descriptor) = if let Some(binding) = binding {
                                 let (resolver, descriptor) = binding_resolver(binding)?;
@@ -682,7 +693,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                                 resolvers.insert(
                                     resolver_name.clone(),
                                     (
-                                        file_link(&path, method.sig.ident.span().start().line)?,
+                                        link.clone(),
                                         format!(
                                             "Reflection native body: {}::{}",
                                             reflected_path.value(),
@@ -716,7 +727,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                                     .collect::<Vec<_>>()
                                     .join("\n"),
                                 source: file_source.clone(),
-                                link: file_link(&path, method.sig.ident.span().start().line)?,
+                                link: link.clone(),
                                 signature,
                                 parameter_types,
                             });
@@ -769,7 +780,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
     }
     let mut rpc_docs = BTreeMap::new();
     for pipeline in pipelines {
-        let docs = pipeline.render(&mut sources, &mut watches)?;
+        let docs: std::rc::Rc<str> = pipeline.render(&mut sources, &mut watches)?.into();
         for member in pipeline.members {
             rpc_docs.insert(format!("{}::{member}", pipeline.owner), docs.clone());
         }
@@ -810,6 +821,17 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
     }
 
     for binding in bindings {
+        let matching = detours.get(&binding.target).map(Vec::as_slice).unwrap_or_default();
+        let key = format!("binding-{}", binding.resolver);
+        if let Some(pipeline) = rpc_docs.get(&binding.target) {
+            write_document(&directory, &key, pipeline, &mut written)?;
+            for detour in matching {
+                let docs = detour.render(&binding, None, &format!("\n\n{pipeline}"));
+                write_document(&directory, &format!("detour-{}", detour.name), &docs, &mut written)?;
+            }
+            continue;
+        }
+
         let source_link = binding
             .source
             .as_ref()
@@ -830,106 +852,58 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
             format!("`{}` (upstream resolver)", binding.resolver)
         };
 
-        let matching = detours.get(&binding.target).map(Vec::as_slice).unwrap_or_default();
-        let key = format!("binding-{}", binding.resolver);
-        let pipeline = rpc_docs.get(&binding.target);
-        if let Some(docs) = pipeline {
-            write_document(&directory, &key, docs, &mut written)?;
-            if matching.is_empty() {
-                continue;
-            }
-        }
-
-        let mut implementation = native_implementation(
-            binding.source.as_ref(),
-            &format!("{}{}", binding.target, binding.overload.as_deref().unwrap_or("")),
-            false,
-            &mut watches,
-            &mut sources,
-            binding.parameter_types.as_ref(),
-        );
-
-        let mut implementation_name = &binding.target;
-
-        let mut implementation_title = "Native implementation";
-
+        let mut lookup = |target: &str| {
+            native_implementation(
+                binding.source.as_ref(),
+                &format!("{target}{}", binding.overload.as_deref().unwrap_or("")),
+                false,
+                &mut watches,
+                &mut sources,
+                binding.parameter_types.as_ref(),
+            )
+        };
+        let mut implementation = lookup(&binding.target);
+        let mut name = &binding.target;
+        let mut title = "Native implementation";
         if implementation.is_none() {
             if let Some(target) = &binding.rpc_implementation {
-                let related = native_implementation(
-                    binding.source.as_ref(),
-                    &format!("{target}{}", binding.overload.as_deref().unwrap_or("")),
-                    false,
-                    &mut watches,
-                    &mut sources,
-                    binding.parameter_types.as_ref(),
-                );
-
-                if related.is_some() {
-                    implementation = related;
-
-                    implementation_name = target;
-
-                    implementation_title = "Related RPC implementation";
+                implementation = lookup(target);
+                if implementation.is_some() {
+                    name = target;
+                    title = "Related RPC implementation";
                 }
             }
         }
-
-        if pipeline.is_none() {
-            let mut docs = format!(
-                "Native binding to {}.\nResolved by {resolution}",
-                linked(&binding.target, source_link)
-            );
-            for detour in matching {
-                docs.push_str(&format!(
-                    "\n\nOverwritten by {}.\n\n{}",
-                    linked(&detour.name, &detour.link),
-                    block("rust,ignore", &detour.declaration)
-                ));
-            }
-            if !matching.is_empty() {
-                docs.push_str("\n\nDetours apply only when installed and enabled; direct binding calls bypass them.");
-            }
-            if !binding.notes.is_empty() {
-                docs.push_str(&format!("\n\n{}", binding.notes));
-            }
-            append_native(
-                &mut docs,
-                implementation.as_ref(),
-                binding.source.as_ref(),
-                implementation_title,
-                implementation_name,
-            )?;
-            write_document(&directory, &key, &docs, &mut written)?;
+        let mut appendix = String::new();
+        append_native(
+            &mut appendix,
+            implementation.as_ref(),
+            binding.source.as_ref(),
+            title,
+            name,
+        )?;
+        let mut docs = format!(
+            "Native binding to {}.\nResolved by {resolution}",
+            linked(&binding.target, source_link)
+        );
+        for detour in matching {
+            docs.push_str(&format!(
+                "\n\nOverwritten by {}.\n\n{}",
+                linked(&detour.name, &detour.link),
+                block("rust,ignore", &detour.declaration)
+            ));
         }
+        if !matching.is_empty() {
+            docs.push_str("\n\nDetours apply only when installed and enabled; direct binding calls bypass them.");
+        }
+        if !binding.notes.is_empty() {
+            docs.push_str(&format!("\n\n{}", binding.notes));
+        }
+        docs.push_str(&appendix);
+        write_document(&directory, &key, &docs, &mut written)?;
 
         for detour in matching {
-            let mut docs = format!(
-                "Overrides in-game calls to {}.\n\n{}\n\nInvoking `{}` in this project directly skips this detour.",
-                linked(&binding.target, &binding.link),
-                block("rust,ignore", &binding.signature),
-                binding.target
-            );
-
-            if pipeline.is_none() {
-                docs.push_str(&format!("\n\nResolved by {resolution}"));
-            }
-            if !detour.notes.is_empty() {
-                docs.push_str(&format!("\n\n{}", detour.notes));
-            }
-
-            if let Some(pipeline) = pipeline {
-                docs.push_str("\n\n");
-                docs.push_str(pipeline);
-            } else {
-                append_native(
-                    &mut docs,
-                    implementation.as_ref(),
-                    binding.source.as_ref(),
-                    implementation_title,
-                    implementation_name,
-                )?;
-            }
-
+            let docs = detour.render(&binding, Some(&resolution), &appendix);
             write_document(&directory, &format!("detour-{}", detour.name), &docs, &mut written)?;
         }
     }
