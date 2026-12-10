@@ -68,29 +68,12 @@ unsafe impl Reflection for EngineReflection {
             .get();
         let mut names = std::collections::HashMap::new();
         for (&member, &owner) in members {
-            let function = unsafe { find(owner, member)? };
-            let name = unsafe {
-                (*function)
-                    .ustruct
-                    .ufield
-                    .uobject
-                    .uobject_base_utility
-                    .uobject_base
-                    .name_private
-            };
+            let object = unsafe { &(*find(owner, member)?).ustruct.ufield.uobject };
+            let name = object.uobject_base_utility.uobject_base.name_private;
             let key = u64::from(name.comparison_index.value) | (u64::from(name.number) << 32);
             names.insert(key, member);
         }
-        patternsleuth::resolvers::eval(image, |ctx| {
-            Box::pin(super::rpc_senders::discover(
-                ctx,
-                names,
-                lookup,
-                table,
-                process_event as u64,
-            ))
-        })
-        .map_err(|e| e.to_string())
+        super::rpc_senders::discover(image, names, lookup, table, process_event as u64).map_err(|e| e.to_string())
     }
 
     unsafe fn default_object_slot(&self, owner: &str, slot: usize) -> Result<usize, String> {
