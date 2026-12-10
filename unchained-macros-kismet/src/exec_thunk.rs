@@ -1,6 +1,6 @@
 //! Bounded analysis of native calls in reflected Unreal exec thunks.
 
-use crate::rpc::LiveThunkAddress;
+use crate::rpc::{ImageThunkAddress, LiveThunkAddress};
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 use std::ops::Range;
 use windows::Win32::{
@@ -27,6 +27,20 @@ pub struct ExecEnvironment {
 }
 
 impl ExecEnvironment {
+    /// Translate a verified live thunk entry to the scan image's preferred base.
+    pub(super) unsafe fn image_thunk_address(
+        self,
+        LiveThunkAddress(thunk): LiveThunkAddress,
+        image_base: u64,
+    ) -> Result<ImageThunkAddress, String> {
+        unsafe { self.extent(thunk)? };
+        thunk
+            .checked_sub(self.module_base)
+            .and_then(|rva| image_base.checked_add(rva as u64))
+            .map(ImageThunkAddress)
+            .ok_or_else(|| "Invalid reflected thunk address".into())
+    }
+
     /// Select the thunk parameter convention from the reflected argument count.
     pub(super) unsafe fn resolve_direct_call_target(
         self,

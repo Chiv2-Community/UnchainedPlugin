@@ -182,11 +182,15 @@ impl<S> KismetReflectionResolver<S> {
         Ok(arguments)
     }
     pub const fn new(owner: &'static str, member: &'static str) -> Self {
+        Self::for_target(owner, member, BindingTarget::Native)
+    }
+
+    const fn for_target(owner: &'static str, member: &'static str, target: BindingTarget) -> Self {
         Self {
             marker: std::marker::PhantomData,
             owner,
             member,
-            target: BindingTarget::Native,
+            target,
             rpc: None,
             address: OnceLock::new(),
             lock: Mutex::new(()),
@@ -196,23 +200,17 @@ impl<S> KismetReflectionResolver<S> {
     /// The reflected thunk must dispatch on its context object's primary vtable
     /// at this verified byte offset, with the declared native ABI.
     pub const unsafe fn virtual_slot(owner: &'static str, member: &'static str, slot: usize) -> Self {
-        let mut resolver = Self::new(owner, member);
-        resolver.target = BindingTarget::Explicit(slot);
-        resolver
+        Self::for_target(owner, member, BindingTarget::Explicit(slot))
     }
     /// # Safety
     /// The declaration must match the native ABI of the reflected context-object method.
     pub const unsafe fn discover_virtual(owner: &'static str, member: &'static str) -> Self {
-        let mut resolver = Self::new(owner, member);
-        resolver.target = BindingTarget::Discover(VirtualMethod::Implementation);
-        resolver
+        Self::for_target(owner, member, BindingTarget::Discover(VirtualMethod::Implementation))
     }
     /// # Safety
     /// The native ABI must match the validator of this RPC.
     pub const unsafe fn rpc_validator(owner: &'static str, member: &'static str, arity: usize) -> Self {
-        let mut resolver = Self::new(owner, member).with_rpc(arity, true);
-        resolver.target = BindingTarget::Discover(VirtualMethod::Validator);
-        resolver
+        Self::for_target(owner, member, BindingTarget::Discover(VirtualMethod::Validator)).with_rpc(arity, true)
     }
     pub const fn with_rpc(mut self, arity: usize, with_validation: bool) -> Self {
         self.rpc = Some((arity, with_validation));
@@ -221,14 +219,10 @@ impl<S> KismetReflectionResolver<S> {
     /// # Safety
     /// The declared native ABI must match this RPC sender.
     pub const unsafe fn rpc_sender(owner: &'static str, member: &'static str, arity: usize, validated: bool) -> Self {
-        let mut resolver = Self::new(owner, member).with_rpc(arity, validated);
-        resolver.target = BindingTarget::Sender;
-        resolver
+        Self::for_target(owner, member, BindingTarget::Sender).with_rpc(arity, validated)
     }
     pub const fn exec(owner: &'static str, member: &'static str) -> Self {
-        let mut resolver = Self::new(owner, member);
-        resolver.target = BindingTarget::Exec;
-        resolver
+        Self::for_target(owner, member, BindingTarget::Exec)
     }
 }
 
@@ -255,12 +249,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
                 target
             }
             BindingTarget::Discover(method) => unsafe {
-                context.resolve_virtual_method_thunk_address(
-                    self.owner,
-                    thunk,
-                    method,
-                    matches!(self.rpc, Some((_, true))),
-                )?
+                context.virtual_method_address(self.owner, thunk, method, matches!(self.rpc, Some((_, true))))?
             },
         };
         if !matches!(self.target, BindingTarget::Exec) {
