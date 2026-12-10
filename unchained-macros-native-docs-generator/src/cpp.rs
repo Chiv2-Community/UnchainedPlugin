@@ -304,11 +304,12 @@ fn function_declarator(node: Node<'_>) -> Option<Node<'_>> {
 }
 
 fn declarator_name(node: Node<'_>, source: &str) -> Option<String> {
-    let name = function_declarator(node)?.child_by_field_name("declarator")?;
+    let declarator = function_declarator(node)?;
+    let name = declarator.child_by_field_name("declarator")?;
 
     // UHT spells native VM thunk definitions as DEFINE_FUNCTION(Class::execName).
     if &source[name.byte_range()] == "DEFINE_FUNCTION" {
-        let parameters = function_declarator(node)?.child_by_field_name("parameters")?;
+        let parameters = declarator.child_by_field_name("parameters")?;
         let qualified = source[parameters.byte_range()].strip_prefix('(')?.strip_suffix(')')?;
         return Some(qualified.split_whitespace().collect());
     }
