@@ -18,30 +18,21 @@ pub(super) fn find_rpc_sender_rvas(
 ) -> Result<HashMap<&'static str, std::result::Result<u64, String>>> {
     eval(image, |ctx| {
         Box::pin(async move {
-            let find_function_checked_caller_entries: BTreeSet<_> =
-                BinaryMatcher::address(find_function_checked_image_address)
-                    .callers()
-                    .root_functions()
-                    .resolve(ctx)
-                    .await?
-                    .iter()
-                    .map(|function| function.start)
-                    .collect();
-            let mut fname_readers_by_rpc = HashMap::<_, BTreeSet<_>>::new();
-            for caller_entry in find_function_checked_caller_entries {
-                let instructions = BinaryMatcher::address(caller_entry)
-                    .root_functions()
-                    .ensure_one()
-                    .disassemble()
-                    .resolve(ctx)
-                    .await?;
+            let sender_instructions = BinaryMatcher::address(find_function_checked_image_address)
+                .callers()
+                .root_functions()
+                .disassemble()
                 // callers() includes tail jumps; a sender calls FindFunctionChecked directly.
-                if !instructions
-                    .iter()
-                    .any(|op| op.is_call_near() && op.near_branch_target() == find_function_checked_image_address)
-                {
-                    continue;
-                }
+                .filter(|instructions| {
+                    instructions
+                        .iter()
+                        .any(|op| op.is_call_near() && op.near_branch_target() == find_function_checked_image_address)
+                })
+                .resolve(ctx)
+                .await?;
+            let mut fname_readers_by_rpc = HashMap::<_, BTreeSet<_>>::new();
+            for instructions in sender_instructions {
+                let caller_entry = instructions.parent().start;
                 for op in instructions.iter().filter(|op| {
                     op.mnemonic() == Mnemonic::Mov
                         && op.op0_register().is_gpr64()
