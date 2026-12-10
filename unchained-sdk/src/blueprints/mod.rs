@@ -2,6 +2,7 @@
 
 mod dummy_exec;
 mod reflection;
+mod rpc_senders;
 
 use crate::Chivalry2::Engine::FFrame;
 use unchained_macros_core::{apply_patches_for, initialize_bindings_for, PatchState, PatchWriter};
