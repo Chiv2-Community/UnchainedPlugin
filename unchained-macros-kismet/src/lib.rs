@@ -4,6 +4,7 @@ pub use unchained_macros_kismet_impl::kismet_runtime_bindings;
 
 mod exec_binding;
 pub mod observation;
+pub mod rpc;
 pub mod schema;
 
 pub use exec_binding::{DummyExecTarget, KismetExecResolver};
