@@ -1,6 +1,6 @@
 //! Recognize `this->ProcessEvent(this->FindFunctionChecked(NAME_Member), params)` in UHT wrappers.
 use binary_bloodhound::{BinaryMatcher, Control, FunctionEntry, InstructionSite, ValueOrigin, VtableCallTracker};
-use iced_x86::{FlowControl, Instruction, InstructionInfoFactory, OpKind, Register};
+use iced_x86::{FlowControl, Instruction, InstructionInfoFactory, Register};
 use patternsleuth::{
     image::Image,
     resolvers::{ensure_one, eval, Result},
@@ -56,16 +56,16 @@ pub(super) fn discover(
                         _ => None,
                     };
                 }
-                if let Some((member, site)) = found {
+                let slot = observe_dispatch(op, &mut registers, found.map(|(_, site)| site));
+                if let (Some((member, _)), Some(slot)) = (found, slot) {
                     // Controller subclasses may override ProcessEvent. Verify its slot on UObject.
-                    let target = dispatch_slot(op, &registers, site)
-                        .and_then(|slot| object_table.checked_add(slot))
+                    let target = object_table
+                        .checked_add(slot)
                         .and_then(|entry| image.memory.u64_le(entry).ok());
                     if target == Some(process_event) {
                         return Ok(Control::Return(member));
                     }
                 }
-                INSTRUCTION_INFO.with_borrow_mut(|info| registers.observe(op, info));
                 Ok(Control::Continue((range, registers, found)))
             },
         );
@@ -103,33 +103,19 @@ fn contiguous_entry(image: &Image<'_>, mut root: FunctionEntry) -> Result<Functi
     Ok(root)
 }
 
-/// Require the original receiver, the result of this exact lookup, and a primary-vtable call.
-fn dispatch_slot(op: &Instruction, registers: &VtableCallTracker, site: InstructionSite) -> Option<u64> {
-    if !op.is_call_near_indirect()
-        || !matches!(registers.origin(Register::RDX), Some(ValueOrigin::CallReturn { site: origin, .. }) if *origin == site)
-        || registers.origin(Register::RCX) != Some(&ValueOrigin::EntryRegister(Register::RCX))
-    {
-        return None;
-    }
-    let offset = match op.op0_kind() {
-        OpKind::Register => match registers.origin(op.op0_register())? {
-            ValueOrigin::FieldLoad { base, byte_offset } if primary_table(base) => *byte_offset,
-            _ => return None,
-        },
-        OpKind::Memory
-            if op.memory_index() == Register::None
-                && op.segment_prefix() == Register::None
-                && registers.origin(op.memory_base()).is_some_and(primary_table) =>
-        {
-            op.memory_displacement64() as i64
-        }
-        _ => return None,
-    };
-    u64::try_from(offset).ok().filter(|slot| slot % 8 == 0)
-}
-
-fn primary_table(origin: &ValueOrigin) -> bool {
-    matches!(origin, ValueOrigin::FieldLoad { base, byte_offset: 0 } if **base == ValueOrigin::EntryRegister(Register::RCX))
+/// Inspect call arguments before `observe` applies the Win64 call clobbers.
+fn observe_dispatch(
+    op: &Instruction,
+    registers: &mut VtableCallTracker,
+    lookup: Option<InstructionSite>,
+) -> Option<u64> {
+    let passes_lookup =
+        matches!(registers.origin(Register::RDX), Some(ValueOrigin::CallReturn { site, .. }) if Some(*site) == lookup);
+    let call = INSTRUCTION_INFO.with_borrow_mut(|info| registers.observe(op, info))?;
+    (passes_lookup
+        && call.vptr_byte_offset == 0
+        && call.object_instance_origin == ValueOrigin::EntryRegister(Register::RCX))
+    .then_some(call.slot_byte_offset as u64)
 }
 
 #[cfg(test)]
@@ -143,10 +129,15 @@ mod tests {
     const RESTORE_THIS: &[u8] = &[0x48, 0x89, 0xf1]; // mov rcx, rsi
     const OTHER_CALL: &[u8] = &[0xe8, 0, 0, 0, 0];
 
-    #[test_case(&[PASS_RESULT, RESTORE_THIS], Some(24); "passes lookup result on original receiver")]
-    #[test_case(&[OTHER_CALL, PASS_RESULT, RESTORE_THIS], None; "result from another call")]
-    #[test_case(&[PASS_RESULT], None; "receiver not restored")]
-    fn dispatch_slot_checks_lookup_and_receiver(arguments: &[&[u8]], expected: Option<u64>) {
+    const CALL_RBX: &[u8] = &[0xff, 0xd3];
+    const CALL_TABLE_SLOT: &[u8] = &[0xff, 0x50, 24]; // call [rax+24]
+    const LOAD_TABLE: &[u8] = &[0x48, 0x8b, 0x01]; // mov rax, [rcx]
+
+    #[test_case(&[PASS_RESULT, RESTORE_THIS], CALL_RBX, Some(24); "preloaded slot")]
+    #[test_case(&[PASS_RESULT, RESTORE_THIS, LOAD_TABLE], CALL_TABLE_SLOT, Some(24); "memory slot")]
+    #[test_case(&[OTHER_CALL, PASS_RESULT, RESTORE_THIS], CALL_RBX, None; "result from another call")]
+    #[test_case(&[PASS_RESULT], CALL_RBX, None; "receiver not restored")]
+    fn dispatch_slot_checks_lookup_and_receiver(arguments: &[&[u8]], call: &[u8], expected: Option<u64>) {
         let prefix = [
             0x48, 0x89, 0xce, // mov rsi, rcx
             0x48, 0x8b, 0x01, // mov rax, [rcx]
@@ -159,7 +150,10 @@ mod tests {
         for op in Decoder::new(64, &setup, DecoderOptions::NONE) {
             registers.observe(&op, &mut info);
         }
-        let dispatch = Decoder::new(64, &[0xff, 0xd3], DecoderOptions::NONE).decode(); // call rbx
-        assert_eq!(dispatch_slot(&dispatch, &registers, InstructionSite(10)), expected);
+        let dispatch = Decoder::new(64, call, DecoderOptions::NONE).decode();
+        assert_eq!(
+            observe_dispatch(&dispatch, &mut registers, Some(InstructionSite(10))),
+            expected
+        );
     }
 }
