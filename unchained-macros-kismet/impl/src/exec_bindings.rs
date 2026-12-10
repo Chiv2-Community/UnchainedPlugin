@@ -1,9 +1,10 @@
 use crate::cfg_attributes;
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
+use syn::ext::IdentExt;
 use syn::{FnArg, Type};
 
-fn value_type(ty: &Type) -> syn::Result<Type> {
+fn value_type(ty: &Type) -> syn::Result<&Type> {
     if let Type::Reference(reference) = ty {
         if reference.mutability.is_some() || reference.lifetime.is_some() {
             return Err(syn::Error::new_spanned(
@@ -12,9 +13,9 @@ fn value_type(ty: &Type) -> syn::Result<Type> {
             ));
         }
 
-        Ok((*reference.elem).clone())
+        Ok(&reference.elem)
     } else {
-        Ok(ty.clone())
+        Ok(ty)
     }
 }
 
@@ -67,14 +68,14 @@ pub fn expand_method(
     }
 
     let method_name = &signature.ident;
-    let member = method_name.to_string();
-    let prefix = format!("__UNCHAINED_EXEC_{class}_{method_name}");
-    let resolver = format_ident!("{prefix}_RESOLVER");
-    let binding = format_ident!("{prefix}_BINDING");
-    let descriptor = format_ident!("{prefix}_LISTENERS");
-    let dispatch = format_ident!("{prefix}_dispatch");
-    let entry = format_ident!("{prefix}_entry");
-    let associated = format_ident!("__UNCHAINED_TARGET_{method_name}");
+    let member = method_name.unraw().to_string();
+    let prefix = format_ident!("__UNCHAINED_EXEC_{}_{}", class, method_name);
+    let resolver = format_ident!("{}_RESOLVER", prefix);
+    let binding = format_ident!("{}_BINDING", prefix);
+    let descriptor = format_ident!("{}_LISTENERS", prefix);
+    let dispatch = format_ident!("{}_dispatch", prefix);
+    let entry = format_ident!("{}_entry", prefix);
+    let associated = format_ident!("__UNCHAINED_TARGET_{}", method_name);
     let visibility = &method.vis;
 
     let attributes = &method.attrs;
@@ -95,9 +96,9 @@ pub fn expand_method(
         let ty = value_type(&input.ty)?;
         let local = format_ident!("argument_{index}");
 
-        parameters.push(parameter(&ty)?);
+        parameters.push(parameter(ty)?);
 
-        if matches!(&ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "bool")) {
+        if matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "bool")) {
             decode.push(quote! {
                 let #local = unsafe { inputs.get(#index).expect("validated exec argument").boolean() };
             });
