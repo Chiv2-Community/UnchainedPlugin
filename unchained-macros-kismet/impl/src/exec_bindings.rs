@@ -1,7 +1,7 @@
 use crate::cfg_attributes;
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
-use syn::{FnArg, ReturnType, Type};
+use syn::{FnArg, Type};
 
 fn value_type(ty: &Type) -> syn::Result<Type> {
     if let Type::Reference(reference) = ty {
@@ -102,7 +102,7 @@ pub fn expand_method(
         let FnArg::Typed(input) = input else {
             return Err(syn::Error::new_spanned(
                 input,
-                "exec declarations have explicit inputs, not Rust receivers",
+                "exec declarations take explicit inputs; omit the `self` parameter",
             ));
         };
 
@@ -128,14 +128,13 @@ pub fn expand_method(
         types.push(ty);
     }
 
-    let result_parameter = match &signature.output {
-        ReturnType::Default => quote!(None),
-        ReturnType::Type(_, ty) if matches!(&**ty, Type::Tuple(tuple) if tuple.elems.is_empty()) => quote!(None),
-        ReturnType::Type(_, ty) if matches!(&**ty, Type::Reference(_)) => {
+    let result_parameter = match crate::return_value(&signature.output) {
+        None => quote!(None),
+        Some(ty @ Type::Reference(_)) => {
             return Err(syn::Error::new_spanned(ty, "exec result references are unsupported"))
         }
 
-        ReturnType::Type(_, ty) => {
+        Some(ty) => {
             let parameter = parameter(ty)?;
 
             quote!(Some(#parameter))
