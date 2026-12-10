@@ -26,7 +26,7 @@ pub(super) fn find_rpc_sender_rvas(
     find_function_checked_image_address: u64,
     uobject_vtable_image_address: u64,
     process_event_runtime_address: u64,
-) -> Result<HashMap<&'static str, std::result::Result<u64, String>>> {
+) -> Result<unchained_macros_kismet::rpc::RpcSenderOffsets> {
     let process_event_calls = BinaryMatcher::address(find_function_checked_image_address)
         .callers_via([CallerOpcode::CallRel32])
         .root_functions()
