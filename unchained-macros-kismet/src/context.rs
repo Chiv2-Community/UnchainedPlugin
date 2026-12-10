@@ -90,22 +90,15 @@ impl KismetContext {
             }
         }
         if let Some(image) = image {
-            let senders = senders.into_keys().collect();
-            let (slots, offsets) = patternsleuth::resolvers::eval(&image, |ctx| {
-                Box::pin(async {
-                    (
-                        rpc::resolve_thunks(ctx, thunks).await,
-                        rpc::sender_offsets(ctx, &senders).await,
-                    )
-                })
-            });
-            self.receiver_slots = slots;
-            self.sender_offsets = offsets.unwrap_or_else(|error| {
-                senders
-                    .into_iter()
-                    .map(|member| (member, Err(error.to_string())))
-                    .collect()
-            });
+            self.receiver_slots =
+                patternsleuth::resolvers::eval(&image, |ctx| Box::pin(rpc::resolve_thunks(ctx, thunks)));
+            if !senders.is_empty() {
+                self.sender_offsets = unsafe {
+                    self.reflection
+                        .rpc_sender_offsets(&image, self.environment.module_base, &senders)
+                }
+                .unwrap_or_else(|error| senders.into_keys().map(|member| (member, Err(error.clone()))).collect());
+            }
         }
         self.prepared_functions = functions;
         let result = unsafe { initialize_selected_bindings(self, bindings) };
