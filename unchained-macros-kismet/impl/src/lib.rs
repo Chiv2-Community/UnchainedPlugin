@@ -4,7 +4,8 @@ use quote::{format_ident, quote};
 use syn::{Ident, ImplItem, ImplItemFn, ItemImpl, LitStr, Type};
 
 mod exec_bindings;
-mod rpc;
+mod method_attributes;
+use method_attributes::MethodAttributes;
 
 /// Bind native C++ methods by reflected class path through the host's Kismet backend.
 /// Native methods resolve C++ bodies; `#[dummy]` methods observe exec entry only.
@@ -95,17 +96,6 @@ enum NativeTargetResolution {
 }
 
 impl NativeTargetResolution {
-    fn take(method: &mut ImplItemFn, rpc: bool) -> syn::Result<Self> {
-        let Some(index) = method.attrs.iter().position(|a| a.path().is_ident("kismet_virtual")) else {
-            return Ok(if rpc { Self::DiscoverVirtual } else { Self::DirectCall });
-        };
-        let attr = method.attrs.remove(index);
-        match attr.meta {
-            syn::Meta::Path(_) => Ok(Self::DiscoverVirtual),
-            _ => Ok(Self::VirtualSlot(attr.parse_args()?)),
-        }
-    }
-
     fn resolver(&self, owner: &LitStr, member: &str) -> Tokens {
         let resolver = quote!(::unchained_macros_kismet::KismetReflectionResolver);
         match self {
@@ -150,29 +140,16 @@ struct Bindings<'a> {
 
 impl Bindings<'_> {
     fn expand_method(&mut self, mut method: ImplItemFn) -> syn::Result<()> {
-        let rpc = rpc::Rpc::take(&mut method)?;
-        let resolution = NativeTargetResolution::take(&mut method, rpc.is_some())?;
-        if method.attrs.iter().any(|attr| {
-            attr.path()
-                .segments
-                .last()
-                .is_some_and(|s| s.ident == "bind_resolved_func")
-        }) {
-            return Err(syn::Error::new_spanned(
-                method,
-                "Kismet methods cannot also declare an address binding",
-            ));
-        }
+        let MethodAttributes { rpc, dummy, resolution } = MethodAttributes::take(&mut method)?;
         let name = method.sig.ident.to_string();
         let member = match resolution {
             NativeTargetResolution::DirectCall => &name,
             _ => name.strip_suffix("_Implementation").unwrap_or(&name),
         };
-        let dummy = method.attrs.iter().any(|attr| attr.path().is_ident("dummy"));
         let mut check = Tokens::new();
         if let Some(rpc) = rpc {
             let arity = rpc_arity(&method.sig)?;
-            let validated = rpc.with_validation;
+            let validated = rpc.with_validation.is_some_and(|value| value.value);
             if validated && matches!(resolution, NativeTargetResolution::VirtualSlot(_)) {
                 return Err(syn::Error::new_spanned(
                     &method.sig.ident,

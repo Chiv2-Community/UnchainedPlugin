@@ -66,19 +66,6 @@ pub fn expand_method(
         ));
     }
 
-    let annotations: Vec<_> = method.attrs.iter().filter(|a| a.path().is_ident("dummy")).collect();
-
-    if annotations.len() != 1 {
-        return Err(syn::Error::new_spanned(
-            method,
-            "exec observation requires exactly one #[dummy] declaration and current binary evidence",
-        ));
-    }
-
-    if !matches!(&annotations[0].meta, syn::Meta::Path(_)) {
-        return Err(syn::Error::new_spanned(annotations[0], "#[dummy] takes no parameters"));
-    }
-
     let method_name = &signature.ident;
     let member = method_name.to_string();
     let prefix = format!("__UNCHAINED_EXEC_{class}_{method_name}");
@@ -90,9 +77,8 @@ pub fn expand_method(
     let associated = format_ident!("__UNCHAINED_TARGET_{method_name}");
     let visibility = &method.vis;
 
-    let mut attributes = method.attrs.clone();
-    attributes.retain(|a| !a.path().is_ident("dummy"));
-    let attributes_cfg: Vec<_> = cfg_attributes(&attributes).collect();
+    let attributes = &method.attrs;
+    let attributes_cfg: Vec<_> = cfg_attributes(attributes).collect();
     let mut types = Vec::new();
     let mut parameters = Vec::new();
     let mut decode = Vec::new();
