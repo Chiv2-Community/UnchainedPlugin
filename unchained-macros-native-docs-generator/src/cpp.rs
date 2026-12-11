@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{btree_map::Entry, BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -102,7 +102,6 @@ impl SourceIndex {
     }
 
     fn load(&mut self, path: &Path) -> Result<&mut SourceFile> {
-        use std::collections::btree_map::Entry;
         Ok(match self.files.entry(path.to_owned()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(SourceFile {
@@ -125,25 +124,22 @@ impl SourceIndex {
     }
 
     fn index_module(&mut self, module: &Path, target: &str) -> Result<()> {
-        self.requests
-            .entry(module.to_owned())
-            .or_default()
-            .insert(target.to_owned());
+        let requests = self.requests.entry(module.to_owned()).or_default();
+        requests.insert(target.to_owned());
 
-        if let std::collections::btree_map::Entry::Vacant(entry) = self.modules.entry(module.to_owned()) {
-            let mut files = BTreeSet::new();
+        let indexed = match self.modules.entry(module.to_owned()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let mut files = BTreeSet::new();
+                cpp_files(module, &mut files)?;
+                entry.insert(ModuleIndex {
+                    files,
+                    functions: BTreeMap::new(),
+                })
+            }
+        };
 
-            cpp_files(module, &mut files)?;
-
-            entry.insert(ModuleIndex {
-                files,
-                functions: BTreeMap::new(),
-            });
-        }
-
-        let indexed = &self.modules[module];
-
-        let mut pending: BTreeMap<_, std::result::Result<Vec<IndexedFunction>, String>> = self.requests[module]
+        let mut pending: BTreeMap<_, std::result::Result<Vec<IndexedFunction>, String>> = requests
             .iter()
             .filter(|target| !indexed.functions.contains_key(*target))
             .map(|target| (target.clone(), Ok(Vec::new())))
@@ -165,7 +161,7 @@ impl SourceIndex {
                 continue;
             }
 
-            let parsed = (|| -> Result<Vec<Definition>> {
+            let parsed = (|| -> Result<()> {
                 let source = std::str::from_utf8(&bytes)
                     .with_context(|| format!("Native source is not UTF-8: {}", path.display()))?;
 
@@ -175,38 +171,32 @@ impl SourceIndex {
 
                 definitions(tree.root_node(), source, Some(&wanted), &mut found);
 
-                Ok(found)
-            })();
-
-            match parsed {
-                Ok(found) => {
-                    let source = std::str::from_utf8(&bytes).unwrap();
-
-                    for definition in found {
-                        for (target, functions) in &mut pending {
-                            if definition.matches(target) {
-                                if let Ok(functions) = functions {
-                                    functions.push(IndexedFunction {
-                                        implementation: definition.implementation(path, source),
-                                        definition: definition.clone(),
-                                    });
-                                }
-                            }
+                for definition in found {
+                    for (target, functions) in &mut pending {
+                        if !definition.matches(target) {
+                            continue;
+                        }
+                        if let Ok(functions) = functions {
+                            functions.push(IndexedFunction {
+                                implementation: definition.implementation(path, source),
+                                definition: definition.clone(),
+                            });
                         }
                     }
                 }
 
-                Err(error) => {
-                    for (target, functions) in &mut pending {
-                        if may_contain_implementation(&bytes, target) {
-                            *functions = Err(error.to_string());
-                        }
+                Ok(())
+            })();
+            if let Err(error) = parsed {
+                for (target, functions) in &mut pending {
+                    if may_contain_implementation(&bytes, target) {
+                        *functions = Err(error.to_string());
                     }
                 }
             }
         }
 
-        self.modules.get_mut(module).unwrap().functions.extend(pending);
+        indexed.functions.extend(pending);
 
         Ok(())
     }
