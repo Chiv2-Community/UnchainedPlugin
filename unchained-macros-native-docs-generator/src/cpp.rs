@@ -101,15 +101,15 @@ impl SourceIndex {
         Self::default()
     }
 
-    fn load(&mut self, path: &Path) -> Result<()> {
-        if let std::collections::btree_map::Entry::Vacant(entry) = self.files.entry(path.to_owned()) {
-            entry.insert(SourceFile {
+    fn load(&mut self, path: &Path) -> Result<&mut SourceFile> {
+        use std::collections::btree_map::Entry;
+        Ok(match self.files.entry(path.to_owned()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(SourceFile {
                 bytes: fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?,
                 declarations: None,
-            });
-        }
-
-        Ok(())
+            }),
+        })
     }
 
     /// Register all planned method lookups before generation to batch file reads.
@@ -604,9 +604,7 @@ impl SourceIndex {
     ) -> Result<Option<Implementation>> {
         let (_, header) = native_header(root, header)?;
 
-        self.load(&header)?;
-
-        let (source, declarations) = self.files.get_mut(&header).unwrap().parse(&header)?;
+        let (source, declarations) = self.load(&header)?.parse(&header)?;
 
         let mut found = select(declarations)
             .iter()
@@ -705,9 +703,13 @@ impl SourceIndex {
 
         let mut implementations = Vec::new();
 
-        self.load(&header)?;
-
-        let file = self.files.get_mut(&header).unwrap();
+        let matches = |definition: &Definition| {
+            definition.matches(&target)
+                && overload
+                    .as_ref()
+                    .is_none_or(|key| definition.overload.as_ref() == Some(key))
+        };
+        let file = self.load(&header)?;
 
         if memchr::memmem::find(&file.bytes, method.as_bytes()).is_some() {
             let (source, declarations) = file.parse(&header)?;
@@ -716,12 +718,7 @@ impl SourceIndex {
                 declarations
                     .functions
                     .iter()
-                    .filter(|definition| {
-                        definition.matches(&target)
-                            && overload
-                                .as_ref()
-                                .is_none_or(|key| definition.overload.as_ref() == Some(key))
-                    })
+                    .filter(|definition| matches(definition))
                     .map(|definition| (definition.overload.clone(), definition.implementation(&header, source))),
             );
         }
@@ -735,13 +732,7 @@ impl SourceIndex {
         implementations.extend(
             functions
                 .iter()
-                .filter(|function| {
-                    function.implementation.path != header
-                        && function.definition.matches(&target)
-                        && overload
-                            .as_ref()
-                            .is_none_or(|key| function.definition.overload.as_ref() == Some(key))
-                })
+                .filter(|function| function.implementation.path != header && matches(&function.definition))
                 .map(|function| (function.definition.overload.clone(), function.implementation.clone())),
         );
 
