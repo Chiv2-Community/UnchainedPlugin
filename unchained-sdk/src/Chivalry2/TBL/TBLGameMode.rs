@@ -339,7 +339,7 @@ impl ATBLGameMode {
 
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/TBL.TBLGameMode")]
 impl ATBLGameMode {
-    #[kismet_virtual(0x9b0)]
+    #[kismet_virtual]
     pub unsafe fn BroadcastChat(
         self: *mut Self,
         sender: *mut AActor,
@@ -352,6 +352,6 @@ impl ATBLGameMode {
     /// # Safety
     /// Self must be a live native game mode, text a live FText. Call on the
     /// engine thread; neither pointer is owned by this call.
-    #[kismet_virtual(0x9b8)]
+    #[kismet_virtual]
     pub unsafe fn BroadcastLocalizedChat(self: *mut Self, text: *const FText, chat_type: EChatType) {}
 }
