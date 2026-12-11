@@ -417,20 +417,22 @@ impl RpcPipeline {
                 let (root, header) = source?.local.as_ref()?;
                 sources.reflected_declaration(root, header, &target).ok().flatten()
             });
-            let url = if let Some(original) = &original {
-                Some(file_link(&original.path, original.line)?)
+            let heading = if let Some(original) = &original {
+                linked(&target, &file_link(&original.path, original.line)?)
             } else {
                 missing.push(format!("`{member}`"));
-                source
-                    .filter(|s| {
-                        member == sender
+                match source {
+                    Some(s)
+                        if member == sender
                             && s.local
                                 .as_ref()
-                                .is_none_or(|(root, header)| root.join(header).is_file())
-                    })
-                    .map(|s| s.url.clone())
+                                .is_none_or(|(root, header)| root.join(header).is_file()) =>
+                    {
+                        linked(&target, &s.url)
+                    }
+                    _ => target,
+                }
             };
-            let heading = url.map_or_else(|| target.clone(), |url| linked(&target, &url));
             docs.push_str(&format!("\n\n{marker} {heading}"));
             let notes = notes.join("\n");
             if !notes.trim().is_empty() {
@@ -640,6 +642,15 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                             .transpose()?;
                         let signatures = native_signatures(&method, source, rpc);
                         let documentation = notes(&method.attrs);
+                        let directive = |prefix: &str| {
+                            documentation
+                                .lines()
+                                .find_map(|line| line.strip_prefix(prefix))
+                                .map(|value| value.trim().trim_matches('`').to_owned())
+                        };
+                        const RPC_IMPLEMENTATION: &str = "Native RPC implementation: ";
+                        let overload = directive("Native overload: ");
+                        let rpc_implementation = directive(RPC_IMPLEMENTATION);
                         let link = file_link(&path, method.sig.ident.span().start().line)?;
                         if rpc.is_some() {
                             pipelines.push(RpcPipeline {
@@ -649,6 +660,11 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                                 notes: documentation.clone(),
                             });
                         }
+                        let binding_notes = documentation
+                            .lines()
+                            .filter(|line| !line.starts_with(RPC_IMPLEMENTATION))
+                            .collect::<Vec<_>>()
+                            .join("\n");
                         for (name, signature) in signatures {
                             let binding = binding.filter(|_| method.sig.ident == name);
                             let (resolver_name, descriptor) =
@@ -679,21 +695,11 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
 
                             bindings.push(Binding {
                                 target: format!("{native_owner}::{name}"),
-                                overload: documentation
-                                    .lines()
-                                    .find_map(|line| line.strip_prefix("Native overload: "))
-                                    .map(|selector| selector.trim().trim_matches('`').to_owned()),
-                                rpc_implementation: documentation
-                                    .lines()
-                                    .find_map(|line| line.strip_prefix("Native RPC implementation: "))
-                                    .map(|target| target.trim().trim_matches('`').to_owned()),
+                                overload: overload.clone(),
+                                rpc_implementation: rpc_implementation.clone(),
                                 resolver: resolver_name,
                                 descriptor,
-                                notes: documentation
-                                    .lines()
-                                    .filter(|line| !line.starts_with("Native RPC implementation: "))
-                                    .collect::<Vec<_>>()
-                                    .join("\n"),
+                                notes: binding_notes.clone(),
                                 source: file_source.clone(),
                                 link: link.clone(),
                                 signature,
