@@ -58,6 +58,49 @@ struct Detour {
     declaration: String,
 }
 
+struct NativeTarget<'a> {
+    name: &'a str,
+    title: &'a str,
+}
+
+struct ResolvedNativeTarget<'a> {
+    target: NativeTarget<'a>,
+    implementation: cpp::Implementation,
+}
+
+impl Binding {
+    fn native_targets(&self) -> impl Iterator<Item = NativeTarget<'_>> {
+        std::iter::once(NativeTarget {
+            name: &self.target,
+            title: "Native implementation",
+        })
+        .chain(self.rpc_implementation.as_deref().map(|name| NativeTarget {
+            name,
+            title: "Related RPC implementation",
+        }))
+    }
+}
+
+impl Detour {
+    fn render(&self, binding: &Binding, resolution: Option<&str>, appendix: &str) -> String {
+        let mut docs = format!(
+            "Overrides in-game calls to {}.\n\n{}\n\nInvoking `{}` in this project directly skips this detour.",
+            linked(&binding.target, &binding.link),
+            block("rust,ignore", &binding.signature),
+            binding.target
+        );
+        if let Some(resolution) = resolution {
+            docs.push_str(&format!("\n\nResolved by {resolution}"));
+        }
+        if !self.notes.is_empty() {
+            docs.push_str(&format!("\n\n{}", self.notes));
+        }
+        docs.push_str("\n\n");
+        docs.push_str(appendix);
+        docs
+    }
+}
+
 fn attr<'a>(attrs: &'a [Attribute], name: &str) -> Option<&'a Attribute> {
     attrs
         .iter()
@@ -167,16 +210,13 @@ fn configured_root(manifest: &Path, name: &str, default: &str, local: &toml::Val
         .to_string())
 }
 
-fn native_source(source: &str, roots: &BTreeMap<&str, String>) -> Result<Option<Source>> {
-    let Some(url) = source
-        .lines()
-        .take_while(|line| line.starts_with("//!"))
-        .find_map(|line| {
-            line.strip_prefix("//! Native source: <")?
-                .split_once('>')
-                .map(|pair| pair.0)
-        })
-    else {
+const SOURCE_PREFIX: &str = "Native source: <";
+
+fn native_source<'a>(
+    mut notes: impl Iterator<Item = &'a str>,
+    roots: &BTreeMap<&str, String>,
+) -> Result<Option<Source>> {
+    let Some(url) = notes.find_map(|line| line.strip_prefix(SOURCE_PREFIX)?.split_once('>').map(|(url, _)| url)) else {
         return Ok(None);
     };
 
@@ -187,9 +227,13 @@ fn native_source(source: &str, roots: &BTreeMap<&str, String>) -> Result<Option<
         .map(|parts| parts.collect::<Vec<_>>())
         .unwrap_or_default();
 
-    let key = match parts.as_slice() {
-        ["Chiv2-Community", "ArgonSDK", "blob" | "tree", _, ..] => "ARGON_SDK_SOURCE_LOCATION",
-        ["EpicGames", "UnrealEngine", "blob" | "tree", _, ..] => "UE_SOURCE_LOCATION",
+    let (key, path) = match (parsed.host_str(), parts.as_slice()) {
+        (Some("github.com"), ["Chiv2-Community", "ArgonSDK", "blob" | "tree", _, path @ ..]) => {
+            ("ARGON_SDK_SOURCE_LOCATION", path)
+        }
+        (Some("github.com"), ["EpicGames", "UnrealEngine", "blob" | "tree", _, path @ ..]) => {
+            ("UE_SOURCE_LOCATION", path)
+        }
         _ => {
             return Ok(Some(Source {
                 url: url.to_owned(),
@@ -198,14 +242,7 @@ fn native_source(source: &str, roots: &BTreeMap<&str, String>) -> Result<Option<
         }
     };
 
-    if parsed.host_str() != Some("github.com") {
-        return Ok(Some(Source {
-            url: url.to_owned(),
-            local: None,
-        }));
-    }
-
-    let relative = parts[4..].join("/");
+    let relative = path.join("/");
 
     let root = &roots[key];
 
@@ -253,11 +290,10 @@ fn native_target(path: &syn::Path) -> String {
         .join("::")
 }
 
-fn binding_resolver(attribute: &Attribute) -> syn::Result<(syn::Path, Option<syn::Expr>)> {
+fn binding_args<A: syn::parse::Parse, B: syn::parse::Parse>(attribute: &Attribute) -> syn::Result<(A, Option<B>)> {
     attribute.parse_args_with(|input: syn::parse::ParseStream| {
-        let path = input.parse()?;
-
-        let descriptor = if input.is_empty() {
+        let first = input.parse()?;
+        let second = if input.is_empty() {
             None
         } else {
             input.parse::<syn::Token![,]>()?;
@@ -265,14 +301,166 @@ fn binding_resolver(attribute: &Attribute) -> syn::Result<(syn::Path, Option<syn
             Some(input.parse()?)
         };
 
-        Ok((path, descriptor))
+        Ok((first, second))
     })
+}
+
+fn with_validation(rpc: &Attribute) -> syn::Result<bool> {
+    let mut validated = false;
+    if matches!(rpc.meta, syn::Meta::List(_)) {
+        rpc.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("with_validation") {
+                return Err(meta.error("expected with_validation"));
+            }
+            validated = meta.value()?.parse::<syn::LitBool>()?.value;
+            Ok(())
+        })?;
+    }
+    Ok(validated)
+}
+
+fn native_signatures(method: &syn::ImplItemFn, source: &str, rpc: Option<bool>) -> Vec<(String, String)> {
+    let sig = &method.sig;
+    let span = if matches!(method.vis, syn::Visibility::Inherited) {
+        sig.span()
+    } else {
+        method.vis.span().join(sig.span()).unwrap_or(sig.span())
+    };
+    let declaration = text(source, span);
+    let name = &sig.ident;
+    let mut signatures = vec![(name.to_string(), format!("{declaration};"))];
+    let Some(validated) = rpc else {
+        return signatures;
+    };
+
+    // Replace only the identifier in the authored signature; the instance pointer and arguments
+    // belong to the native method, not the reflected exec wrapper.
+    let end = name.span().byte_range().end - span.byte_range().start;
+    let (prefix, rest) = declaration.split_at(end);
+    if validated {
+        let args_end = sig.paren_token.span.close().byte_range().end - name.span().byte_range().end;
+        let args = &rest[..args_end];
+        signatures.push((format!("{name}_Validate"), format!("{prefix}_Validate{args} -> bool;")));
+    }
+    signatures.push((
+        format!("{name}_Implementation"),
+        format!("{prefix}_Implementation{rest};"),
+    ));
+    let exec = format!("exec{name}");
+    let vm_signature = format!("unsafe fn {exec}(context: *mut ::core::ffi::c_void, frame: *mut ::core::ffi::c_void, result: *mut ::core::ffi::c_void);");
+    signatures.push((exec, vm_signature));
+    signatures
+}
+
+struct RpcPipeline {
+    owner: String,
+    members: Vec<String>, // Sender, optional validator, implementation, exec thunk.
+    source: Option<Source>,
+    notes: String,
+}
+
+fn atx_heading(line: &str) -> Option<(&str, &str)> {
+    let heading = line.trim_start_matches(' ');
+    if line.len() - heading.len() > 3 {
+        return None;
+    }
+    let (marker, title) = heading.split_at(heading.bytes().take_while(|&b| b == b'#').count());
+    if !(1..=6).contains(&marker.len()) || !title.starts_with([' ', '\t']) {
+        return None;
+    }
+    let title = title.trim();
+    let before_hashes = title.trim_end_matches('#');
+    let title = if before_hashes.ends_with([' ', '\t']) {
+        before_hashes.trim_end()
+    } else {
+        title
+    };
+    Some((marker, title))
+}
+
+impl RpcPipeline {
+    fn render(&self, sources: &mut cpp::SourceIndex, watches: &mut BTreeSet<PathBuf>) -> Result<String> {
+        let sender = &self.members[0];
+        let mut docs = format!("{}::{sender} RPC Pipeline", self.owner);
+        let mut sections = vec![("##", Vec::new()); self.members.len()];
+        let mut section = 0;
+        let mut fence = None;
+        for line in self.notes.lines() {
+            let trimmed = line.trim_start();
+            let delimiter = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'));
+            if let Some(c) = delimiter {
+                let length = trimmed.chars().take_while(|&ch| ch == c).count();
+                if fence
+                    .is_some_and(|(marker, size)| marker == c && length >= size && trimmed[length..].trim().is_empty())
+                {
+                    fence = None;
+                } else if fence.is_none() && length >= 3 {
+                    fence = Some((c, length));
+                }
+            }
+            if fence.is_none() {
+                if let Some((marker, title)) = atx_heading(line) {
+                    if let Some(index) = self.members.iter().position(|member| member == title) {
+                        section = index;
+                        sections[index].0 = marker;
+                        continue;
+                    }
+                }
+            }
+            sections[section].1.push(line);
+        }
+        let mut missing = Vec::new();
+        for (member, (marker, notes)) in self.members.iter().zip(sections) {
+            let target = format!("{}::{member}", self.owner);
+            let source = self.source.as_ref();
+            let original = native_implementation(source, &target, watches, sources, None).or_else(|| {
+                let (root, header) = source?.local.as_ref()?;
+                sources.reflected_declaration(root, header, &target).ok().flatten()
+            });
+            let heading = if let Some(original) = &original {
+                linked(&target, &file_link(&original.path, original.line)?)
+            } else {
+                missing.push(format!("`{member}`"));
+                match source {
+                    Some(s)
+                        if member == sender
+                            && s.local
+                                .as_ref()
+                                .is_none_or(|(root, header)| root.join(header).is_file()) =>
+                    {
+                        linked(&target, &s.url)
+                    }
+                    _ => target,
+                }
+            };
+            docs.push_str(&format!("\n\n{marker} {heading}"));
+            let notes = notes.join("\n");
+            if !notes.trim().is_empty() {
+                docs.push_str(&format!("\n\n{}", notes.trim()));
+            }
+            if let Some(original) = original {
+                docs.push_str(&format!("\n\n{}", block("cpp", &original.code)));
+            }
+            // Markdown collapses empty lines; keep one visible spacer below the rule.
+            docs.push_str("\n\n---\n\n&nbsp;");
+        }
+        if !missing.is_empty() {
+            docs.push_str("\n\n");
+            if self.source.as_ref().is_some_and(|s| s.local.is_none()) {
+                docs.push_str(CONFIGURATION_NOTE);
+            } else if missing.len() == self.members.len() {
+                docs.push_str(NO_CPP_SOURCES);
+            } else {
+                docs.push_str(&format!("No C++ source available for {}.", missing.join(", ")));
+            }
+        }
+        Ok(docs)
+    }
 }
 
 fn native_implementation(
     source: Option<&Source>,
     target: &str,
-    class: bool,
     watches: &mut BTreeSet<PathBuf>,
     sources: &mut cpp::SourceIndex,
     parameter_types: Option<&signature::BindingSignature>,
@@ -281,42 +469,26 @@ fn native_implementation(
 
     watches.insert(root.join(header));
 
-    if !class {
-        watches.insert(cpp::module_directory(&root.join(header), root));
-    }
-
-    if class {
-        sources.find_class(root, header, target).ok().flatten()
-    } else {
-        sources
-            .find_implementation_for_binding(root, header, target, parameter_types)
-            .ok()
-            .flatten()
-    }
+    watches.insert(cpp::module_directory(&root.join(header), root));
+    sources
+        .find_implementation_for_binding(root, header, target, parameter_types)
+        .ok()
+        .flatten()
 }
 
-fn append_native(
-    docs: &mut String,
-    implementation: Option<&cpp::Implementation>,
-    source: Option<&Source>,
-    title: &str,
-    name: &str,
-) -> Result<()> {
-    docs.push_str("\n\n");
-
-    if let Some(implementation) = implementation {
-        docs.push_str(&format!(
-            "{title}: {}\n\n{}",
-            linked(name, &file_link(&implementation.path, implementation.line)?),
+fn native_section(resolved: Option<ResolvedNativeTarget<'_>>, source: Option<&Source>) -> Result<String> {
+    if let Some(ResolvedNativeTarget { target, implementation }) = resolved {
+        Ok(format!(
+            "{}: {}\n\n{}",
+            target.title,
+            linked(target.name, &file_link(&implementation.path, implementation.line)?),
             block("cpp", &implementation.code)
-        ));
+        ))
     } else if source.is_some_and(|source| source.local.is_none()) {
-        docs.push_str(CONFIGURATION_NOTE);
+        Ok(CONFIGURATION_NOTE.to_owned())
     } else {
-        docs.push_str(NO_CPP_SOURCES);
+        Ok(NO_CPP_SOURCES.to_owned())
     }
-
-    Ok(())
 }
 
 fn write_document(directory: &Path, key: &str, docs: &str, written: &mut BTreeSet<String>) -> Result<()> {
@@ -346,16 +518,10 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
         toml::Value::Table(Default::default())
     };
 
-    let roots = BTreeMap::from([
-        (
-            "ARGON_SDK_SOURCE_LOCATION",
-            configured_root(workspace, "ARGON_SDK_SOURCE_LOCATION", ARGON, &local)?,
-        ),
-        (
-            "UE_SOURCE_LOCATION",
-            configured_root(workspace, "UE_SOURCE_LOCATION", UE, &local)?,
-        ),
-    ]);
+    let mut roots = BTreeMap::new();
+    for (name, default) in [("ARGON_SDK_SOURCE_LOCATION", ARGON), ("UE_SOURCE_LOCATION", UE)] {
+        roots.insert(name, configured_root(workspace, name, default, &local)?);
+    }
 
     let mut watches = BTreeSet::from([workspace.join(".cargo")]);
     let mut files = Vec::new();
@@ -367,6 +533,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
     let mut types = Vec::new();
 
     let mut bindings = Vec::new();
+    let mut pipelines = Vec::new();
 
     let mut detours: BTreeMap<String, Vec<Detour>> = BTreeMap::new();
 
@@ -381,7 +548,11 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
         // Syn skips the shebang text but keeps its newline when tokenizing.
         let source = &source[file.shebang.as_deref().map_or(0, str::len)..];
 
-        let file_source = native_source(source, &roots)?;
+        let module_notes = source
+            .lines()
+            .map_while(|line| line.strip_prefix("//!"))
+            .filter_map(|line| line.strip_prefix(' '));
+        let file_source = native_source(module_notes, &roots)?;
 
         for item in file.items {
             let native_type = match &item {
@@ -396,22 +567,15 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                 if attr(attrs, "runtime_bindings").is_some() {
                     let documentation = notes(attrs);
 
-                    let item_source = documentation
-                        .lines()
-                        .filter(|line| line.starts_with("Native source: <"))
-                        .map(|line| format!("//! {line}"))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-
                     types.push(NativeType {
                         name: name.to_string(),
                         label,
                         notes: documentation
                             .lines()
-                            .filter(|line| !line.starts_with("Native source: <"))
+                            .filter(|line| !line.starts_with(SOURCE_PREFIX))
                             .collect::<Vec<_>>()
                             .join("\n"),
-                        source: native_source(&item_source, &roots)?.or_else(|| file_source.clone()),
+                        source: native_source(documentation.lines(), &roots)?.or_else(|| file_source.clone()),
                     });
                 }
             }
@@ -447,24 +611,14 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                 }
 
                 Item::Impl(item) => {
-                    let owner = item.self_ty.to_token_stream().to_string().replace(' ', "");
-
                     let runtime_owner = attr(&item.attrs, "kismet_runtime_bindings")
-                        .map(|attribute| {
-                            attribute.parse_args_with(|input: syn::parse::ParseStream| {
-                                let owner = input.parse::<syn::LitStr>()?;
-                                if !input.is_empty() {
-                                    input.parse::<syn::Token![,]>()?;
-                                    input.parse::<syn::Path>()?;
-                                }
-                                Ok(owner)
-                            })
-                        })
-                        .transpose()?;
+                        .map(binding_args::<syn::LitStr, syn::Path>)
+                        .transpose()?
+                        .map(|(owner, _)| owner.value());
 
                     let method_owner = match item.self_ty.as_ref() {
                         syn::Type::Path(path) => path.path.segments.last().unwrap().ident.to_string(),
-                        _ => owner.clone(),
+                        _ => item.self_ty.to_token_stream().to_string().replace(' ', ""),
                     };
 
                     for method in item.items {
@@ -478,74 +632,77 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
 
                         let binding = attr(&method.attrs, "bind_resolved_func");
 
-                        if binding.is_some() || runtime_owner.is_some() {
-                            let documentation = notes(&method.attrs);
+                        if binding.is_none() && runtime_owner.is_none() {
+                            continue;
+                        }
+                        let rpc = runtime_owner
+                            .as_ref()
+                            .and_then(|_| attr(&method.attrs, "kismet_rpc"))
+                            .map(with_validation)
+                            .transpose()?;
+                        let signatures = native_signatures(&method, source, rpc);
+                        let documentation = notes(&method.attrs);
+                        let directive = |prefix: &str| {
+                            documentation
+                                .lines()
+                                .find_map(|line| line.strip_prefix(prefix))
+                                .map(|value| value.trim().trim_matches('`').to_owned())
+                        };
+                        const RPC_IMPLEMENTATION: &str = "Native RPC implementation: ";
+                        let overload = directive("Native overload: ");
+                        let rpc_implementation = directive(RPC_IMPLEMENTATION);
+                        let link = file_link(&path, method.sig.ident.span().start().line)?;
+                        if rpc.is_some() {
+                            pipelines.push(RpcPipeline {
+                                owner: method_owner.clone(),
+                                members: signatures.iter().map(|(name, _)| name.clone()).collect(),
+                                source: file_source.clone(),
+                                notes: documentation.clone(),
+                            });
+                        }
+                        let binding_notes = documentation
+                            .lines()
+                            .filter(|line| !line.starts_with(RPC_IMPLEMENTATION))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        for (name, signature) in signatures {
+                            let binding = binding.filter(|_| method.sig.ident == name);
+                            let (resolver_name, descriptor) =
+                                match binding.map(binding_args::<syn::Path, syn::Expr>).transpose()? {
+                                    Some((path, None)) => (path.segments.last().unwrap().ident.to_string(), None),
+                                    Some((path, Some(expr))) => (
+                                        format!("{method_owner}__{name}"),
+                                        Some(format!("{}, {}", path.to_token_stream(), expr.to_token_stream())),
+                                    ),
+                                    None => (format!("{method_owner}__{name}"), None),
+                                };
 
-                            let (resolver_name, descriptor) = if let Some(binding) = binding {
-                                let (resolver, descriptor) = binding_resolver(binding)?;
-
-                                if let Some(descriptor) = descriptor {
-                                    (
-                                        format!("{method_owner}__{}", method.sig.ident),
-                                        Some(format!(
-                                            "{}, {}",
-                                            resolver.to_token_stream(),
-                                            descriptor.to_token_stream(),
-                                        )),
-                                    )
-                                } else {
-                                    (resolver.segments.last().unwrap().ident.to_string(), None)
-                                }
-                            } else {
-                                (format!("{method_owner}__{}", method.sig.ident), None)
-                            };
-
-                            if let Some(reflected_path) = runtime_owner.as_ref().filter(|_| descriptor.is_none()) {
+                            if let Some(reflected_path) = runtime_owner.as_ref().filter(|_| binding.is_none()) {
                                 resolvers.insert(
                                     resolver_name.clone(),
                                     (
-                                        file_link(&path, method.sig.ident.span().start().line)?,
-                                        format!(
-                                            "Reflection native body: {}::{}",
-                                            reflected_path.value(),
-                                            method.sig.ident
-                                        ),
+                                        link.clone(),
+                                        format!("Reflection native body: {reflected_path}::{}", method.sig.ident),
                                     ),
                                 );
                             }
 
                             let native_owner = resolver_name
-                                .strip_suffix(&format!("__{}", method.sig.ident))
+                                .strip_suffix(&format!("__{name}"))
                                 .unwrap_or(&method_owner);
-
-                            let signature_span = if matches!(method.vis, syn::Visibility::Inherited) {
-                                method.sig.span()
-                            } else {
-                                method.vis.span().join(method.sig.span()).unwrap_or(method.sig.span())
-                            };
 
                             let parameter_types = signature::BindingSignature::from_rust(&method.sig, native_owner);
 
                             bindings.push(Binding {
-                                target: format!("{native_owner}::{}", method.sig.ident),
-                                overload: documentation
-                                    .lines()
-                                    .find_map(|line| line.strip_prefix("Native overload: "))
-                                    .map(|selector| selector.trim().trim_matches('`').to_owned()),
-                                rpc_implementation: documentation
-                                    .lines()
-                                    .find_map(|line| line.strip_prefix("Native RPC implementation: "))
-                                    .map(|target| target.trim().trim_matches('`').to_owned()),
+                                target: format!("{native_owner}::{name}"),
+                                overload: overload.clone(),
+                                rpc_implementation: rpc_implementation.clone(),
                                 resolver: resolver_name,
                                 descriptor,
-                                notes: documentation
-                                    .lines()
-                                    .filter(|line| !line.starts_with("Native RPC implementation: "))
-                                    .collect::<Vec<_>>()
-                                    .join("\n"),
+                                notes: binding_notes.clone(),
                                 source: file_source.clone(),
-                                link: file_link(&path, method.sig.ident.span().start().line)?,
-                                signature: format!("{};", text(source, signature_span).trim()),
+                                link: link.clone(),
+                                signature,
                                 parameter_types,
                             });
                         }
@@ -554,10 +711,9 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
 
                 Item::Fn(item) => {
                     if let Some(attribute) = attr(&item.attrs, "bind_func_detour") {
-                        use syn::parse::Parser;
-
-                        let args = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
-                            .parse2(attribute.meta.require_list()?.tokens.clone())?;
+                        let args = attribute.parse_args_with(
+                            syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated,
+                        )?;
 
                         let Some(syn::Expr::Path(target)) = args.first() else {
                             continue;
@@ -580,11 +736,24 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
     for binding in &bindings {
         if let Some((root, header)) = binding.source.as_ref().and_then(|source| source.local.as_ref()) {
             // Unavailable roots/headers retain the usual unavailable-source footer.
-            let _ = sources.plan_implementation(root, header, &binding.target);
-
-            if let Some(target) = &binding.rpc_implementation {
-                let _ = sources.plan_implementation(root, header, target);
+            for target in binding.native_targets() {
+                let _ = sources.plan_implementation(root, header, target.name);
             }
+        }
+    }
+
+    for pipeline in &pipelines {
+        if let Some((root, header)) = pipeline.source.as_ref().and_then(|s| s.local.as_ref()) {
+            for member in &pipeline.members {
+                let _ = sources.plan_implementation(root, header, &format!("{}::{member}", pipeline.owner));
+            }
+        }
+    }
+    let mut rpc_docs = BTreeMap::new();
+    for pipeline in pipelines {
+        let docs: std::rc::Rc<str> = pipeline.render(&mut sources, &mut watches)?.into();
+        for member in pipeline.members {
+            rpc_docs.insert(format!("{}::{member}", pipeline.owner), docs.clone());
         }
     }
 
@@ -595,24 +764,23 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
     let mut written = BTreeSet::new();
 
     for native in types {
-        let mut docs = native.notes;
-
-        let implementation = native_implementation(
+        let implementation = native.source.as_ref().and_then(|source| {
+            let (root, header) = source.local.as_ref()?;
+            watches.insert(root.join(header));
+            sources.find_class(root, header, &native.name).ok().flatten()
+        });
+        let title = format!("Native {} definition", native.label);
+        let section = native_section(
+            implementation.map(|implementation| ResolvedNativeTarget {
+                target: NativeTarget {
+                    name: &native.name,
+                    title: &title,
+                },
+                implementation,
+            }),
             native.source.as_ref(),
-            &native.name,
-            true,
-            &mut watches,
-            &mut sources,
-            None,
-        );
-
-        append_native(
-            &mut docs,
-            implementation.as_ref(),
-            native.source.as_ref(),
-            &format!("Native {} definition", native.label),
-            &native.name,
         )?;
+        let docs = format!("{}\n\n{section}", native.notes);
 
         write_document(
             &directory,
@@ -623,6 +791,17 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
     }
 
     for binding in bindings {
+        let matching = detours.get(&binding.target).map(Vec::as_slice).unwrap_or_default();
+        let key = format!("binding-{}", binding.resolver);
+        if let Some(pipeline) = rpc_docs.get(&binding.target) {
+            write_document(&directory, &key, pipeline, &mut written)?;
+            for detour in matching {
+                let docs = detour.render(&binding, None, pipeline);
+                write_document(&directory, &format!("detour-{}", detour.name), &docs, &mut written)?;
+            }
+            continue;
+        }
+
         let source_link = binding
             .source
             .as_ref()
@@ -643,13 +822,21 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
             format!("`{}` (upstream resolver)", binding.resolver)
         };
 
+        let implementation = binding.native_targets().find_map(|target| {
+            native_implementation(
+                binding.source.as_ref(),
+                &format!("{}{}", target.name, binding.overload.as_deref().unwrap_or("")),
+                &mut watches,
+                &mut sources,
+                binding.parameter_types.as_ref(),
+            )
+            .map(|implementation| ResolvedNativeTarget { target, implementation })
+        });
+        let appendix = native_section(implementation, binding.source.as_ref())?;
         let mut docs = format!(
             "Native binding to {}.\nResolved by {resolution}",
             linked(&binding.target, source_link)
         );
-
-        let matching = detours.get(&binding.target).map(Vec::as_slice).unwrap_or_default();
-
         for detour in matching {
             docs.push_str(&format!(
                 "\n\nOverwritten by {}.\n\n{}",
@@ -657,80 +844,18 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                 block("rust,ignore", &detour.declaration)
             ));
         }
-
         if !matching.is_empty() {
             docs.push_str("\n\nDetours apply only when installed and enabled; direct binding calls bypass them.");
         }
-
         if !binding.notes.is_empty() {
             docs.push_str(&format!("\n\n{}", binding.notes));
         }
-
-        let mut implementation = native_implementation(
-            binding.source.as_ref(),
-            &format!("{}{}", binding.target, binding.overload.as_deref().unwrap_or("")),
-            false,
-            &mut watches,
-            &mut sources,
-            binding.parameter_types.as_ref(),
-        );
-
-        let mut implementation_name = &binding.target;
-
-        let mut implementation_title = "Native implementation";
-
-        if implementation.is_none() {
-            if let Some(target) = &binding.rpc_implementation {
-                let related = native_implementation(
-                    binding.source.as_ref(),
-                    &format!("{target}{}", binding.overload.as_deref().unwrap_or("")),
-                    false,
-                    &mut watches,
-                    &mut sources,
-                    binding.parameter_types.as_ref(),
-                );
-
-                if related.is_some() {
-                    implementation = related;
-
-                    implementation_name = target;
-
-                    implementation_title = "Related RPC implementation";
-                }
-            }
-        }
-
-        append_native(
-            &mut docs,
-            implementation.as_ref(),
-            binding.source.as_ref(),
-            implementation_title,
-            implementation_name,
-        )?;
-
-        write_document(
-            &directory,
-            &format!("binding-{}", binding.resolver),
-            &docs,
-            &mut written,
-        )?;
+        docs.push_str("\n\n");
+        docs.push_str(&appendix);
+        write_document(&directory, &key, &docs, &mut written)?;
 
         for detour in matching {
-            let mut docs = format!("Overrides in-game calls to {}.\n\n{}\n\nInvoking `{}` in this project directly skips this detour.\n\nResolved by {resolution}",
-                linked(&binding.target, &binding.link), block("rust,ignore", &binding.signature), binding.target);
-
-            if !detour.notes.is_empty() {
-                docs.push_str(&format!("\n\n{}", detour.notes));
-            }
-
-            append_native(
-                &mut docs,
-                implementation.as_ref(),
-                binding.source.as_ref(),
-                implementation_title,
-                implementation_name,
-            )?;
-
+            let docs = detour.render(&binding, Some(&resolution), &appendix);
             write_document(&directory, &format!("detour-{}", detour.name), &docs, &mut written)?;
         }
     }
@@ -739,7 +864,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
         println!("cargo:rerun-if-changed={}", path.display());
     }
 
-    for key in ["ARGON_SDK_SOURCE_LOCATION", "UE_SOURCE_LOCATION"] {
+    for key in roots.keys() {
         println!("cargo:rerun-if-env-changed={key}");
     }
 
@@ -760,7 +885,7 @@ mod tests {
             syn::parse_quote!(#[bind_resolved_func(crate::Backend, &DESCRIPTOR)]),
             syn::parse_quote!(#[bind_resolved_func(crate::Backend<T>, select_descriptor(1, 2))]),
         ] {
-            assert!(binding_resolver(&attribute).is_ok());
+            assert!(binding_args::<syn::Path, syn::Expr>(&attribute).is_ok());
         }
 
         for attribute in [
@@ -769,7 +894,7 @@ mod tests {
             syn::parse_quote!(#[bind_resolved_func(Backend, &DESCRIPTOR, &OTHER)]),
             syn::parse_quote!(#[bind_resolved_func(Backend, &DESCRIPTOR,)]),
         ] {
-            assert!(binding_resolver(&attribute).is_err());
+            assert!(binding_args::<syn::Path, syn::Expr>(&attribute).is_err());
         }
     }
 
@@ -846,14 +971,130 @@ mod tests {
     }
 
     #[test]
+    fn rpc_docs_keep_the_sender_and_match_native_detour_signatures() {
+        let root = std::env::temp_dir().join(format!("native-doc-rpc-{}", std::process::id()));
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(root.join(".cargo")).unwrap();
+        fs::create_dir_all(root.join("Public")).unwrap();
+        fs::write(
+            root.join(".cargo/config.local.toml"),
+            format!(
+                "[env]\nARGON_SDK_SOURCE_LOCATION = {{ value = '{}', force = true }}",
+                root.display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("Public/Controller.h"),
+            "class Controller { public:\nUFUNCTION(Client, Reliable)\nvoid Message(int value);\n};",
+        )
+        .unwrap();
+        fs::write(root.join("Controller.gen.cpp"), "DEFINE_FUNCTION(Controller::execMessage) { Dispatch(); }\nvoid Controller::Message_Implementation(int value) { Handle(value); }").unwrap();
+        fs::write(
+            src.join("controller.rs"),
+            r#"//! Native source: <https://github.com/Chiv2-Community/ArgonSDK/blob/main/Public/Controller.h>.
+#[kismet_runtime_bindings("/Script/Fixture.Controller")]
+impl Controller {
+    /// # Message
+    /// Send the request.
+    /// ### execMessage
+    /// Unpack the arguments.
+    /// ###### Message_Validate ######
+    /// Check the arguments.
+    /// ## Message_Implementation
+    /// Apply the request.
+    #[kismet_rpc(with_validation = true)]
+    pub unsafe fn Message(self: *mut Self, value: i32) -> () {}
+    #[kismet_rpc]
+    pub unsafe fn Notify(self: *mut Self) {}
+}
+#[bind_func_detour(Controller::Message)]
+unsafe fn send_message(this: *mut Controller, value: i32) {}
+/// Handle the message locally.
+#[bind_func_detour(Controller::Message_Implementation)]
+unsafe fn handle_message(this: *mut Controller, value: i32) {}
+#[bind_func_detour(Controller::Message_Validate)]
+unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
+"#,
+        )
+        .unwrap();
+        generate(&[src], &root, &root).unwrap();
+        let directory = root.join("native-docs");
+        let docs = |key: &str| fs::read_to_string(directory.join(format!("{key}.md"))).unwrap();
+        let sender = docs("binding-Controller__Message");
+        assert!(sender.starts_with("Controller::Message RPC Pipeline\n\n# [`Controller::Message`]"));
+        assert!(!sender.contains("Reflection native body") && !sender.contains("Overwritten by"));
+        for (name, detour, output) in [
+            ("Message", "send_message", "()"),
+            ("Message_Implementation", "handle_message", "()"),
+            ("Message_Validate", "validate_message", "bool"),
+        ] {
+            let binding = docs(&format!("binding-Controller__{name}"));
+            assert_eq!(binding, sender);
+            let hover = docs(&format!("detour-{detour}"));
+            assert!(hover.contains(&format!(
+                "pub unsafe fn {name}(self: *mut Self, value: i32) -> {output};"
+            )));
+            assert!(hover.contains(&format!("Invoking `Controller::{name}`")));
+            assert!(hover.trim_end().ends_with(sender.trim_end()));
+            assert!(!hover.contains("Reflection native body"));
+        }
+        assert!(docs("detour-handle_message").contains("Handle the message locally."));
+        let sections: Vec<_> = sender.split("\n\n#").skip(1).collect();
+        assert_eq!(sections.len(), 4);
+        for (section, remaining_marker) in sections.iter().zip([" ", "##### ", "# ", "## "]) {
+            assert!(section.starts_with(remaining_marker), "{section}");
+        }
+        let header = root.join("Public/Controller.h");
+        let cpp = root.join("Controller.gen.cpp");
+        for (section, path, line) in [(0, &header, 2), (2, &cpp, 2), (3, &cpp, 1)] {
+            assert!(sections[section]
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with(&format!("]({})", file_link(path, line).unwrap())));
+        }
+        for (section, (name, source, note)) in sections.iter().zip([
+            (
+                "Message",
+                "UFUNCTION(Client, Reliable)\nvoid Message(int value);",
+                "Send the request.",
+            ),
+            ("Message_Validate", "", "Check the arguments."),
+            (
+                "Message_Implementation",
+                "void Controller::Message_Implementation(int value) { Handle(value); }",
+                "Apply the request.",
+            ),
+            (
+                "execMessage",
+                "DEFINE_FUNCTION(Controller::execMessage) { Dispatch(); }",
+                "Unpack the arguments.",
+            ),
+        ]) {
+            assert!(section.lines().next().unwrap().contains(&format!("Controller::{name}")));
+            let body = if source.is_empty() {
+                note.to_owned()
+            } else {
+                format!("{note}\n\n```cpp\n{source}\n```")
+            };
+            assert!(section.contains(&format!("\n\n{body}\n\n---\n\n&nbsp;")), "{section}");
+        }
+        assert!(sender.ends_with("No C++ source available for `Message_Validate`."));
+        assert_eq!(docs("binding-Controller__execMessage"), sender);
+        let notify = docs("binding-Controller__Notify");
+        let header_link = linked("Controller::Notify", &file_link(&header, 1).unwrap());
+        let rule = "\n\n---\n\n&nbsp;\n\n";
+        assert_eq!(notify, format!("Controller::Notify RPC Pipeline\n\n## {header_link}{rule}## Controller::Notify_Implementation{rule}## Controller::execNotify{rule}{NO_CPP_SOURCES}"));
+        assert!(!directory.join("binding-Controller__Notify_Validate.md").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn missing_source_links_do_not_request_local_configuration() {
-        let mut docs = String::new();
-
-        append_native(&mut docs, None, None, "Native implementation", "Native::Call").unwrap();
-
-        assert!(docs.ends_with(NO_CPP_SOURCES));
-
-        assert!(!docs.contains(CONFIGURATION_NOTE));
+        let section = native_section(None, None).unwrap();
+        assert_eq!(section, NO_CPP_SOURCES);
     }
 
     #[test]
@@ -909,7 +1150,7 @@ define_offset_resolver!(Native__Provided);
 #[runtime_bindings]
 impl Native {
     /// # Safety
-    /// Keep the receiver alive.
+    /// Keep the instance alive.
     /// Native overload: `() const`
     #[bind_resolved_func(Native__Call)]
     pub unsafe fn Call(&self) -> &FString {}
@@ -996,7 +1237,7 @@ impl Unannotated {
 
         assert!(binding.contains("Detours apply only when installed and enabled;"));
 
-        assert!(binding.contains("Keep the receiver alive."));
+        assert!(binding.contains("Keep the instance alive."));
 
         assert!(binding.contains("const FString& Native::Call() const { return Value; }"));
 
