@@ -2,6 +2,7 @@
 #![cfg(all(windows, target_arch = "x86_64"))]
 #![feature(arbitrary_self_types_pointers)]
 
+use std::cell::Cell;
 use unchained_macros_kismet::{
     kismet_runtime_bindings, ExecEnvironment, FunctionMetadata, KismetContext, LiveThunkAddress, NetworkRole,
     Reflection,
@@ -9,47 +10,51 @@ use unchained_macros_kismet::{
 
 pub type BindingSelector = ();
 
-// Give both synthetic wrappers unwind records and the same parameter step.
-// The virtual wrapper also calls a destructor on an unrelated object.
+// All wrappers have unwind records and the same step. Only the order of the
+// receiver call and unrelated cleanup distinguishes the two virtual cases.
 core::arch::global_asm!(
-    ".text",
-    ".globl fixture_step",
-    "fixture_step:",
-    "ret",
-    ".macro wrapper name, dispatch",
-    ".globl \\name",
-    ".seh_proc \\name",
-    "\\name:",
-    "push rbx",
-    ".seh_pushreg rbx",
-    "sub rsp, 32",
-    ".seh_stackalloc 32",
-    ".seh_endprologue",
-    "mov rbx, rcx",
-    "call fixture_step",
-    ".if \\dispatch == 2",
-    "mov rcx, [rbx + 8]",
-    "mov rax, [rcx]",
-    "call [rax + 8]",
-    ".endif",
-    "mov rcx, rbx",
-    ".if \\dispatch",
-    "mov rax, [rcx]",
-    "call [rax + 16]",
-    "mov rcx, [rbx + 8]",
-    "mov rax, [rcx]",
-    "call [rax + 8]",
-    ".else",
-    "call {direct}",
-    ".endif",
-    "add rsp, 32",
-    "pop rbx",
-    "ret",
-    ".seh_endproc",
-    ".endm",
-    "wrapper fixture_direct, 0",
-    "wrapper fixture_virtual, 1",
-    "wrapper fixture_wrong_receiver, 2",
+    r#"
+    .text
+    .globl fixture_step
+    fixture_step:
+        ret
+
+    .macro dispatch
+        mov rcx, rbx
+        mov rax, [rcx]
+        call [rax + 16]
+    .endm
+    .macro cleanup
+        mov rcx, [rbx + 8]
+        mov rax, [rcx]
+        call [rax + 8]
+    .endm
+    .macro ordinary
+        mov rcx, rbx
+        call {direct}
+    .endm
+    .macro wrapper name, first, second
+        .globl \name
+        .seh_proc \name
+    \name:
+        push rbx
+        .seh_pushreg rbx
+        sub rsp, 32
+        .seh_stackalloc 32
+        .seh_endprologue
+        mov rbx, rcx
+        call fixture_step
+        \first
+        \second
+        add rsp, 32
+        pop rbx
+        ret
+        .seh_endproc
+    .endm
+    wrapper fixture_direct, ordinary
+    wrapper fixture_virtual, dispatch, cleanup
+    wrapper fixture_wrong_receiver, cleanup, dispatch
+    "#,
     direct = sym direct,
 );
 
@@ -60,8 +65,10 @@ unsafe extern "C" {
     fn fixture_wrong_receiver();
 }
 
-struct Fixture {
-    wrong_receiver: bool,
+struct Fixture;
+
+struct ReflectionFixture {
+    first_dispatch: Cell<bool>,
 }
 
 #[kismet_runtime_bindings("/Script/Test.Fixture")]
@@ -79,11 +86,11 @@ unsafe extern "C" fn indirect(_: *mut Fixture, value: u32) -> u32 {
     value.wrapping_add(2)
 }
 
-unsafe impl Reflection for Fixture {
+unsafe impl Reflection for ReflectionFixture {
     unsafe fn find_function(&self, _: &str, member: &str) -> Result<FunctionMetadata, String> {
         let thunk = match member {
             "ordinary" => fixture_direct,
-            "dispatched" if self.wrong_receiver => fixture_wrong_receiver,
+            "dispatched" if self.first_dispatch.replace(false) => fixture_wrong_receiver,
             "dispatched" => fixture_virtual,
             _ => unreachable!(),
         };
@@ -114,14 +121,15 @@ fn instance_bindings_select_the_native_body_before_cleanup() {
         frame_code_offset: 0,
     };
     // A later call on the right receiver cannot rescue a different first dispatch.
-    let mut invalid = unsafe { KismetContext::new(Fixture { wrong_receiver: true }, environment) };
-    let error = unsafe { invalid.initialize_reflected_bindings(()) }.unwrap_err();
+    let reflection = ReflectionFixture {
+        first_dispatch: Cell::new(true),
+    };
+    let mut context = unsafe { KismetContext::new(reflection, environment) };
+    let error = unsafe { context.initialize_reflected_bindings(()) }.unwrap_err();
     assert!(error.contains("does not match the primary-vtable call"), "{error}");
 
-    let mut context = unsafe { KismetContext::new(Fixture { wrong_receiver: false }, environment) };
     unsafe { context.initialize_reflected_bindings(()) }.unwrap();
-    let mut fixture = Fixture { wrong_receiver: false };
-    let instance = &mut fixture as *mut Fixture;
+    let instance = &mut Fixture as *mut Fixture;
     assert_eq!(unsafe { instance.ordinary(40) }, 41);
     assert_eq!(unsafe { instance.dispatched(40) }, 42);
 }

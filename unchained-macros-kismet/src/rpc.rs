@@ -49,33 +49,26 @@ pub(super) async fn resolve_receiver_slots(
 }
 
 fn receiver_slots<'a>(thunk: u64, calls: impl Iterator<Item = &'a VtableCall>) -> Result<Receiver, String> {
-    let calls: Vec<_> = calls
-        .filter(|call| {
-            call.vptr_byte_offset == 0 && call.object_instance_origin == ValueOrigin::EntryRegister(Register::RCX)
-        })
-        .collect();
-    let slots = match calls.as_slice() {
-        [implementation] => RpcSlots::RpcVTableOffset(implementation.slot_byte_offset),
-        [validator, implementation] if validator.slot_byte_offset != implementation.slot_byte_offset => {
-            RpcSlots::ValidatedRpcVTableOffsets {
-                validator: validator.slot_byte_offset,
-                implementation: implementation.slot_byte_offset,
-            }
+    let mut calls = calls.filter(|call| {
+        call.vptr_byte_offset == 0 && call.object_instance_origin == ValueOrigin::EntryRegister(Register::RCX)
+    });
+    let first = calls.next().ok_or("No calls through the instance's primary vtable")?;
+    let slots = if let Some(second) = calls.next() {
+        if calls.next().is_some() {
+            return Err("More than two calls through the instance's primary vtable".into());
         }
-        [_, _] => return Err("Validator and implementation callsites use the same slot".into()),
-        _ => {
-            return Err(format!(
-                "Expected one or two calls through the instance's primary vtable, found {}",
-                calls.len()
-            ))
+        if first.slot_byte_offset == second.slot_byte_offset {
+            return Err("Validator and implementation callsites use the same slot".into());
         }
+        RpcSlots::ValidatedRpcVTableOffsets {
+            validator: first.slot_byte_offset,
+            implementation: second.slot_byte_offset,
+        }
+    } else {
+        RpcSlots::RpcVTableOffset(first.slot_byte_offset)
     };
     Ok(Receiver {
-        call_offset: calls[0]
-            .site
-            .0
-            .checked_sub(thunk)
-            .ok_or("Receiver call precedes thunk")?,
+        call_offset: first.site.0.checked_sub(thunk).ok_or("Receiver call precedes thunk")?,
         slots,
     })
 }

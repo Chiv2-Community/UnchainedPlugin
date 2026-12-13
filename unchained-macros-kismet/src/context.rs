@@ -5,7 +5,7 @@ use crate::{
     BindingTarget, DummyDispatch, ExecEnvironment, FunctionMetadata, KismetReflectionResolver, Reflection,
     VirtualMethod,
 };
-use std::collections::{hash_map, BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use unchained_macros_core::{FunctionBinding, Selector};
 
 /// Game-thread reflection adapter and executable environment.
@@ -50,9 +50,11 @@ impl KismetContext {
     pub unsafe fn initialize_reflected_bindings<S: Selector>(&mut self, selector: S) -> Result<(), String> {
         use unchained_macros_core::{initialize_selected_bindings, selected_bindings_for};
         let bindings: Vec<_> = selected_bindings_for::<KismetReflectionResolver<S>>(selector).collect();
-        unsafe { self.prepare_discovery(&bindings)? };
-        let result = unsafe { initialize_selected_bindings(self, bindings) };
+        let result = unsafe { self.prepare_discovery(&bindings) }
+            .and_then(|()| unsafe { initialize_selected_bindings(self, bindings) });
         self.prepared_functions.clear();
+        self.receiver_slots.clear();
+        self.sender_offsets = Ok(HashMap::new());
         result
     }
 
@@ -60,45 +62,34 @@ impl KismetContext {
         &mut self,
         bindings: &[&FunctionBinding<KismetReflectionResolver<S>>],
     ) -> Result<(), String> {
-        let mut pending = bindings
-            .iter()
-            .copied()
-            .filter(|binding| {
-                let resolver = &binding.resolver.implementation;
-                resolver.address.get().is_none()
-                    && matches!(
-                        resolver.target,
-                        BindingTarget::Instance | BindingTarget::Sender | BindingTarget::Discover(_)
-                    )
-            })
-            .peekable();
-        let Some(&first) = pending.peek() else { return Ok(()) };
-        let mut functions = HashMap::new();
+        let mut first_scan = None;
         let mut receiver_thunks = BTreeMap::new();
         let mut senders = BTreeMap::new();
-        for binding in pending {
+        for &binding in bindings {
             let resolver = &binding.resolver.implementation;
-            let function = match functions.entry((resolver.owner, resolver.member)) {
-                hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                hash_map::Entry::Vacant(entry) => entry.insert(PreparedFunction {
-                    metadata: unsafe { resolver.metadata(self) }
-                        .map_err(|e| binding.format_error(e))?
-                        .0,
-                    body: None,
-                }),
-            };
-            let thunk = function.metadata.exec_thunk;
+            if resolver.address.get().is_some()
+                || matches!(resolver.target, BindingTarget::Native | BindingTarget::Exec)
+            {
+                continue;
+            }
+            let (metadata, arguments) = unsafe { resolver.metadata(self) }.map_err(|e| binding.format_error(e))?;
+            let function = self
+                .prepared_functions
+                .entry((resolver.owner, resolver.member))
+                .or_insert(PreparedFunction { metadata, body: None });
+            let thunk = metadata.exec_thunk;
             if matches!(resolver.target, BindingTarget::Instance) {
-                let arguments = resolver
-                    .validate(&function.metadata)
-                    .map_err(|e| binding.format_error(e))?;
-                let body = unsafe { self.environment.resolve_body_call(thunk, arguments) }
-                    .map_err(|e| binding.format_error(e))?;
-                function.body = Some(body);
-                if matches!(body, BodyCall::Direct(_)) {
+                if function.body.is_none() {
+                    function.body = Some(
+                        unsafe { self.environment.resolve_body_call(thunk, arguments) }
+                            .map_err(|e| binding.format_error(e))?,
+                    );
+                }
+                if matches!(function.body, Some(BodyCall::Direct(_))) {
                     continue;
                 }
             }
+            first_scan.get_or_insert(binding);
             if matches!(resolver.target, BindingTarget::Sender) {
                 if senders
                     .insert(resolver.member, resolver.owner)
@@ -110,10 +101,7 @@ impl KismetContext {
                 receiver_thunks.entry(thunk).or_insert(binding);
             }
         }
-        if receiver_thunks.is_empty() && senders.is_empty() {
-            self.prepared_functions = functions;
-            return Ok(());
-        }
+        let Some(first) = first_scan else { return Ok(()) };
         let image = read_discovery_image(self.environment.module_base).map_err(|e| first.format_error(e))?;
         if !receiver_thunks.is_empty() {
             let environment = self.environment;
@@ -135,7 +123,6 @@ impl KismetContext {
                     .rpc_sender_offsets(&image, self.environment.module_base, &senders)
             };
         }
-        self.prepared_functions = functions;
         Ok(())
     }
 
