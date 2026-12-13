@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{btree_map::Entry, BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -51,6 +51,7 @@ impl Definition {
 
 struct Declarations {
     classes: Vec<Definition>,
+    reflected_methods: Vec<Definition>,
     functions: Vec<Definition>,
 }
 
@@ -64,7 +65,7 @@ impl SourceFile {
 
             let mut declarations = Declarations::default();
 
-            class_definitions(tree.root_node(), source, &mut declarations.classes);
+            header_declarations(tree.root_node(), source, &mut declarations);
 
             definitions(tree.root_node(), source, None, &mut declarations.functions);
 
@@ -100,15 +101,14 @@ impl SourceIndex {
         Self::default()
     }
 
-    fn load(&mut self, path: &Path) -> Result<()> {
-        if let std::collections::btree_map::Entry::Vacant(entry) = self.files.entry(path.to_owned()) {
-            entry.insert(SourceFile {
+    fn load(&mut self, path: &Path) -> Result<&mut SourceFile> {
+        Ok(match self.files.entry(path.to_owned()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(SourceFile {
                 bytes: fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?,
                 declarations: None,
-            });
-        }
-
-        Ok(())
+            }),
+        })
     }
 
     /// Register all planned method lookups before generation to batch file reads.
@@ -124,25 +124,22 @@ impl SourceIndex {
     }
 
     fn index_module(&mut self, module: &Path, target: &str) -> Result<()> {
-        self.requests
-            .entry(module.to_owned())
-            .or_default()
-            .insert(target.to_owned());
+        let requests = self.requests.entry(module.to_owned()).or_default();
+        requests.insert(target.to_owned());
 
-        if let std::collections::btree_map::Entry::Vacant(entry) = self.modules.entry(module.to_owned()) {
-            let mut files = BTreeSet::new();
+        let indexed = match self.modules.entry(module.to_owned()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let mut files = BTreeSet::new();
+                cpp_files(module, &mut files)?;
+                entry.insert(ModuleIndex {
+                    files,
+                    functions: BTreeMap::new(),
+                })
+            }
+        };
 
-            cpp_files(module, &mut files)?;
-
-            entry.insert(ModuleIndex {
-                files,
-                functions: BTreeMap::new(),
-            });
-        }
-
-        let indexed = &self.modules[module];
-
-        let mut pending: BTreeMap<_, std::result::Result<Vec<IndexedFunction>, String>> = self.requests[module]
+        let mut pending: BTreeMap<_, std::result::Result<Vec<IndexedFunction>, String>> = requests
             .iter()
             .filter(|target| !indexed.functions.contains_key(*target))
             .map(|target| (target.clone(), Ok(Vec::new())))
@@ -164,7 +161,7 @@ impl SourceIndex {
                 continue;
             }
 
-            let parsed = (|| -> Result<Vec<Definition>> {
+            let parsed = (|| -> Result<()> {
                 let source = std::str::from_utf8(&bytes)
                     .with_context(|| format!("Native source is not UTF-8: {}", path.display()))?;
 
@@ -174,38 +171,32 @@ impl SourceIndex {
 
                 definitions(tree.root_node(), source, Some(&wanted), &mut found);
 
-                Ok(found)
-            })();
-
-            match parsed {
-                Ok(found) => {
-                    let source = std::str::from_utf8(&bytes).unwrap();
-
-                    for definition in found {
-                        for (target, functions) in &mut pending {
-                            if definition.matches(target) {
-                                if let Ok(functions) = functions {
-                                    functions.push(IndexedFunction {
-                                        implementation: definition.implementation(path, source),
-                                        definition: definition.clone(),
-                                    });
-                                }
-                            }
+                for definition in found {
+                    for (target, functions) in &mut pending {
+                        if !definition.matches(target) {
+                            continue;
+                        }
+                        if let Ok(functions) = functions {
+                            functions.push(IndexedFunction {
+                                implementation: definition.implementation(path, source),
+                                definition: definition.clone(),
+                            });
                         }
                     }
                 }
 
-                Err(error) => {
-                    for (target, functions) in &mut pending {
-                        if may_contain_implementation(&bytes, target) {
-                            *functions = Err(error.to_string());
-                        }
+                Ok(())
+            })();
+            if let Err(error) = parsed {
+                for (target, functions) in &mut pending {
+                    if may_contain_implementation(&bytes, target) {
+                        *functions = Err(error.to_string());
                     }
                 }
             }
         }
 
-        self.modules.get_mut(module).unwrap().functions.extend(pending);
+        indexed.functions.extend(pending);
 
         Ok(())
     }
@@ -303,8 +294,15 @@ fn function_declarator(node: Node<'_>) -> Option<Node<'_>> {
 }
 
 fn declarator_name(node: Node<'_>, source: &str) -> Option<String> {
-    let name = function_declarator(node)?.child_by_field_name("declarator")?;
+    let declarator = function_declarator(node)?;
+    let name = declarator.child_by_field_name("declarator")?;
 
+    // UHT spells native VM thunk definitions as DEFINE_FUNCTION(Class::execName).
+    if &source[name.byte_range()] == "DEFINE_FUNCTION" {
+        let parameters = declarator.child_by_field_name("parameters")?;
+        let qualified = source[parameters.byte_range()].strip_prefix('(')?.strip_suffix(')')?;
+        return Some(qualified.split_whitespace().collect());
+    }
     Some(
         source[name.byte_range()]
             .chars()
@@ -474,7 +472,7 @@ fn parse_source(source: &str) -> Result<Tree> {
         .context("C++ parsing was cancelled")
 }
 
-fn class_definitions(node: Node<'_>, source: &str, found: &mut Vec<Definition>) {
+fn header_declarations(node: Node<'_>, source: &str, found: &mut Declarations) {
     if matches!(node.kind(), "type_definition" | "alias_declaration") && !node.has_error() {
         if let Some(name) = node
             .child_by_field_name("name")
@@ -488,7 +486,7 @@ fn class_definitions(node: Node<'_>, source: &str, found: &mut Vec<Definition>) 
 
             if let Some(name) = scoped_name(node, source[name.byte_range()].to_owned(), source).filter(|_| !repeats_tag)
             {
-                found.push(Definition {
+                found.classes.push(Definition {
                     name,
                     line: node.start_position().row + 1,
                     range: node.byte_range(),
@@ -524,7 +522,7 @@ fn class_definitions(node: Node<'_>, source: &str, found: &mut Vec<Definition>) 
                         end += whitespace + 1;
                     }
 
-                    found.push(Definition {
+                    found.classes.push(Definition {
                         name,
                         line: declaration.start_position().row + 1,
                         range: declaration.start_byte()..end,
@@ -535,10 +533,27 @@ fn class_definitions(node: Node<'_>, source: &str, found: &mut Vec<Definition>) 
         }
     }
 
+    // UHT headers place UFUNCTION immediately before the C++ member declaration.
+    if node.kind() == "field_declaration" {
+        if let Some(attribute) = node
+            .prev_named_sibling()
+            .filter(|prev| source[prev.byte_range()].starts_with("UFUNCTION("))
+        {
+            if let Some(name) = qualified_name(node, source) {
+                found.reflected_methods.push(Definition {
+                    name,
+                    line: attribute.start_position().row + 1,
+                    range: attribute.start_byte()..node.end_byte(),
+                    overload: None,
+                });
+            }
+        }
+    }
+
     let mut cursor = node.walk();
 
     for child in node.named_children(&mut cursor) {
-        class_definitions(child, source, found);
+        header_declarations(child, source, found);
     }
 }
 
@@ -558,14 +573,30 @@ pub fn find_class(root: &Path, header: &Path, target: &str) -> Result<Option<Imp
 
 impl SourceIndex {
     pub fn find_class(&mut self, root: &Path, header: &Path, target: &str) -> Result<Option<Implementation>> {
+        self.header_item(root, header, target, |items| &items.classes)
+    }
+
+    pub(crate) fn reflected_declaration(
+        &mut self,
+        root: &Path,
+        header: &Path,
+        target: &str,
+    ) -> Result<Option<Implementation>> {
+        self.header_item(root, header, target, |items| &items.reflected_methods)
+    }
+
+    fn header_item(
+        &mut self,
+        root: &Path,
+        header: &Path,
+        target: &str,
+        select: impl FnOnce(&Declarations) -> &[Definition],
+    ) -> Result<Option<Implementation>> {
         let (_, header) = native_header(root, header)?;
 
-        self.load(&header)?;
+        let (source, declarations) = self.load(&header)?.parse(&header)?;
 
-        let (source, declarations) = self.files.get_mut(&header).unwrap().parse(&header)?;
-
-        let mut found = declarations
-            .classes
+        let mut found = select(declarations)
             .iter()
             .filter(|definition| definition.matches(target));
 
@@ -662,9 +693,13 @@ impl SourceIndex {
 
         let mut implementations = Vec::new();
 
-        self.load(&header)?;
-
-        let file = self.files.get_mut(&header).unwrap();
+        let matches = |definition: &Definition| {
+            definition.matches(&target)
+                && overload
+                    .as_ref()
+                    .is_none_or(|key| definition.overload.as_ref() == Some(key))
+        };
+        let file = self.load(&header)?;
 
         if memchr::memmem::find(&file.bytes, method.as_bytes()).is_some() {
             let (source, declarations) = file.parse(&header)?;
@@ -673,12 +708,7 @@ impl SourceIndex {
                 declarations
                     .functions
                     .iter()
-                    .filter(|definition| {
-                        definition.matches(&target)
-                            && overload
-                                .as_ref()
-                                .is_none_or(|key| definition.overload.as_ref() == Some(key))
-                    })
+                    .filter(|definition| matches(definition))
                     .map(|definition| (definition.overload.clone(), definition.implementation(&header, source))),
             );
         }
@@ -692,13 +722,7 @@ impl SourceIndex {
         implementations.extend(
             functions
                 .iter()
-                .filter(|function| {
-                    function.implementation.path != header
-                        && function.definition.matches(&target)
-                        && overload
-                            .as_ref()
-                            .is_none_or(|key| function.definition.overload.as_ref() == Some(key))
-                })
+                .filter(|function| function.implementation.path != header && matches(&function.definition))
                 .map(|function| (function.definition.overload.clone(), function.implementation.clone())),
         );
 

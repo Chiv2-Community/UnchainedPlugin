@@ -32,8 +32,8 @@ impl UKismetSystemLibrary {
 ```
 
 - Methods must be empty, unsafe, non-generic declarations.
-- Match the C++ receiver, arguments, return value, ownership, and hidden return
-  storage. Static methods have no receiver; instance methods retain theirs.
+- Match the C++ arguments, return value, ownership, and hidden return storage.
+  Instance methods must also declare the `self` parameter; static methods omit it.
 - Use the exact reflected member name.
 - Keep native source links and safety requirements with the declaration.
 - The macro creates a typed resolver value with discovery name `Owner__Method`,
@@ -69,6 +69,13 @@ unsafe fn completed_server_check(result: &bool) {
 
 For behavior changes, use `#[bind_func_detour(Type::Method)]` with the native
 signature. Call `Type::Method` inside the detour to invoke the original.
+
+For a `#[kismet_rpc]` declaration, target `Type::Foo` to intercept the sender,
+`Type::Foo_Implementation` to intercept the local body, or `Type::Foo_Validate`
+to intercept the validator when `with_validation = true`. A detour on the local
+body does not suppress the outgoing RPC. Hover over the detour to see its target
+signature and the RPC pipeline. The `execFoo` section describes Unreal's
+reflected wrapper; it has a different ABI from the native methods.
 
 Each native binding supports one callback: detour, entry listener, or exit
 listener. Conditions are attachment-time gates; a false condition skips hook creation.
@@ -143,8 +150,8 @@ For backend work:
   function/property metadata; decoding belongs to `unchained-macros-kismet`.
 - Supply a `KismetContext` with that adapter and an `ExecEnvironment` containing
   the module base, original Step entries, and `FFrame::Code` offset.
-- Initialize `KismetReflectionResolver` for native bodies and `KismetExecResolver`
-  for dummy wrappers. Use typed `*_inventory_for::<Backend>()` discovery.
+- Call `context.initialize_reflected_bindings(selector)` for native bodies and
+  `initialize_bindings_for::<KismetExecResolver<S>>` for dummy wrappers.
 - Resolve selected aliases before attaching hooks, with callers quiescent.
   Both backends use core's global address ownership and shared trampolines.
 - The frame adapter calls the bound Step methods without detouring them.
@@ -157,7 +164,8 @@ Native-body recovery supports Windows x64 exec thunks with recognized argument
 stepping, or the supported inline frame advancement for no-argument functions.
 It uses executable mappings and unwind metadata to bound decoding.
 
-Unsupported indirect/virtual dispatch, tail branches, missing unwind metadata,
+For primary-vtable dispatch, use `#[kismet_virtual]` or `#[kismet_rpc]`.
+Other indirect dispatch, unsupported tail branches, missing unwind metadata,
 inlined bodies, and folded leaf stubs fail closed. There is no fallback to
 calling the exec wrapper with a guessed native ABI.
 
