@@ -1,5 +1,6 @@
 use crate::{
     exec_binding,
+    exec_thunk::BodyCall,
     rpc::{self, LiveThunkAddress, RpcSlots},
     BindingTarget, DummyDispatch, ExecEnvironment, FunctionMetadata, KismetReflectionResolver, Reflection,
     VirtualMethod,
@@ -9,14 +10,19 @@ use unchained_macros_core::{FunctionBinding, Selector};
 
 /// Game-thread reflection adapter and executable environment.
 pub struct KismetContext {
-    prepared_functions: HashMap<(&'static str, &'static str), FunctionMetadata>,
+    prepared_functions: HashMap<(&'static str, &'static str), PreparedFunction>,
     sender_offsets: Result<rpc::RpcSenderOffsets, String>,
-    receiver_slots: HashMap<LiveThunkAddress, Result<RpcSlots, String>>,
+    receiver_slots: HashMap<LiveThunkAddress, Result<rpc::Receiver, String>>,
     pub(super) reflection: Box<dyn Reflection>,
     pub(super) dummy_dispatch: Option<DummyDispatch>,
     pub(super) environment: ExecEnvironment,
     pub(super) observation_thread: u32,
     _game_thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+struct PreparedFunction {
+    metadata: FunctionMetadata,
+    body: Option<BodyCall>,
 }
 
 impl KismetContext {
@@ -60,7 +66,10 @@ impl KismetContext {
             .filter(|binding| {
                 let resolver = &binding.resolver.implementation;
                 resolver.address.get().is_none()
-                    && matches!(resolver.target, BindingTarget::Sender | BindingTarget::Discover(_))
+                    && matches!(
+                        resolver.target,
+                        BindingTarget::Instance | BindingTarget::Sender | BindingTarget::Discover(_)
+                    )
             })
             .peekable();
         let Some(&first) = pending.peek() else { return Ok(()) };
@@ -69,14 +78,27 @@ impl KismetContext {
         let mut senders = BTreeMap::new();
         for binding in pending {
             let resolver = &binding.resolver.implementation;
-            let metadata = match functions.entry((resolver.owner, resolver.member)) {
-                hash_map::Entry::Occupied(entry) => *entry.get(),
-                hash_map::Entry::Vacant(entry) => *entry.insert(
-                    unsafe { resolver.metadata(self) }
+            let function = match functions.entry((resolver.owner, resolver.member)) {
+                hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                hash_map::Entry::Vacant(entry) => entry.insert(PreparedFunction {
+                    metadata: unsafe { resolver.metadata(self) }
                         .map_err(|e| binding.format_error(e))?
                         .0,
-                ),
+                    body: None,
+                }),
             };
+            let thunk = function.metadata.exec_thunk;
+            if matches!(resolver.target, BindingTarget::Instance) {
+                let arguments = resolver
+                    .validate(&function.metadata)
+                    .map_err(|e| binding.format_error(e))?;
+                let body = unsafe { self.environment.resolve_body_call(thunk, arguments) }
+                    .map_err(|e| binding.format_error(e))?;
+                function.body = Some(body);
+                if matches!(body, BodyCall::Direct(_)) {
+                    continue;
+                }
+            }
             if matches!(resolver.target, BindingTarget::Sender) {
                 if senders
                     .insert(resolver.member, resolver.owner)
@@ -85,8 +107,12 @@ impl KismetContext {
                     return Err(binding.format_error("RPC sender name is shared by multiple reflected classes"));
                 }
             } else {
-                receiver_thunks.entry(metadata.exec_thunk).or_insert(binding);
+                receiver_thunks.entry(thunk).or_insert(binding);
             }
+        }
+        if receiver_thunks.is_empty() && senders.is_empty() {
+            self.prepared_functions = functions;
+            return Ok(());
         }
         let image = read_discovery_image(self.environment.module_base).map_err(|e| first.format_error(e))?;
         if !receiver_thunks.is_empty() {
@@ -145,9 +171,44 @@ impl KismetContext {
         member: &'static str,
     ) -> Result<FunctionMetadata, String> {
         match self.prepared_functions.get(&(owner, member)) {
-            Some(&function) => Ok(function),
+            Some(function) => Ok(function.metadata),
             None => unsafe { self.reflection.find_function(owner, member) },
         }
+    }
+
+    pub(super) unsafe fn instance_address(
+        &self,
+        owner: &'static str,
+        member: &'static str,
+        thunk: LiveThunkAddress,
+        arguments: u8,
+    ) -> Result<usize, String> {
+        let body = match self.prepared_functions.get(&(owner, member)).and_then(|f| f.body) {
+            Some(body) => body,
+            None => unsafe { self.environment.resolve_body_call(thunk, arguments)? },
+        };
+        match body {
+            BodyCall::Direct(address) => Ok(address),
+            BodyCall::Indirect { offset } => {
+                let receiver = self.receiver(thunk)?;
+                if receiver.call_offset != offset {
+                    return Err("Native dispatch does not match the primary-vtable call".into());
+                }
+                let RpcSlots::RpcVTableOffset(slot) = receiver.slots else {
+                    return Err("Expected one primary-vtable call; use #[kismet_rpc(with_validation = true)] for a validated RPC".into());
+                };
+                unsafe { self.vtable_method_address(owner, slot) }
+            }
+        }
+    }
+
+    fn receiver(&self, thunk: LiveThunkAddress) -> Result<rpc::Receiver, String> {
+        self.receiver_slots.get(&thunk).cloned().ok_or_else(|| {
+            format!(
+                "No prepared virtual slots at {:#x}; call initialize_reflected_bindings first",
+                thunk.0
+            )
+        })?
     }
 
     /// Read the native method address from the instance's vtable slot discovered for this thunk.
@@ -158,12 +219,7 @@ impl KismetContext {
         method: VirtualMethod,
         with_validation: bool,
     ) -> Result<usize, String> {
-        let slots = self.receiver_slots.get(&thunk).cloned().ok_or_else(|| {
-            format!(
-                "No prepared virtual slots for {owner} at {:#x}; call initialize_reflected_bindings first",
-                thunk.0
-            )
-        })??;
+        let slots = self.receiver(thunk)?.slots;
         use RpcSlots::{RpcVTableOffset, ValidatedRpcVTableOffsets};
         let slot = match (slots, with_validation, method) {
             (RpcVTableOffset(offset), false, VirtualMethod::Implementation) => offset,
@@ -180,7 +236,7 @@ impl KismetContext {
     }
 
     /// Read a verified slot from the class default object and check its target before binding.
-    pub(super) unsafe fn vtable_method_address(&self, owner: &str, slot: usize) -> Result<usize, String> {
+    unsafe fn vtable_method_address(&self, owner: &str, slot: usize) -> Result<usize, String> {
         let target = unsafe { self.reflection.default_object_slot(owner, slot)? };
         unsafe { self.environment.verify_vtable_target(target)? };
         Ok(target)
@@ -249,9 +305,12 @@ mod tests {
             let mut context = unsafe { KismetContext::new(Slot { offset, target }, env) };
             context.receiver_slots.insert(
                 thunk,
-                Ok(RpcSlots::ValidatedRpcVTableOffsets {
-                    validator: 8,
-                    implementation: 16,
+                Ok(rpc::Receiver {
+                    call_offset: 0,
+                    slots: RpcSlots::ValidatedRpcVTableOffsets {
+                        validator: 8,
+                        implementation: 16,
+                    },
                 }),
             );
             unsafe { context.virtual_method_address("Fixture", thunk, method, true) }

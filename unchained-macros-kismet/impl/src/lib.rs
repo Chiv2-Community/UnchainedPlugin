@@ -86,25 +86,6 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
     })
 }
 
-enum NativeTargetResolution {
-    DirectCall,
-    DiscoverVirtual,
-    VirtualSlot(syn::LitInt),
-}
-
-impl NativeTargetResolution {
-    fn resolver(&self, owner: &LitStr, member: &str) -> Tokens {
-        let resolver = quote!(::unchained_macros_kismet::KismetReflectionResolver);
-        match self {
-            Self::DirectCall => quote!(#resolver::new(#owner, #member)),
-            Self::DiscoverVirtual => {
-                quote!(unsafe { #resolver::discover_virtual(#owner, #member) })
-            }
-            Self::VirtualSlot(offset) => quote!(unsafe { #resolver::virtual_slot(#owner, #member, #offset) }),
-        }
-    }
-}
-
 fn return_value(output: &syn::ReturnType) -> Option<&Type> {
     match output {
         syn::ReturnType::Default => None,
@@ -144,27 +125,24 @@ struct Bindings<'a> {
 
 impl Bindings<'_> {
     fn expand_method(&mut self, mut method: ImplItemFn) -> syn::Result<()> {
-        let MethodAttributes { rpc, dummy, resolution } = MethodAttributes::take(&mut method)?;
+        let MethodAttributes { rpc, dummy } = MethodAttributes::take(&mut method)?;
+        let owner = self.owner;
         let name = method.sig.ident.unraw().to_string();
-        let member = match resolution {
-            NativeTargetResolution::DirectCall => &name,
-            _ => name.strip_suffix("_Implementation").unwrap_or(&name),
+        let instance = method.sig.receiver().is_some();
+        let member = if instance && !dummy {
+            name.strip_suffix("_Implementation").unwrap_or(&name)
+        } else {
+            &name
         };
+        let resolver = quote!(::unchained_macros_kismet::KismetReflectionResolver);
         let mut check = Tokens::new();
-        if let Some(rpc) = rpc {
+        let constructor = if let Some(rpc) = rpc {
             let arity = rpc_arity(&method.sig)?;
             let validated = rpc.with_validation.is_some_and(|value| value.value);
-            if validated && matches!(resolution, NativeTargetResolution::VirtualSlot(_)) {
-                return Err(syn::Error::new_spanned(
-                    &method.sig.ident,
-                    "validated RPCs discover both slots; omit the explicit slot",
-                ));
-            }
             check = quote!(.with_rpc(#arity, #validated));
-            let owner = self.owner;
             self.emit_binding(
                 method.clone(),
-                quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::rpc_sender(#owner, #member, #arity, #validated) }),
+                quote!(unsafe { #resolver::rpc_sender(#owner, #member, #arity, #validated) }),
             );
             let root = &method.sig.ident;
             let span = proc_macro2::Span::mixed_site().located_at(root.span());
@@ -174,16 +152,20 @@ impl Bindings<'_> {
                 validator.sig.ident = format_ident!("{member}_Validate", span = span);
                 validator.sig.output = syn::parse_quote!(-> bool);
                 let constructor = quote!(unsafe {
-                    ::unchained_macros_kismet::KismetReflectionResolver::rpc_validator(#owner, #member, #arity)
+                    #resolver::rpc_validator(#owner, #member, #arity)
                 });
                 self.emit_binding(validator, constructor);
             }
-        }
+            quote!(unsafe { #resolver::discover_virtual(#owner, #member) })
+        } else if instance {
+            quote!(#resolver::instance(#owner, #member))
+        } else {
+            quote!(#resolver::new(#owner, #member))
+        };
         self.emit_exec(&method, member, &check);
         if dummy {
             return exec_bindings::emit_dummy(self, &method);
         }
-        let constructor = resolution.resolver(self.owner, member);
         self.emit_binding(method, quote!((#constructor)#check));
         Ok(())
     }
@@ -309,19 +291,18 @@ mod tests {
     }
 
     #[test]
-    fn bare_virtual_uses_the_registered_rpc_name_without_a_slot_literal() {
+    fn standalone_implementation_uses_the_registered_rpc_name() {
         let result = expand(
             quote!("/Script/Game.Controller"),
             quote! {
                 impl Controller {
-                    #[kismet_virtual]
                     unsafe fn Message_Implementation(self: *mut Self, id: u64) {}
                 }
             },
         )
         .unwrap()
         .to_string();
-        assert!(result.contains("discover_virtual (\"/Script/Game.Controller\" , \"Message\")"));
+        assert!(result.contains("instance (\"/Script/Game.Controller\" , \"Message\")"));
         assert!(result.contains("fn execMessage "));
     }
 

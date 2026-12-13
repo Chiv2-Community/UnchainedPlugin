@@ -164,7 +164,9 @@ Native-body recovery supports Windows x64 exec thunks with recognized argument
 stepping, or the supported inline frame advancement for no-argument functions.
 It uses executable mappings and unwind metadata to bound decoding.
 
-For primary-vtable dispatch, use `#[kismet_virtual]` or `#[kismet_rpc]`.
+Declare ordinary instance methods with `self` alone. Kismet detects direct calls
+and verifies primary-vtable dispatch against the receiver at the native callsite.
+Use `#[kismet_rpc]` to generate the RPC sender and receiver bindings.
 Other indirect dispatch, unsupported tail branches, missing unwind metadata,
 inlined bodies, and folded leaf stubs fail closed. There is no fallback to
 calling the exec wrapper with a guessed native ABI.

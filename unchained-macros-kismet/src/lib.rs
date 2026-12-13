@@ -119,9 +119,9 @@ pub struct KismetReflectionResolver<S = ()> {
 #[derive(Clone, Copy)]
 enum BindingTarget {
     Native,
+    Instance,
     Exec,
     Sender,
-    Explicit(usize),
     Discover(VirtualMethod),
 }
 
@@ -143,15 +143,8 @@ impl<S> KismetReflectionResolver<S> {
     fn validate(&self, function: &FunctionMetadata) -> Result<u8, String> {
         let arguments = function.arguments()?;
         let Some((arity, expected_validation)) = self.rpc else {
-            if function.is_static
-                && matches!(
-                    self.target,
-                    BindingTarget::Discover(VirtualMethod::Implementation) | BindingTarget::Explicit(_)
-                )
-            {
-                return Err(
-                    "Static native method. Remove #[kismet_virtual] and declare it without a self parameter.".into(),
-                );
+            if function.is_static && matches!(self.target, BindingTarget::Instance | BindingTarget::Discover(_)) {
+                return Err("Static native method. Declare it without a self parameter.".into());
             }
             return Ok(arguments);
         };
@@ -199,11 +192,9 @@ impl<S> KismetReflectionResolver<S> {
             lock: Mutex::new(()),
         }
     }
-    /// # Safety
-    /// The reflected thunk must dispatch on its context object's primary vtable
-    /// at this verified byte offset, with the declared native ABI.
-    pub const unsafe fn virtual_slot(owner: &'static str, member: &'static str, slot: usize) -> Self {
-        Self::for_target(owner, member, BindingTarget::Explicit(slot))
+    /// Resolve the instance method's direct call or verified primary-vtable dispatch.
+    pub const fn instance(owner: &'static str, member: &'static str) -> Self {
+        Self::for_target(owner, member, BindingTarget::Instance)
     }
     /// # Safety
     /// The declaration must match the native ABI of the reflected context-object method.
@@ -245,11 +236,8 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
         let target = match self.target {
             BindingTarget::Exec => thunk.0,
             BindingTarget::Sender => unsafe { context.find_rpc_sender_address(self.member)? },
-            BindingTarget::Native => unsafe { context.environment.resolve_direct_call_target(thunk, arguments)? },
-            BindingTarget::Explicit(slot) => {
-                unsafe { context.environment.verify_explicit_slot(thunk, slot)? };
-                unsafe { context.vtable_method_address(self.owner, slot)? }
-            }
+            BindingTarget::Native => unsafe { context.environment.resolve_body_call(thunk, arguments)? }.direct()?,
+            BindingTarget::Instance => unsafe { context.instance_address(self.owner, self.member, thunk, arguments)? },
             BindingTarget::Discover(method) => unsafe {
                 context.virtual_method_address(self.owner, thunk, method, matches!(self.rpc, Some((_, true))))?
             },
@@ -405,11 +393,9 @@ mod tests {
                 ..environment
             },
         ] {
-            assert!(
-                unsafe { environment.resolve_direct_call_target(LiveThunkAddress(1), 0) }
-                    .unwrap_err()
-                    .contains("null address")
-            );
+            assert!(unsafe { environment.resolve_body_call(LiveThunkAddress(1), 0) }
+                .unwrap_err()
+                .contains("null address"));
         }
     }
 }

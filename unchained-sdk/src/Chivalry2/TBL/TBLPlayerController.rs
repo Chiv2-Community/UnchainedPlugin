@@ -155,7 +155,6 @@ impl ATBLPlayerController {
 
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
 impl ATBLPlayerController {
-    #[kismet_virtual(0x1248)]
     pub unsafe fn ClientReceiveChat_Implementation(
         self: *mut Self,
         sender: *mut ATBLPlayerState,
@@ -166,6 +165,5 @@ impl ATBLPlayerController {
     ) {
     }
 
-    #[kismet_virtual(0x1240)]
     pub unsafe fn ClientReceiveLocalizedChat_Implementation(self: *mut Self, message: *const FText, channel: u32) {}
 }

@@ -26,10 +26,16 @@ pub enum RpcSlots {
     ValidatedRpcVTableOffsets { validator: usize, implementation: usize },
 }
 
-pub(crate) async fn resolve_receiver_slots(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Receiver {
+    pub call_offset: u64,
+    pub slots: RpcSlots,
+}
+
+pub(super) async fn resolve_receiver_slots(
     ctx: &AsyncContext<'_>,
     ImageThunkAddress(thunk_address): ImageThunkAddress,
-) -> Result<RpcSlots, String> {
+) -> Result<Receiver, String> {
     // vtable_calls emits this function's callsites in instruction-address order.
     let calls = BinaryMatcher::address(thunk_address)
         .root_functions()
@@ -39,28 +45,39 @@ pub(crate) async fn resolve_receiver_slots(
         .resolve(ctx)
         .await
         .map_err(|error| error.to_string())?;
-    receiver_slots(calls.iter().map(|call| call.value.as_ref()))
+    receiver_slots(thunk_address, calls.iter().map(|call| call.value.as_ref()))
 }
 
-fn receiver_slots<'a>(calls: impl Iterator<Item = &'a VtableCall>) -> Result<RpcSlots, String> {
-    let slots: Vec<_> = calls
+fn receiver_slots<'a>(thunk: u64, calls: impl Iterator<Item = &'a VtableCall>) -> Result<Receiver, String> {
+    let calls: Vec<_> = calls
         .filter(|call| {
             call.vptr_byte_offset == 0 && call.object_instance_origin == ValueOrigin::EntryRegister(Register::RCX)
         })
-        .map(|call| call.slot_byte_offset)
         .collect();
-    match slots.as_slice() {
-        &[implementation] => Ok(RpcSlots::RpcVTableOffset(implementation)),
-        &[validator, implementation] if validator != implementation => Ok(RpcSlots::ValidatedRpcVTableOffsets {
-            validator,
-            implementation,
-        }),
-        [_, _] => Err("Validator and implementation callsites use the same slot".into()),
-        _ => Err(format!(
-            "Expected one or two calls through the instance's primary vtable, found {}",
-            slots.len()
-        )),
-    }
+    let slots = match calls.as_slice() {
+        [implementation] => RpcSlots::RpcVTableOffset(implementation.slot_byte_offset),
+        [validator, implementation] if validator.slot_byte_offset != implementation.slot_byte_offset => {
+            RpcSlots::ValidatedRpcVTableOffsets {
+                validator: validator.slot_byte_offset,
+                implementation: implementation.slot_byte_offset,
+            }
+        }
+        [_, _] => return Err("Validator and implementation callsites use the same slot".into()),
+        _ => {
+            return Err(format!(
+                "Expected one or two calls through the instance's primary vtable, found {}",
+                calls.len()
+            ))
+        }
+    };
+    Ok(Receiver {
+        call_offset: calls[0]
+            .site
+            .0
+            .checked_sub(thunk)
+            .ok_or("Receiver call precedes thunk")?,
+        slots,
+    })
 }
 
 #[cfg(test)]
@@ -85,14 +102,17 @@ mod tests {
             call(Register::RCX, 8, 16),
             call(Register::RCX, 0, 24),
         ];
-        assert_eq!(receiver_slots(calls.iter()), Ok(RpcSlots::RpcVTableOffset(24)));
+        assert_eq!(
+            receiver_slots(0, calls.iter()).unwrap().slots,
+            RpcSlots::RpcVTableOffset(24)
+        );
     }
 
     #[test]
     fn validated_roles_follow_call_order_not_slot_order() {
         let calls = [call(Register::RCX, 0, 48), call(Register::RCX, 0, 24)];
         assert_eq!(
-            receiver_slots(calls.iter()),
+            receiver_slots(0, calls.iter()).map(|receiver| receiver.slots),
             Ok(RpcSlots::ValidatedRpcVTableOffsets {
                 validator: 48,
                 implementation: 24
@@ -105,6 +125,6 @@ mod tests {
     #[test_case(&[8, 16, 24]; "three calls")]
     fn rejects_unsupported_slots(slots: &[usize]) {
         let calls: Vec<_> = slots.iter().map(|&slot| call(Register::RCX, 0, slot)).collect();
-        assert!(receiver_slots(calls.iter()).is_err());
+        assert!(receiver_slots(0, calls.iter()).is_err());
     }
 }
