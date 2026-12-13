@@ -353,9 +353,14 @@ fn native_signatures(method: &syn::ImplItemFn, source: &str, rpc: Option<bool>) 
 }
 
 struct RpcPipeline {
-    owner: String,
-    members: Vec<String>, // Sender, optional validator, implementation, exec thunk.
+    sections: Vec<RpcSection>,
     source: Option<Source>,
+}
+
+struct RpcSection {
+    member: String,
+    target: String,
+    marker: String,
     notes: String,
 }
 
@@ -378,14 +383,19 @@ fn atx_heading(line: &str) -> Option<(&str, &str)> {
     Some((marker, title))
 }
 
-impl RpcPipeline {
-    fn render(&self, sources: &mut cpp::SourceIndex, watches: &mut BTreeSet<PathBuf>) -> Result<String> {
-        let sender = &self.members[0];
-        let mut docs = format!("{}::{sender} RPC Pipeline", self.owner);
-        let mut sections = vec![("##", Vec::new()); self.members.len()];
+impl RpcSection {
+    fn parse<'a>(owner: &str, members: impl Iterator<Item = &'a str>, notes: &str) -> Vec<Self> {
+        let mut sections: Vec<_> = members
+            .map(|member| Self {
+                member: member.to_owned(),
+                target: format!("{owner}::{member}"),
+                marker: "##".into(),
+                notes: String::new(),
+            })
+            .collect();
         let mut section = 0;
         let mut fence = None;
-        for line in self.notes.lines() {
+        for line in notes.lines() {
             let trimmed = line.trim_start();
             let delimiter = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'));
             if let Some(c) = delimiter {
@@ -400,43 +410,51 @@ impl RpcPipeline {
             }
             if fence.is_none() {
                 if let Some((marker, title)) = atx_heading(line) {
-                    if let Some(index) = self.members.iter().position(|member| member == title) {
+                    if let Some(index) = sections.iter().position(|item| item.member == title) {
                         section = index;
-                        sections[index].0 = marker;
+                        marker.clone_into(&mut sections[index].marker);
                         continue;
                     }
                 }
             }
-            sections[section].1.push(line);
+            sections[section].notes.push_str(line);
+            sections[section].notes.push('\n');
         }
+        sections
+    }
+}
+
+impl RpcPipeline {
+    fn render(&self, sources: &mut cpp::SourceIndex, watches: &mut BTreeSet<PathBuf>) -> Result<String> {
+        let sender = &self.sections[0];
+        let mut docs = format!("{} RPC Pipeline", sender.target);
+        let source = self.source.as_ref();
         let mut missing = Vec::new();
-        for (member, (marker, notes)) in self.members.iter().zip(sections) {
-            let target = format!("{}::{member}", self.owner);
-            let source = self.source.as_ref();
-            let original = native_implementation(source, &target, watches, sources, None).or_else(|| {
+        for section in &self.sections {
+            let target = &section.target;
+            let original = native_implementation(source, target, watches, sources, None).or_else(|| {
                 let (root, header) = source?.local.as_ref()?;
-                sources.reflected_declaration(root, header, &target).ok().flatten()
+                sources.reflected_declaration(root, header, target).ok().flatten()
             });
-            let heading = if let Some(original) = &original {
-                linked(&target, &file_link(&original.path, original.line)?)
+            docs.push_str(&format!("\n\n{} ", section.marker));
+            if let Some(original) = &original {
+                docs.push_str(&linked(target, &file_link(&original.path, original.line)?));
             } else {
-                missing.push(format!("`{member}`"));
-                match source {
-                    Some(s)
-                        if member == sender
-                            && s.local
-                                .as_ref()
-                                .is_none_or(|(root, header)| root.join(header).is_file()) =>
-                    {
-                        linked(&target, &s.url)
-                    }
-                    _ => target,
+                missing.push(format!("`{}`", section.member));
+                if let Some(header) = source.filter(|s| {
+                    section.member == sender.member
+                        && s.local
+                            .as_ref()
+                            .is_none_or(|(root, header)| root.join(header).is_file())
+                }) {
+                    docs.push_str(&linked(target, &header.url));
+                } else {
+                    docs.push_str(target);
                 }
-            };
-            docs.push_str(&format!("\n\n{marker} {heading}"));
-            let notes = notes.join("\n");
-            if !notes.trim().is_empty() {
-                docs.push_str(&format!("\n\n{}", notes.trim()));
+            }
+            let notes = section.notes.trim();
+            if !notes.is_empty() {
+                docs.push_str(&format!("\n\n{notes}"));
             }
             if let Some(original) = original {
                 docs.push_str(&format!("\n\n{}", block("cpp", &original.code)));
@@ -446,9 +464,9 @@ impl RpcPipeline {
         }
         if !missing.is_empty() {
             docs.push_str("\n\n");
-            if self.source.as_ref().is_some_and(|s| s.local.is_none()) {
+            if source.is_some_and(|s| s.local.is_none()) {
                 docs.push_str(CONFIGURATION_NOTE);
-            } else if missing.len() == self.members.len() {
+            } else if missing.len() == self.sections.len() {
                 docs.push_str(NO_CPP_SOURCES);
             } else {
                 docs.push_str(&format!("No C++ source available for {}.", missing.join(", ")));
@@ -654,10 +672,12 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                         let link = file_link(&path, method.sig.ident.span().start().line)?;
                         if rpc.is_some() {
                             pipelines.push(RpcPipeline {
-                                owner: method_owner.clone(),
-                                members: signatures.iter().map(|(name, _)| name.clone()).collect(),
+                                sections: RpcSection::parse(
+                                    &method_owner,
+                                    signatures.iter().map(|(name, _)| name.as_str()),
+                                    &documentation,
+                                ),
                                 source: file_source.clone(),
-                                notes: documentation.clone(),
                             });
                         }
                         let binding_notes = documentation
@@ -744,16 +764,16 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
 
     for pipeline in &pipelines {
         if let Some((root, header)) = pipeline.source.as_ref().and_then(|s| s.local.as_ref()) {
-            for member in &pipeline.members {
-                let _ = sources.plan_implementation(root, header, &format!("{}::{member}", pipeline.owner));
+            for section in &pipeline.sections {
+                let _ = sources.plan_implementation(root, header, &section.target);
             }
         }
     }
     let mut rpc_docs = BTreeMap::new();
     for pipeline in pipelines {
         let docs: std::rc::Rc<str> = pipeline.render(&mut sources, &mut watches)?.into();
-        for member in pipeline.members {
-            rpc_docs.insert(format!("{}::{member}", pipeline.owner), docs.clone());
+        for section in pipeline.sections {
+            rpc_docs.insert(section.target, docs.clone());
         }
     }
 
