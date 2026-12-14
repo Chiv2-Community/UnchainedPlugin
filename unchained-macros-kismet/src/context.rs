@@ -214,7 +214,7 @@ impl KismetContext {
                 return Err("Expected two calls through the instance's primary vtable, found one".into())
             }
             (ValidatedRpcVTableOffsets { .. }, false, _) => {
-                return Err("Expected one call through the instance's primary vtable, found two. For a validated RPC, use #[kismet_rpc(with_validation = true)].".into());
+                return Err("Expected one call through the instance's primary vtable, found two. For a validated RPC, use #[rpc(with_validation = true)].".into());
             }
         };
         let target = unsafe { self.reflection.default_object_slot(owner, slot)? };

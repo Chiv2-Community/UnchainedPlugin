@@ -98,7 +98,7 @@ Declare a native instance RPC once, using its registered name:
 ```rust,ignore
 #[kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
 impl ATBLPlayerController {
-    #[kismet_rpc]
+    #[rpc]
     pub unsafe fn ServerSetPlatformOSSUniqueId(self: *mut Self, id: *const FUniqueNetIdRepl) {}
 }
 ```
@@ -112,7 +112,7 @@ Binding checks native instance/network flags, void
 return and argument count. The unsafe declaration supplies the native argument
 types; the generated native methods reuse them verbatim.
 
-Use `#[kismet_rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
+Use `#[rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
 This also generates `Name_Validate` with the native implementation’s arguments
 and a `bool` return. The default is `false`; the setting must match the reflected
 `FUNC_NetValidate` flag in either direction. Discovery requires exactly two matching callsites with distinct

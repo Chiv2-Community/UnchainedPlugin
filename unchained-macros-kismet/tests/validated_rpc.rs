@@ -8,7 +8,7 @@ struct CommandArgs;
 
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/Game.Controller")]
 impl Controller {
-    #[kismet_rpc(with_validation = true)]
+    #[rpc(with_validation = true)]
     unsafe fn r#ServerCommand<'a>(self: *mut Self, line: &'a CommandArgs) -> () {}
 }
 

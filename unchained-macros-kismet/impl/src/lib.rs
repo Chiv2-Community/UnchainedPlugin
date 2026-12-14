@@ -250,7 +250,7 @@ mod tests {
             quote!("/Script/Fixture.Controller"),
             quote! {
                 impl Controller {
-                    #[kismet_rpc]
+                    #[rpc]
                     unsafe fn r#type(self: *mut Self) {}
                     #[dummy]
                     unsafe fn r#match() {}
@@ -269,10 +269,10 @@ mod tests {
     #[test]
     fn rpc_emits_exec_implementation_and_optional_validator() {
         for (attribute, enabled) in [
-            (quote!(#[kismet_rpc]), false),
-            (quote!(#[kismet_rpc()]), false),
-            (quote!(#[kismet_rpc(with_validation = false)]), false),
-            (quote!(#[kismet_rpc(with_validation = true)]), true),
+            (quote!(#[rpc]), false),
+            (quote!(#[rpc()]), false),
+            (quote!(#[rpc(with_validation = false)]), false),
+            (quote!(#[rpc(with_validation = true)]), true),
         ] {
             let expanded = expand(
                 quote!("/Script/Game.Controller"),

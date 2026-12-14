@@ -147,18 +147,18 @@ impl<S> KismetReflectionResolver<S> {
         };
 
         if function.is_static {
-            return Err("Static native method. Remove #[kismet_rpc] and the self parameter.".into());
+            return Err("Static native method. Remove #[rpc] and the self parameter.".into());
         }
         let with_validation = match function.network {
-            NetworkRole::Local => return Err("Native instance method, not a network RPC. Remove #[kismet_rpc].".into()),
+            NetworkRole::Local => return Err("Native instance method, not a network RPC. Remove #[rpc].".into()),
             NetworkRole::InvalidDirection => return Err("Expected exactly one RPC direction. Use #[runtime_bindings] and #[bind_resolved_func] with a resolver for this function.".into()),
             NetworkRole::Rpc { with_validation } => with_validation,
         };
         if rpc.with_validation != with_validation {
             let attribute = if with_validation {
-                "#[kismet_rpc(with_validation = true)]"
+                "#[rpc(with_validation = true)]"
             } else {
-                "#[kismet_rpc]"
+                "#[rpc]"
             };
             return Err(format!(
                 "RPC declaration disagrees with FUNC_NetValidate. Use {attribute}."
