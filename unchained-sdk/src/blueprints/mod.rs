@@ -4,9 +4,6 @@ mod dummy_exec;
 mod reflection;
 mod rpc;
 
-#[cfg(feature = "server_registration")]
-pub(crate) use reflection::find as find_function;
-
 use crate::Chivalry2::Engine::FFrame;
 use unchained_macros_core::{apply_patches_for, initialize_bindings_for, PatchState, PatchWriter};
 use unchained_macros_kismet::{ExecEnvironment, KismetContext, KismetExecResolver, KismetReflectionResolver};

@@ -16,16 +16,6 @@ use binary_bloodhound::BinaryMatcher;
 use patternsleuth::MemoryTrait;
 use std::os::raw::c_void;
 
-define_pattern_resolver!(ATBLPlayerController__ServerAdminCmd_Implementation, [
-    "40 55 53 41 54 41 57 48 8D AC 24 18 FF FF FF 48 81 EC E8 01 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 C0 00 00 00"
-]);
-// The reflected RPC thunk calls a vtable validator that tail-jumps here.
-#[cfg(feature = "server_registration")]
-define_pattern_resolver!(
-    ATBLPlayerController__ServerAdminCmd_Validate,
-    ["48 8B C4 48 89 58 10 48 89 68 18 48 89 70 20 57 48 83 EC 40 48 8B EA 4C 8D 40 08 33 F6 48 8D 50 E8"]
-);
-
 // First direct call in ServerAdminCmd_Validate on the Steam and EGS shipping builds.
 #[cfg(feature = "server_registration")]
 define_pattern_resolver!(
@@ -112,14 +102,6 @@ pub struct ATBLPlayerController {
 
 #[unchained_macros_core::runtime_bindings]
 impl ATBLPlayerController {
-    #[cfg(feature = "server_registration")]
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerAdminCmd_Implementation)]
-    pub unsafe fn ServerAdminCmd_Implementation(self: *mut Self, command: *const FString) {}
-
-    #[cfg(feature = "server_registration")]
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerAdminCmd_Validate)]
-    pub unsafe fn ServerAdminCmd_Validate(self: *mut Self, command: *const FString) -> bool {}
-
     /// Native lookup helper used by ServerAdminCmd_Validate; descriptive name (not reflected).
     /// Receives the full command, an initialized output FString and a separate native policy flag.
     #[cfg(feature = "server_registration")]
@@ -151,6 +133,12 @@ impl ATBLPlayerController {
     #[rpc]
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSubmitIdToken)]
     pub unsafe fn ServerSubmitIdToken(self: *mut Self, token: *const FString) {}
+
+    /// # Safety
+    /// Call on the game thread with a live controller and a borrowed native string.
+    #[cfg(feature = "server_registration")]
+    #[rpc(with_validation = true)]
+    pub unsafe fn ServerAdminCmd(self: *mut Self, command: *const FString) {}
 
     /// # Safety
     /// Call on the game thread with a live controller.
@@ -201,29 +189,6 @@ impl ATBLPlayerController {
 
 #[cfg(feature = "server_registration")]
 impl ATBLPlayerController {
-    /// Send the reflected RPC through ProcessEvent on the owning controller.
-    /// # Safety
-    /// Call on the game thread with a live local TBL player controller.
-    pub unsafe fn ServerAdminCmd(self: *mut Self, mut command: FString) -> Result<(), String> {
-        use crate::Chivalry2::Engine::{EFunctionFlags, UObject};
-        let function =
-            unsafe { crate::blueprints::find_function("/Script/TBL.TBLPlayerController", "ServerAdminCmd")? };
-        let metadata = unsafe { &*function };
-        if !metadata
-            .function_flags
-            .contains(EFunctionFlags::FUNC_Net | EFunctionFlags::FUNC_NetServer)
-            || metadata.num_parms != 1
-            || usize::from(metadata.parms_size) != size_of::<FString>()
-        {
-            return Err("unexpected ServerAdminCmd RPC signature".into());
-        }
-        unsafe {
-            self.cast::<UObject>()
-                .ProcessEvent(function.cast_mut(), (&raw mut command).cast())
-        };
-        Ok(())
-    }
-
     /// # Safety
     /// Read on the game thread; the returned borrow cannot outlive the native player state.
     pub unsafe fn command_player_state<'a>(controller: *mut Self) -> Option<&'a ATBLPlayerState> {

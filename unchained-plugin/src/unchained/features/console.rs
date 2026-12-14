@@ -109,5 +109,6 @@ unsafe fn send(line: &str) -> Result<(), String> {
     let world = globals().world().ok_or("no active world")?;
     let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
     unsafe { ATBLPlayerController::from_ptr(controller) }.ok_or("no local player controller")?;
-    unsafe { ATBLPlayerController::ServerAdminCmd(controller.cast(), FString::from(line)) }
+    unsafe { ATBLPlayerController::ServerAdminCmd(controller.cast(), &FString::from(line)) };
+    Ok(())
 }
