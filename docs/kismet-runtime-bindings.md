@@ -70,7 +70,7 @@ unsafe fn completed_server_check(result: &bool) {
 For behavior changes, use `#[bind_func_detour(Type::Method)]` with the native
 signature. Call `Type::Method` inside the detour to invoke the original.
 
-For a `#[kismet_rpc]` declaration, target `Type::Foo` to intercept the sender,
+For a `#[rpc]` declaration, target `Type::Foo` to intercept the sender,
 `Type::Foo_Implementation` to intercept the local body, or `Type::Foo_Validate`
 to intercept the validator when `with_validation = true`. A detour on the local
 body does not suppress the outgoing RPC. Hover over the detour to see its target
@@ -164,7 +164,7 @@ Native-body recovery supports Windows x64 exec thunks with recognized argument
 stepping, or the supported inline frame advancement for no-argument functions.
 It uses executable mappings and unwind metadata to bound decoding.
 
-For primary-vtable dispatch, use `#[kismet_virtual]` or `#[kismet_rpc]`.
+For primary-vtable dispatch, use `#[kismet_virtual]` or `#[rpc]`.
 Other indirect dispatch, unsupported tail branches, missing unwind metadata,
 inlined bodies, and folded leaf stubs fail closed. There is no fallback to
 calling the exec wrapper with a guessed native ABI.

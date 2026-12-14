@@ -655,7 +655,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                         }
                         let rpc = runtime_owner
                             .as_ref()
-                            .and_then(|_| attr(&method.attrs, "kismet_rpc"))
+                            .and_then(|_| attr(&method.attrs, "rpc"))
                             .map(with_validation)
                             .transpose()?;
                         let signatures = native_signatures(&method, source, rpc);
@@ -1024,9 +1024,9 @@ impl Controller {
     /// Check the arguments.
     /// ## Message_Implementation
     /// Apply the request.
-    #[kismet_rpc(with_validation = true)]
+    #[rpc(with_validation = true)]
     pub unsafe fn Message(self: *mut Self, value: i32) -> () {}
-    #[kismet_rpc]
+    #[rpc]
     pub unsafe fn Notify(self: *mut Self) {}
 }
 #[bind_func_detour(Controller::Message)]

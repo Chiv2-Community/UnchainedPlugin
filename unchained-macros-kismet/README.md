@@ -87,7 +87,7 @@ evaluation across the selected bindings. It looks up their live `UFunction`s,
 then scans each distinct exec thunk once, scoping `vtable_calls()` to its PE root.
 The validator and implementation bindings read the same ordered slots. Ordinary discovery requires exactly one call
 through the primary vtable of the instance passed to the thunk. For validated RPCs use
-`#[kismet_rpc(with_validation = true)]` below.
+`#[rpc(with_validation = true)]` below.
 
 For independently verified context-object virtual calls, `#[kismet_virtual(0x…)]` declares
 the primary-vtable byte offset. The resolver checks the stepped thunk's call
@@ -102,7 +102,7 @@ Declare a native instance RPC once, using its registered name:
 ```rust,ignore
 #[kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
 impl ATBLPlayerController {
-    #[kismet_rpc]
+    #[rpc]
     pub unsafe fn ServerSetPlatformOSSUniqueId(self: *mut Self, id: *const FUniqueNetIdRepl) {}
 }
 ```
@@ -117,7 +117,7 @@ return and argument count. The unsafe declaration supplies the native argument
 types; the generated native methods reuse them verbatim. RPCs without validation can also use
 `#[kismet_virtual(offset)]` to select an independently verified slot.
 
-Use `#[kismet_rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
+Use `#[rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
 This also generates `Name_Validate` with the native implementation’s arguments
 and a `bool` return. The default is `false`; the setting must match the reflected
 `FUNC_NetValidate` flag in either direction. Discovery requires exactly two matching callsites with distinct

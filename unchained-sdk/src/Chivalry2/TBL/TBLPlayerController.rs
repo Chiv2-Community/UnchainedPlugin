@@ -144,11 +144,11 @@ impl ATBLPlayerController {
     }
 
     #[cfg(feature = "server_registration")]
-    #[kismet_rpc]
+    #[rpc]
     pub unsafe fn ServerSetPlatformOSSUniqueId(self: *mut Self, id: *const FUniqueNetIdRepl) {}
 
     /// Reliable server RPC: the server validates the client's autospawn request before applying it.
-    #[kismet_rpc(with_validation = true)]
+    #[rpc(with_validation = true)]
     pub unsafe fn ServerToggleAutospawn(self: *mut Self, enabled: bool, leave_current_wave: bool) {}
 
     /// ## ClientReceiveChat
@@ -156,7 +156,7 @@ impl ATBLPlayerController {
     ///
     /// ## ClientReceiveChat_Implementation
     /// Adds the message to the client's chat overlay.
-    #[kismet_rpc]
+    #[rpc]
     pub unsafe fn ClientReceiveChat(
         self: *mut Self,
         sender: *mut ATBLPlayerState,
@@ -167,6 +167,6 @@ impl ATBLPlayerController {
     ) {
     }
 
-    #[kismet_rpc]
+    #[rpc]
     pub unsafe fn ClientReceiveLocalizedChat(self: *mut Self, message: *const FText, channel: u32) {}
 }
