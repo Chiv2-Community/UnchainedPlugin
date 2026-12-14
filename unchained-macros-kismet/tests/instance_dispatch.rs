@@ -2,8 +2,7 @@
 #![cfg(all(windows, target_arch = "x86_64"))]
 #![feature(arbitrary_self_types_pointers)]
 
-use std::cell::Cell;
-use std::num::NonZeroUsize;
+use std::{cell::Cell, ffi::c_void, num::NonZeroUsize};
 use unchained_macros_core::{initialize_bindings_for, AddressResolver, Resolver};
 use unchained_macros_kismet::{
     kismet_runtime_bindings, ExecEnvironment, FunctionMetadata, KismetContext, LiveThunkAddress, NetworkRole,
@@ -12,9 +11,14 @@ use unchained_macros_kismet::{
 
 pub type BindingSelector = ();
 
-static EARLY: Resolver<Early> = Resolver {
-    name: "Early",
-    implementation: Early,
+static SENDER: Resolver<Early> = Resolver {
+    name: "Sender",
+    implementation: Early(|| send as *const () as usize),
+    filter: None,
+};
+static EXEC: Resolver<Early> = Resolver {
+    name: "Exec",
+    implementation: Early(|| exec as *const () as usize),
     filter: None,
 };
 
@@ -66,15 +70,10 @@ core::arch::global_asm!(
     wrapper fixture_virtual, dispatch, cleanup
     wrapper fixture_rpc, receive
     wrapper fixture_wrong_receiver, cleanup, dispatch
-    .seh_proc fixture_tail_body
-    fixture_tail_body:
-        push rbx
-        .seh_pushreg rbx
-        .seh_endprologue
-        mov byte ptr [rcx], 1
-        pop rbx
-        ret
-    .seh_endproc
+    .macro mark_called
+        mov byte ptr [rbx], 1
+    .endm
+    wrapper fixture_tail_body, mark_called
     .globl fixture_tail
     fixture_tail:
         mov rax, [rdx + 32]
@@ -98,16 +97,19 @@ unsafe extern "C" {
     fn fixture_tail();
 }
 
-struct Fixture(bool);
+#[repr(C)]
+struct Fixture {
+    was_called: bool,
+}
 
-struct Early;
+struct Early(fn() -> usize);
 
 impl AddressResolver for Early {
     type Selector = ();
     type Context = ();
 
     unsafe fn resolve(&self, _: &()) -> Result<NonZeroUsize, String> {
-        Ok(NonZeroUsize::new(send as *const () as usize).unwrap())
+        Ok(NonZeroUsize::new((self.0)()).unwrap())
     }
 }
 
@@ -121,16 +123,22 @@ impl Fixture {
     unsafe fn dispatched(self: *mut Self, value: u32) -> u32 {}
     unsafe fn tail(self: *mut Self) {}
     #[rpc]
-    #[bind_resolved_func(Early, &EARLY)]
+    #[bind_resolved_func(Early, &SENDER)]
     unsafe fn notify(self: *mut Self, value: bool) {}
+    #[bind_resolved_func(Early, &EXEC)]
+    unsafe fn execnotify(context: *mut c_void, frame: *mut c_void, result: *mut c_void) {}
+}
+
+unsafe extern "C" fn exec(context: *mut c_void, _: *mut c_void, _: *mut c_void) {
+    unsafe { (*context.cast::<Fixture>()).was_called = false };
 }
 
 unsafe extern "C" fn send(this: *mut Fixture, value: bool) {
-    unsafe { (*this).0 = value };
+    unsafe { (*this).was_called = value };
 }
 
 unsafe extern "C" fn receive(this: *mut Fixture, value: bool) {
-    unsafe { (*this).0 = !value };
+    unsafe { (*this).was_called = !value };
 }
 
 #[inline(never)]
@@ -185,11 +193,13 @@ unsafe impl Reflection for ReflectionFixture {
 
 #[test]
 fn instance_bindings_select_the_native_body_before_cleanup() {
-    let mut fixture = Fixture(false);
+    let mut fixture = Fixture { was_called: false };
     let instance = &mut fixture as *mut Fixture;
     unsafe { initialize_bindings_for::<Early>(&(), ()).unwrap() };
     unsafe { instance.notify(true) };
-    assert!(fixture.0);
+    assert!(fixture.was_called);
+    unsafe { Fixture::execnotify(instance.cast(), std::ptr::null_mut(), std::ptr::null_mut()) };
+    assert!(!fixture.was_called);
     let module = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None) }.unwrap();
     let step = fixture_step as *const () as usize;
     let environment = ExecEnvironment {
@@ -207,10 +217,12 @@ fn instance_bindings_select_the_native_body_before_cleanup() {
     assert!(error.contains("does not match the primary-vtable call"), "{error}");
 
     unsafe { context.initialize_reflected_bindings(()) }.unwrap();
+    unsafe { instance.notify(true) };
+    assert!(fixture.was_called);
     unsafe { instance.notify_Implementation(true) };
-    assert!(!fixture.0);
+    assert!(!fixture.was_called);
     unsafe { instance.tail() };
-    assert!(fixture.0);
+    assert!(fixture.was_called);
     assert_eq!(unsafe { instance.ordinary(40) }, 41);
     assert_eq!(unsafe { instance.dispatched(40) }, 42);
 }

@@ -67,8 +67,9 @@ unsafe fn check(inputs: Inputs<'_>) {
     assert_eq!(unsafe { inputs.get(1).unwrap().borrow::<String>() }, "evaluated once");
 }
 
-#[test]
-fn both_paths_evaluate_once_and_mismatch_forwards_untouched() {
+#[test_case::test_case(true; "bytecode")]
+#[test_case::test_case(false; "compiled properties")]
+fn inputs_are_evaluated_once_and_mismatch_forwards_untouched(uses_bytecode: bool) {
     let code = [0u8; 4];
     let last = Field { next: std::ptr::null() };
     let first = Field { next: &last };
@@ -83,25 +84,23 @@ fn both_paths_evaluate_once_and_mismatch_forwards_untouched() {
             size: size_of::<String>(),
         },
     ];
-    for bytecode in [true, false] {
-        let mut frame = FFrame {
-            object: std::ptr::null_mut(),
-            code: if bytecode { code.as_ptr() } else { std::ptr::null() },
-            property_chain_for_compiled_in: &first,
-            steps: 0,
-        };
-        let raw = (&raw mut frame).cast::<c_void>();
-        if !bytecode {
-            assert!(!unsafe { adapter::dispatch_dummy_exec(raw, &params, &[ids[0], 0], check) });
-            assert_eq!(frame.steps, 0);
-            assert!(std::ptr::eq(frame.property_chain_for_compiled_in, &first));
-        }
-        assert!(unsafe { adapter::dispatch_dummy_exec(raw, &params, &ids, check) });
-        assert_eq!(frame.steps, 2);
-        if bytecode {
-            assert_eq!(frame.code, code[3..].as_ptr());
-        } else {
-            assert!(frame.property_chain_for_compiled_in.is_null());
-        }
+    let mut frame = FFrame {
+        object: std::ptr::null_mut(),
+        code: if uses_bytecode { code.as_ptr() } else { std::ptr::null() },
+        property_chain_for_compiled_in: &first,
+        steps: 0,
+    };
+    let raw = (&raw mut frame).cast::<c_void>();
+    if !uses_bytecode {
+        assert!(!unsafe { adapter::dispatch_dummy_exec(raw, &params, &[ids[0], 0], check) });
+        assert_eq!(frame.steps, 0);
+        assert!(std::ptr::eq(frame.property_chain_for_compiled_in, &first));
+    }
+    assert!(unsafe { adapter::dispatch_dummy_exec(raw, &params, &ids, check) });
+    assert_eq!(frame.steps, 2);
+    if uses_bytecode {
+        assert_eq!(frame.code, code[3..].as_ptr());
+    } else {
+        assert!(frame.property_chain_for_compiled_in.is_null());
     }
 }

@@ -3,7 +3,7 @@ use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
 use syn::{FnArg, Type};
 
-pub(super) fn emit_dummy(bindings: &mut Bindings<'_>, method: &syn::ImplItemFn, member: &str) -> syn::Result<()> {
+pub(super) fn emit_observer(bindings: &mut Bindings<'_>, method: &syn::ImplItemFn, member: &str) -> syn::Result<()> {
     let class = bindings.class;
     let owner = bindings.owner;
     let signature = &method.sig;
@@ -76,7 +76,7 @@ pub(super) fn emit_dummy(bindings: &mut Bindings<'_>, method: &syn::ImplItemFn, 
     bindings.items.push(syn::parse_quote! {
         #(#attributes)*
         #[allow(non_upper_case_globals)]
-        #[doc = "Entry-only dummy observation marker. This is not a native-call binding."]
+        #[doc = "Observes exec entry with evaluated arguments. This is not a native-call binding."]
         #visibility const #method_name: () = ();
     });
     bindings.items.push(syn::parse_quote! {
@@ -167,38 +167,16 @@ fn parameter(ty: &Type) -> syn::Result<Tokens> {
 mod tests {
 
     use super::*;
-    use crate::expand;
+    use crate::{expand, tests::expand_controller};
 
-    #[test]
-    fn dummy_rejects_parameters_and_duplicates() {
-        for attributes in [
-            quote!(#[dummy()]),
-            quote!(#[dummy(verified)]),
-            quote!(#[dummy(verified, dummied)]),
-            quote!(#[dummy = "verified"]),
-            quote!(#[dummy] #[dummy]),
-        ] {
-            assert!(expand(
-                quote!("/Script/Fixture.Library"),
-                quote! {
-                    impl Library { #attributes unsafe fn Call() {} }
-                }
-            )
-            .is_err());
-        }
-    }
-
-    #[test]
-    fn unsupported_results_and_mutable_borrows_are_rejected() {
-        for declaration in [
-            quote!(impl Library { #[dummy] unsafe fn Call(value: &mut FString) {} }),
-            quote!(impl Library { #[dummy] unsafe fn Call() -> UnsupportedAggregate {} }),
-            quote!(impl Library { #[dummy] unsafe fn Call(&self) {} }),
-            quote!(impl Library { #[dummy] unsafe fn Call() { todo!() } }),
-            quote!(impl Library { #[dummy] unsafe fn Call<T>(value: T) {} }),
-        ] {
-            assert!(expand(quote!("/Script/Fixture.Library"), declaration).is_err());
-        }
+    #[test_case::test_case(quote!(Call(value: &mut FString) {}), "immutable call-scoped borrows"; "mutable input")]
+    #[test_case::test_case(quote!(Call() -> UnsupportedAggregate {}), "unsupported exec observation type"; "unsupported result")]
+    #[test_case::test_case(quote!(Call(&self) {}), "omit the `self` parameter"; "receiver")]
+    #[test_case::test_case(quote!(Call() { todo!() }), "empty unsafe"; "nonempty body")]
+    #[test_case::test_case(quote!(Call<T>(value: T) {}), "non-generic"; "generic method")]
+    fn rejects_invalid_exec_declaration(method: Tokens, diagnostic: &str) {
+        let error = expand_controller(quote!(#[dummy] unsafe fn #method)).unwrap_err();
+        assert!(error.to_string().contains(diagnostic), "{error}");
     }
 
     #[test]
@@ -253,20 +231,12 @@ mod tests {
 
     #[test]
     fn qualified_bool_inputs_always_decode_vm_bool32() {
-        let output = expand(
-            quote!("/Script/Fixture.Library"),
-            quote! {
-                impl Library {
-                    #[dummy]
-                    unsafe fn Call(value: std::primitive::bool) {}
-                }
-            },
-        )
-        .unwrap()
-        .to_string();
-
+        let output = expand_controller(quote!(
+            #[dummy]
+            unsafe fn Call(value: std::primitive::bool) {}
+        ))
+        .unwrap();
         assert!(output.contains(". boolean ()"));
-
         assert!(!output.contains("borrow :: < std :: primitive :: bool >"));
     }
 }

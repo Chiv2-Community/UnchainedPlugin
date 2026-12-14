@@ -59,8 +59,11 @@ hooks after its bindings and aliases are published. See the plugin’s
 
 ## Decoder limits
 
-Before decoding, the library checks native status and the exec pointer. RPC bindings require an instance method and check its
-argument count, void return, network direction, and validation flag. A return
+Before decoding, generated native bindings check native status, the exec pointer,
+static versus instance dispatch, argument count and presence of a return value.
+A writable first argument pointing to the returned type can represent hidden
+return storage. RPCs require a void instance method and also check network
+direction and the validation flag. A return
 parameter is excluded from the argument count. The reflection adapter cannot
 override the decoded native address.
 
@@ -117,11 +120,13 @@ Binding checks native instance/network flags, void
 return and argument count. The unsafe declaration supplies the native argument
 types; the generated native methods reuse them verbatim.
 
-For a sender required before engine initialization, combine `#[rpc]` with
-`#[bind_resolved_func(SenderResolver)]`. Only the root method uses that
-resolver and its platform selection. The exec entry, implementation and
-optional validator still use reflection and the Kismet impl's selection.
-Use the same feature and platform coverage for both phases.
+To bind a method before engine initialization, give it `#[bind_resolved_func(...)]`
+in the same impl. Put the attribute on `#[rpc]` for the sender. For `execName`,
+`Name_Implementation` or `Name_Validate`, declare the method with its native
+signature and the same `cfg` guards as the root, in either order. Each explicit
+method uses its own resolver and platform selection. Only the remaining methods
+use Kismet discovery and post-init validation. A fully explicit RPC needs no
+reflection. The validator exists only for `#[rpc(with_validation = true)]`.
 
 Use `#[rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
 This also generates `Name_Validate` with the native implementation’s arguments
