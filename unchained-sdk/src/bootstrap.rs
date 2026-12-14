@@ -53,8 +53,7 @@ impl EngineInitCallback {
                 self.platform,
                 &mut NativePatchWriter,
                 &mut self.patches,
-            )?;
+            )
         }
-        Ok(())
     }
 }
