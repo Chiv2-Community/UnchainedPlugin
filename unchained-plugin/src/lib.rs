@@ -4,7 +4,7 @@
 #[macro_use]
 extern crate unchained_log4rs;
 pub mod unchained;
-use unchained_sdk::{PlatformType, PLATFORM};
+use unchained_sdk::{EngineInitCallback, PlatformType, PLATFORM};
 use unchained::{features, resolver_cache::{self, BuildInfo}, tools};
 #[cfg(windows)]
 use unchained::seh;
@@ -12,7 +12,7 @@ use unchained::seh;
 use std::time::Duration;
 use std::{env, thread};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 #[cfg(feature="cli_commands")]
 use crate::unchained::commands::spawn_cli_handler;
 #[cfg(feature="rcon_commands")]
@@ -195,7 +195,7 @@ fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
             serror!("Failed to initialize native runtime: {error}");
             std::process::exit(-67);
         });
-    RuntimeStartup::install_callback(callback);
+    RuntimeStartup::global().install_callback(callback);
     sinfo!("Applied patches and hooks in preinit");
 }
 
@@ -273,7 +273,7 @@ impl tools::cli_args::CLIArgs {
 
 struct RuntimeStartup {
     status: AtomicU8,
-    callback: std::sync::Mutex<Option<unchained_sdk::PostEngineInitCallback>>,
+    callback: Mutex<Option<EngineInitCallback>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,7 +307,7 @@ impl RuntimeStartup {
     const fn new() -> Self {
         Self {
             status: AtomicU8::new(StartupStatus::Starting as u8),
-            callback: std::sync::Mutex::new(None),
+            callback: Mutex::new(None),
         }
     }
 
@@ -328,16 +328,12 @@ impl RuntimeStartup {
             .is_ok()
     }
 
-    fn install_callback(callback: unchained_sdk::PostEngineInitCallback) {
-        *Self::global().callback.lock().expect("post-init callback") = Some(callback);
+    fn install_callback(&self, callback: EngineInitCallback) {
+        *self.callback.lock().expect("engine init callback") = Some(callback);
     }
 
-    fn take_callback() -> Option<unchained_sdk::PostEngineInitCallback> {
-        Self::global().callback.lock().expect("post-init callback").take()
-    }
-
-    fn finish_native_init(ready: bool) {
-        Self::global().record_native_result(ready);
+    fn take_callback(&self) -> Option<EngineInitCallback> {
+        self.callback.lock().expect("engine init callback").take()
     }
 
     fn native_ready() -> bool {

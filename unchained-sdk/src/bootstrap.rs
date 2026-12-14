@@ -18,7 +18,7 @@ pub unsafe fn initialize(
     module_base: usize,
     offsets: &HashMap<String, u64>,
     platform: PlatformType,
-) -> Result<PostEngineInitCallback, String> {
+) -> Result<EngineInitCallback, String> {
     let scan = ScanContext::new(module_base, offsets);
     let mut patches = PatchState::default();
     unsafe {
@@ -27,23 +27,24 @@ pub unsafe fn initialize(
         apply_patches_for::<Native, _>(&scan, platform, &mut NativePatchWriter, &mut patches)?;
         attach_hooks_for::<Native>(platform).map_err(|e| e.to_string())?;
     }
-    Ok(PostEngineInitCallback {
+    Ok(EngineInitCallback {
         module_base,
         platform,
         patches,
     })
 }
 
-#[must_use = "run this callback on the game thread after engine initialization"]
-pub struct PostEngineInitCallback {
+#[must_use = "run this callback on the game thread at FEngineLoop::Init entry"]
+pub struct EngineInitCallback {
     module_base: usize,
     platform: PlatformType,
     patches: PatchState,
 }
 
-impl PostEngineInitCallback {
+impl EngineInitCallback {
     /// # Safety
-    /// Run on the game thread after engine initialization, with callers quiescent.
+    /// Run on the game thread after PreInit registers native classes, before
+    /// FEngineLoop::Init loads the frontend, with reflected callers quiescent.
     pub unsafe fn run(mut self) -> Result<(), String> {
         crate::interop::engine::thread::GameThread::record()?;
         unsafe {
@@ -52,8 +53,7 @@ impl PostEngineInitCallback {
                 self.platform,
                 &mut NativePatchWriter,
                 &mut self.patches,
-            )?;
+            )
         }
-        Ok(())
     }
 }
