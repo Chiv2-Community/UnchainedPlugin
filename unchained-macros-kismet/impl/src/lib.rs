@@ -126,10 +126,14 @@ struct Bindings<'a> {
 impl Bindings<'_> {
     fn expand_method(&mut self, mut method: ImplItemFn) -> syn::Result<()> {
         let MethodAttributes { rpc, dummy } = MethodAttributes::take(&mut method)?;
-        let owner = self.owner;
         let name = method.sig.ident.unraw().to_string();
+        if dummy {
+            self.emit_exec(&method, &name, &Tokens::new());
+            return exec_bindings::emit_dummy(self, &method, &name);
+        }
+        let owner = self.owner;
         let instance = method.sig.receiver().is_some();
-        let member = if instance && !dummy {
+        let member = if instance {
             name.strip_suffix("_Implementation").unwrap_or(&name)
         } else {
             &name
@@ -163,9 +167,6 @@ impl Bindings<'_> {
             quote!(#resolver::new(#owner, #member))
         };
         self.emit_exec(&method, member, &check);
-        if dummy {
-            return exec_bindings::emit_dummy(self, &method);
-        }
         self.emit_binding(method, quote!((#constructor)#check));
         Ok(())
     }
@@ -244,7 +245,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_identifiers_bind_the_unescaped_engine_name() {
+    fn reflected_names_omit_raw_identifier_prefixes_and_implementation_suffixes() {
         let output = expand(
             quote!("/Script/Fixture.Controller"),
             quote! {
@@ -253,6 +254,7 @@ mod tests {
                     unsafe fn r#type(self: *mut Self) {}
                     #[dummy]
                     unsafe fn r#match() {}
+                    unsafe fn Message_Implementation(self: *mut Self, id: u64) {}
                 }
             },
         )
@@ -260,6 +262,8 @@ mod tests {
         .to_string();
         assert!(output.contains("rpc_sender (\"/Script/Fixture.Controller\" , \"type\""));
         assert!(output.contains("KismetExecResolver :: new (\"/Script/Fixture.Controller\" , \"match\""));
+        assert!(output.contains("instance (\"/Script/Fixture.Controller\" , \"Message\")"));
+        assert!(output.contains("fn execMessage "));
     }
 
     #[test]
@@ -288,22 +292,6 @@ mod tests {
             assert_eq!(expanded.matches("fn execMessage ").count(), 1);
             assert!(!expanded.contains("execMessage_Validate"));
         }
-    }
-
-    #[test]
-    fn standalone_implementation_uses_the_registered_rpc_name() {
-        let result = expand(
-            quote!("/Script/Game.Controller"),
-            quote! {
-                impl Controller {
-                    unsafe fn Message_Implementation(self: *mut Self, id: u64) {}
-                }
-            },
-        )
-        .unwrap()
-        .to_string();
-        assert!(result.contains("instance (\"/Script/Game.Controller\" , \"Message\")"));
-        assert!(result.contains("fn execMessage "));
     }
 
     #[test]
