@@ -48,9 +48,6 @@ define_custom_resolver!(ATBLPlayerController__ServerSubmitIdToken, {
     })
     .ensure_one()
 });
-define_pattern_resolver!(ATBLPlayerController__ServerSetPlatformOSSUniqueId_Implementation, [
-    "48 89 5C 24 08 57 48 83 EC 20 48 8B 99 60 02 00 00 48 8B FA 48 85 DB 74 2F E8 ?? ?? ?? ?? 48 8B 4B 10 4C 8D 40 30"
-]);
 
 // Methods to enable customization / loadout on custom servers
 
@@ -104,9 +101,6 @@ impl ATBLPlayerController {
     #[cfg(feature = "server_registration")]
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSubmitIdToken)]
     pub unsafe fn ServerSubmitIdToken(self: *mut Self, token: *const FString) {}
-    #[cfg(feature = "server_registration")]
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSetPlatformOSSUniqueId_Implementation)]
-    pub unsafe fn ServerSetPlatformOSSUniqueId_Implementation(self: *mut Self, id: *const FUniqueNetIdRepl) {}
 
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__GetOwnershipFromPlayerControllerAndState)]
     pub unsafe fn GetOwnershipFromPlayerControllerAndState(
@@ -117,6 +111,10 @@ impl ATBLPlayerController {
         BaseOnly: bool,
     ) -> *mut FOwnershipResponse {
     }
+
+    // The extra legacy player_state argument is not established by the native signature.
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ConditionalInitializeCustomizationOnServer)]
+    pub unsafe fn ConditionalInitializeCustomizationOnServer(self: *mut Self, player_state: *mut c_void) -> c_void {}
 }
 
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
@@ -139,18 +137,22 @@ impl ATBLPlayerController {
         CharacterSubclass: *mut TSubclassOfATBLCharacter,
     ) -> *mut FOwnershipResponse {
     }
-}
 
-#[unchained_macros_core::runtime_bindings]
-impl ATBLPlayerController {
-    // The extra legacy player_state argument is not established by the native signature.
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ConditionalInitializeCustomizationOnServer)]
-    pub unsafe fn ConditionalInitializeCustomizationOnServer(self: *mut Self, player_state: *mut c_void) -> c_void {}
-}
+    #[cfg(feature = "server_registration")]
+    #[rpc]
+    pub unsafe fn ServerSetPlatformOSSUniqueId(self: *mut Self, id: *const FUniqueNetIdRepl) {}
 
-#[unchained_macros_kismet::kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
-impl ATBLPlayerController {
-    pub unsafe fn ClientReceiveChat_Implementation(
+    /// Reliable server RPC: the server validates the client's autospawn request before applying it.
+    #[rpc(with_validation = true)]
+    pub unsafe fn ServerToggleAutospawn(self: *mut Self, enabled: bool, leave_current_wave: bool) {}
+
+    /// ## ClientReceiveChat
+    /// Sends a chat message from the server to this controller’s owning client.
+    ///
+    /// ## ClientReceiveChat_Implementation
+    /// Adds the message to the client's chat overlay.
+    #[rpc]
+    pub unsafe fn ClientReceiveChat(
         self: *mut Self,
         sender: *mut ATBLPlayerState,
         message: *const FString,
@@ -160,5 +162,6 @@ impl ATBLPlayerController {
     ) {
     }
 
-    pub unsafe fn ClientReceiveLocalizedChat_Implementation(self: *mut Self, message: *const FText, channel: u32) {}
+    #[rpc]
+    pub unsafe fn ClientReceiveLocalizedChat(self: *mut Self, message: *const FText, channel: u32) {}
 }
