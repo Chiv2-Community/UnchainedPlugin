@@ -2,6 +2,8 @@
 
 mod dummy_exec;
 mod reflection;
+mod rpc;
+
 #[cfg(feature = "server_registration")]
 pub(crate) use reflection::find as find_function;
 
@@ -32,12 +34,12 @@ pub(crate) unsafe fn initialize(
             .get(),
         frame_code_offset: std::mem::offset_of!(FFrame, code),
     };
-    let context = unsafe {
+    let mut context = unsafe {
         KismetContext::new(reflection::EngineReflection, environment)
             .with_dummy_dispatch(dummy_exec::dispatch_dummy_exec)
     };
     unsafe {
-        initialize_bindings_for::<KismetReflectionResolver<crate::PlatformType>>(&context, platform)?;
+        context.initialize_reflected_bindings(platform)?;
         apply_patches_for::<KismetReflectionResolver<crate::PlatformType>, _>(&context, platform, writer, patches)?;
         unchained_macros_core::attach_hooks_for::<KismetReflectionResolver<crate::PlatformType>>(platform)
             .map_err(|e| e.to_string())?;

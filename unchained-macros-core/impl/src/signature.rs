@@ -1,11 +1,19 @@
 use proc_macro2::TokenStream as Tokens;
-use quote::{format_ident, quote};
+use quote::quote;
 use syn::fold::Fold;
 use syn::visit_mut::VisitMut;
-use syn::{FnArg, GenericParam, ItemFn, Pat, Token, Type};
+use syn::{FnArg, GenericParam, ItemFn, Pat, PointerMutability, ReceiverKind, Token, Type};
+
+pub(super) fn receiver_type(receiver: &syn::Receiver) -> Type {
+    match &receiver.kind {
+        ReceiverKind::Reference(and, lifetime, mutable) => syn::parse_quote!(#and #lifetime #mutable Self),
+        ReceiverKind::Typed(_, ty) => *ty.clone(),
+        _ => syn::parse_quote!(Self),
+    }
+}
 
 pub(crate) fn validate_native_signature(signature: &syn::Signature) -> syn::Result<()> {
-    if signature.unsafety.is_none() {
+    if !matches!(signature.safety, syn::Safety::Unsafe(_)) {
         return Err(syn::Error::new_spanned(
             signature,
             "native resolver bindings require unsafe fn",
@@ -32,7 +40,8 @@ pub(crate) fn validate_native_signature(signature: &syn::Signature) -> syn::Resu
     for argument in &signature.inputs {
         match argument {
             FnArg::Receiver(receiver) => {
-                let element = match receiver.ty.as_ref() {
+                let ty = receiver_type(receiver);
+                let element = match &ty {
                     Type::Reference(reference) => &*reference.elem,
                     Type::Ptr(pointer) => &*pointer.elem,
                     _ => {
@@ -100,7 +109,7 @@ pub(crate) fn consume_native_parameter_metadata(signature: &mut syn::Signature) 
 
         if annotations.len() != 1
             || !matches!(annotations[0].meta, syn::Meta::Path(_))
-            || !matches!(argument.ty.as_ref(), Type::Ptr(pointer) if pointer.mutability.is_some())
+            || !matches!(argument.ty.as_ref(), Type::Ptr(pointer) if matches!(pointer.mutability, PointerMutability::Mut(_)))
         {
             return Err(syn::Error::new_spanned(
                 annotations[0],
@@ -157,7 +166,7 @@ impl Fold for ConcreteSelf<'_> {
 struct ElidedOutput(syn::Lifetime);
 
 impl VisitMut for ElidedOutput {
-    fn visit_type_bare_fn_mut(&mut self, _: &mut syn::TypeBareFn) {}
+    fn visit_type_fn_ptr_mut(&mut self, _: &mut syn::TypeFnPtr) {}
 
     fn visit_parenthesized_generic_arguments_mut(&mut self, _: &mut syn::ParenthesizedGenericArguments) {}
 
@@ -183,7 +192,8 @@ pub(super) fn concrete_signature(function: &ItemFn, self_ty: &Type) -> syn::Sign
 
     // Preserve receiver-based output lifetime elision before making it explicit.
     if let Some(FnArg::Receiver(receiver)) = native_signature.inputs.first_mut() {
-        if let Type::Reference(reference) = receiver.ty.as_mut() {
+        let mut ty = receiver_type(receiver);
+        if let Type::Reference(reference) = &mut ty {
             let lifetime = reference
                 .lifetime
                 .clone()
@@ -207,26 +217,14 @@ pub(super) fn concrete_signature(function: &ItemFn, self_ty: &Type) -> syn::Sign
             ElidedOutput(lifetime).visit_return_type_mut(&mut native_signature.output);
         }
 
-        let ty = &receiver.ty;
-
-        let mut receiver_name = "__unchained_this".to_string();
-
-        while function.sig.inputs.iter().any(|input| {
-            matches!(input,
-            FnArg::Typed(arg) if matches!(arg.pat.as_ref(), Pat::Ident(p) if p.ident == receiver_name))
-        }) {
-            receiver_name.push('_');
-        }
-
-        let receiver_name = format_ident!("{}", receiver_name);
-
+        let receiver_name = crate::common::fresh_local(&function.sig, "this");
         native_signature.inputs[0] = syn::parse_quote!(#receiver_name: #ty);
     }
 
     ConcreteSelf(self_ty).fold_signature(native_signature)
 }
 
-pub(crate) fn native_type(signature: &syn::Signature) -> syn::Result<Tokens> {
+pub(crate) fn lifetime_binder(signature: &syn::Signature) -> syn::Result<Option<Tokens>> {
     if signature.generics.lifetimes().any(|p| !p.bounds.is_empty()) {
         return Err(syn::Error::new_spanned(
             &signature.generics,
@@ -236,13 +234,23 @@ pub(crate) fn native_type(signature: &syn::Signature) -> syn::Result<Tokens> {
 
     let lifetimes: Vec<_> = signature.generics.lifetimes().map(|p| &p.lifetime).collect();
 
-    let binder = (!lifetimes.is_empty()).then(|| quote!(for<#(#lifetimes),*>));
+    Ok((!lifetimes.is_empty()).then(|| quote!(for<#(#lifetimes),*>)))
+}
 
-    let types = signature.inputs.iter().map(|input| match input {
-        FnArg::Typed(arg) => &arg.ty,
-        _ => unreachable!(),
-    });
+/// Names and types after receiver lowering and native parameter validation.
+pub(crate) fn named_parameters(signature: &syn::Signature) -> impl Iterator<Item = (&syn::Ident, &Type)> {
+    signature.inputs.iter().map(|input| {
+        let FnArg::Typed(arg) = input else { unreachable!() };
+        let Pat::Ident(pat) = arg.pat.as_ref() else {
+            unreachable!()
+        };
+        (&pat.ident, arg.ty.as_ref())
+    })
+}
 
+pub(crate) fn native_type(signature: &syn::Signature) -> syn::Result<Tokens> {
+    let binder = lifetime_binder(signature)?;
+    let types = named_parameters(signature).map(|(_, ty)| ty);
     let output = &signature.output;
 
     Ok(quote!(#binder unsafe extern "C" fn(#(#types),*) #output))
@@ -256,9 +264,7 @@ pub(crate) fn normalized_mutability(signature: &syn::Signature) -> syn::Signatur
 
         match &mut *argument.ty {
             Type::Ptr(pointer) => {
-                pointer.mutability = None;
-
-                pointer.const_token = Some(Default::default());
+                pointer.mutability = PointerMutability::Const(Default::default());
             }
 
             Type::Reference(reference) => reference.mutability = None,
@@ -270,13 +276,12 @@ pub(crate) fn normalized_mutability(signature: &syn::Signature) -> syn::Signatur
 }
 
 pub(crate) fn parameter_type(signature: &syn::Signature, index: usize) -> syn::Result<Tokens> {
-    let mut parameter = signature.clone();
-
-    parameter.inputs = std::iter::once(signature.inputs[index].clone()).collect();
-
-    parameter.output = syn::ReturnType::Default;
-
-    native_type(&parameter)
+    let binder = lifetime_binder(signature)?;
+    let FnArg::Typed(argument) = &signature.inputs[index] else {
+        unreachable!()
+    };
+    let ty = &argument.ty;
+    Ok(quote!(#binder unsafe extern "C" fn(#ty)))
 }
 
 #[cfg(test)]
@@ -299,7 +304,9 @@ mod tests {
 
         assert!(argument.attrs.is_empty());
 
-        assert!(matches!(argument.ty.as_ref(), syn::Type::Ptr(pointer) if pointer.mutability.is_some()));
+        assert!(
+            matches!(argument.ty.as_ref(), syn::Type::Ptr(pointer) if matches!(pointer.mutability, PointerMutability::Mut(_)))
+        );
     }
 
     #[test_case::test_case(syn::parse_quote!(unsafe fn Call(#[native_by_value] value: *const Callback)); "const pointer")]

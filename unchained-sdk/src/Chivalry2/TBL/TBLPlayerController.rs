@@ -66,11 +66,6 @@ define_custom_resolver!(ATBLPlayerController__ServerSubmitIdToken, {
     .ensure_one()
 });
 
-// The reflected exec wrapper tail-jumps to ListPlayers; Kismet recovery rejects external tail branches.
-define_pattern_resolver!(ATBLPlayerController__ListPlayers, [
-    "48 8B C4 55 48 8D 68 A1 48 81 EC F0 00 00 00 48 89 58 F0 48 89 70 E8 48 89 78 E0 33 FF 4C 89 60 D8 4C 89 70 C8 4C 8B F1 48 8B 01 89 7D 67 FF 90 50 01 00 00"
-]);
-
 // Methods to enable customization / loadout on custom servers
 
 define_pattern_resolver!(ATBLPlayerController__GetOwnershipFromPlayerControllerAndState, {
@@ -117,12 +112,6 @@ pub struct ATBLPlayerController {
 
 #[unchained_macros_core::runtime_bindings]
 impl ATBLPlayerController {
-    /// Native reflected RPC wrapper, not its server implementation. The FString
-    /// is borrowed and copied by the wrapper before ProcessEvent dispatch.
-    /// Confirmed at current Steam/EGS entry 0x141c65310; absent from the old SDK header.
-    #[cfg(feature = "server_registration")]
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSubmitIdToken)]
-    pub unsafe fn ServerSubmitIdToken(self: *mut Self, token: *const FString) {}
     #[cfg(feature = "server_registration")]
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerAdminCmd_Implementation)]
     pub unsafe fn ServerAdminCmd_Implementation(self: *mut Self, command: *const FString) {}
@@ -137,11 +126,6 @@ impl ATBLPlayerController {
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__LookupAdminCommandRole)]
     pub unsafe fn LookupAdminCommandRole(command: *const FString, role: *mut FString, special: *mut bool) -> bool {}
 
-    /// # Safety
-    /// Call on the game thread with a live controller.
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ListPlayers)]
-    pub unsafe fn ListPlayers(self: *mut Self) {}
-
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__GetOwnershipFromPlayerControllerAndState)]
     pub unsafe fn GetOwnershipFromPlayerControllerAndState(
         result: *mut FOwnershipResponse,
@@ -151,10 +135,27 @@ impl ATBLPlayerController {
         BaseOnly: bool,
     ) -> *mut FOwnershipResponse {
     }
+
+    // The extra legacy player_state argument is not established by the native signature.
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ConditionalInitializeCustomizationOnServer)]
+    pub unsafe fn ConditionalInitializeCustomizationOnServer(self: *mut Self, player_state: *mut c_void) -> c_void {}
 }
 
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
 impl ATBLPlayerController {
+    /// Bind the sender before engine initialization so the admission hook covers startup.
+    ///
+    /// # Safety
+    /// Call on the game thread with a live controller and a borrowed native string.
+    #[cfg(feature = "server_registration")]
+    #[rpc]
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSubmitIdToken)]
+    pub unsafe fn ServerSubmitIdToken(self: *mut Self, token: *const FString) {}
+
+    /// # Safety
+    /// Call on the game thread with a live controller.
+    pub unsafe fn ListPlayers(self: *mut Self) {}
+
     pub unsafe fn CanUseLoadoutItem(
         self: *mut Self,
         result: *mut FOwnershipResponse,
@@ -169,24 +170,22 @@ impl ATBLPlayerController {
         CharacterSubclass: *mut TSubclassOfATBLCharacter,
     ) -> *mut FOwnershipResponse {
     }
-}
 
-#[unchained_macros_core::runtime_bindings]
-impl ATBLPlayerController {
-    // The extra legacy player_state argument is not established by the native signature.
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ConditionalInitializeCustomizationOnServer)]
-    pub unsafe fn ConditionalInitializeCustomizationOnServer(self: *mut Self, player_state: *mut c_void) -> c_void {}
-}
-
-#[unchained_macros_kismet::kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
-impl ATBLPlayerController {
-    // Steam and EGS step the ID, then call this slot on the controller.
     #[cfg(feature = "server_registration")]
-    #[kismet_virtual(0x1440)]
-    pub unsafe fn ServerSetPlatformOSSUniqueId_Implementation(self: *mut Self, id: *const FUniqueNetIdRepl) {}
+    #[rpc]
+    pub unsafe fn ServerSetPlatformOSSUniqueId(self: *mut Self, id: *const FUniqueNetIdRepl) {}
 
-    #[kismet_virtual(0x1248)]
-    pub unsafe fn ClientReceiveChat_Implementation(
+    /// Reliable server RPC: the server validates the client's autospawn request before applying it.
+    #[rpc(with_validation = true)]
+    pub unsafe fn ServerToggleAutospawn(self: *mut Self, enabled: bool, leave_current_wave: bool) {}
+
+    /// ## ClientReceiveChat
+    /// Sends a chat message from the server to this controller’s owning client.
+    ///
+    /// ## ClientReceiveChat_Implementation
+    /// Adds the message to the client's chat overlay.
+    #[rpc]
+    pub unsafe fn ClientReceiveChat(
         self: *mut Self,
         sender: *mut ATBLPlayerState,
         message: *const FString,
@@ -196,8 +195,8 @@ impl ATBLPlayerController {
     ) {
     }
 
-    #[kismet_virtual(0x1240)]
-    pub unsafe fn ClientReceiveLocalizedChat_Implementation(self: *mut Self, message: *const FText, channel: u32) {}
+    #[rpc]
+    pub unsafe fn ClientReceiveLocalizedChat(self: *mut Self, message: *const FText, channel: u32) {}
 }
 
 #[cfg(feature = "server_registration")]
