@@ -419,7 +419,7 @@ mod tests {
             frame_step_explicit,
             frame_code_offset: 0,
         };
-        assert!(unsafe { environment.resolve_body_call(LiveThunkAddress(1), 0) }
+        assert!(unsafe { environment.resolve_body_call(function(0, u16::MAX), 0) }
             .unwrap_err()
             .contains("null address"));
     }

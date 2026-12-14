@@ -163,6 +163,8 @@ For backend work:
 Native-body recovery supports Windows x64 exec thunks with recognized argument
 stepping, or the supported inline frame advancement for no-argument functions.
 It uses executable mappings and unwind metadata to bound decoding.
+The one leaf-wrapper exception is a void, parameterless instance thunk that
+advances `FFrame::Code` and immediately jumps to an unwind-backed native entry.
 
 Declare ordinary instance methods with `self` alone. Kismet detects direct calls
 and verifies primary-vtable dispatch against the receiver at the native callsite.

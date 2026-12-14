@@ -77,7 +77,12 @@ Hidden native return storage is not a reflected argument.
 This is candidate discovery, not ABI verification: independently inspect each
 declaration's thunk and native target before use.
 
-Unsupported indirect calls, external/tail branches, invalid instructions, missing unwind
+For void instance methods without parameters, Kismet also recognizes a leaf
+wrapper without unwind metadata: exactly the 26-byte Windows x64 frame
+advance using RAX/R8 followed by `jmp rel32`. The destination must have its
+own unwind entry in the game module.
+
+Unsupported indirect calls, other external/tail branches, invalid instructions, missing unwind
 entries, and unsupported parameter handling fail closed. No-argument thunks
 also reject helpers or branches before Code advancement, frame-register replacement,
 branches before the native call, and contradictory frame-step calls.

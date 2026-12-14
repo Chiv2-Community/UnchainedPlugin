@@ -31,7 +31,7 @@ impl PreparedFunction {
     pub(super) unsafe fn body(&self, environment: ExecEnvironment) -> Result<BodyCall, String> {
         match self.body {
             Some(body) => Ok(body),
-            None => unsafe { environment.resolve_body_call(self.metadata.exec_thunk, self.arguments) },
+            None => unsafe { environment.resolve_body_call(self.metadata, self.arguments) },
         }
     }
 }
