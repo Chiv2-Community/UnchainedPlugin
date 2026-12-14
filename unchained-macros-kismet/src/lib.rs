@@ -146,19 +146,15 @@ enum VirtualMethod {
 impl<S> KismetReflectionResolver<S> {
     fn validate(&self, function: &FunctionMetadata) -> Result<u8, String> {
         let arguments = function.arguments()?;
-        let Some(sig) = &self.signature else {
-            if function.is_static && matches!(self.target, BindingTarget::Instance | BindingTarget::Discover(_)) {
-                return Err("Static native method. Declare it without a self parameter.".into());
-            }
-            return Ok(arguments);
-        };
-        match (sig.is_static, function.is_static) {
-            (false, true) if sig.rpc_validation.is_some() => {
-                return Err("Static native method. Remove #[rpc] and the self parameter.".into())
-            }
-            (false, true) => return Err("Static native method. Remove the self parameter.".into()),
-            (true, false) => return Err("Instance method. Add a self receiver to the declaration.".into()),
-            _ => {}
+        let signature = self.signature.as_ref();
+        let requires_instance = matches!(self.target, BindingTarget::Instance | BindingTarget::Discover(_))
+            || signature.is_some_and(|sig| !sig.is_static);
+        if function.is_static && requires_instance {
+            return Err("Static native method. Remove the self parameter and any #[rpc] attribute.".into());
+        }
+        let Some(sig) = signature else { return Ok(arguments) };
+        if sig.is_static && !function.is_static {
+            return Err("Instance method. Add a self receiver to the declaration.".into());
         }
         match (sig.returns_value, function.returns_value()) {
             (true, false) => return Err("UFunction returns void. Remove the declared return type.".into()),
@@ -219,6 +215,7 @@ impl<S> KismetReflectionResolver<S> {
         self
     }
     pub const fn with_rpc(mut self, arity: usize, with_validation: bool) -> Self {
+        assert!(self.signature.is_none(), "binding signature already specified");
         self.signature = Some(MethodSignature {
             is_static: false,
             arity: arity..=arity,
@@ -229,8 +226,13 @@ impl<S> KismetReflectionResolver<S> {
     }
     /// # Safety
     /// The declared native ABI must match this RPC sender.
-    pub const unsafe fn rpc_sender(owner: &'static str, member: &'static str, arity: usize, validated: bool) -> Self {
-        Self::for_target(owner, member, BindingTarget::Sender).with_rpc(arity, validated)
+    pub const unsafe fn rpc_sender(
+        owner: &'static str,
+        member: &'static str,
+        arity: usize,
+        has_validator: bool,
+    ) -> Self {
+        Self::for_target(owner, member, BindingTarget::Sender).with_rpc(arity, has_validator)
     }
     pub const fn exec(owner: &'static str, member: &'static str) -> Self {
         Self::for_target(owner, member, BindingTarget::Exec)
@@ -257,8 +259,8 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             BindingTarget::Instance => unsafe { context.instance_address(self.owner, function)? },
             BindingTarget::Discover(method) => {
                 let slots = context.receiver(thunk)?.slots;
-                let validated = self.signature.as_ref().and_then(|sig| sig.rpc_validation) == Some(true);
-                unsafe { context.virtual_method_address(self.owner, slots, method, validated)? }
+                let has_validator = self.signature.as_ref().and_then(|sig| sig.rpc_validation) == Some(true);
+                unsafe { context.virtual_method_address(self.owner, slots, method, has_validator)? }
             }
         };
         if !matches!(self.target, BindingTarget::Exec) {
@@ -286,10 +288,12 @@ pub use exec_thunk::{ExecEnvironment, ExecThunkParameters};
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
     use std::cell::RefCell;
     use unchained_macros_core::AddressResolver;
+
+    type Resolver = KismetReflectionResolver<()>;
+    const CLASS: &str = "/Script/Fixture.Native";
 
     fn function(num_parms: u8, return_value_offset: u16) -> FunctionMetadata {
         FunctionMetadata {
@@ -321,9 +325,18 @@ mod tests {
     #[test_case::test_case(true, 0, true, "Remove the declared return type"; "return mismatch")]
     #[test_case::test_case(true, 1, false, "Correct the native parameter list"; "argument count mismatch")]
     fn ordinary_signature_reports_the_correction(is_static: bool, arity: usize, returns_value: bool, fix: &str) {
-        let binding = KismetReflectionResolver::<()>::new("Class", "Call");
-        let binding = binding.with_signature(is_static, arity..=arity, returns_value);
+        let binding = Resolver::new(CLASS, "Call").with_signature(is_static, arity..=arity, returns_value);
         assert!(binding.validate(&function(0, u16::MAX)).unwrap_err().contains(fix));
+    }
+
+    #[test_case::test_case(Resolver::instance(CLASS, "Call"); "automatic dispatch")]
+    #[test_case::test_case(unsafe { Resolver::discover_virtual(CLASS, "Call") }; "virtual dispatch")]
+    fn static_signature_cannot_override_instance_dispatch(binding: Resolver) {
+        let binding = binding.with_signature(true, 0..=0, false);
+        assert!(binding
+            .validate(&function(0, u16::MAX))
+            .unwrap_err()
+            .contains("Static native method"));
     }
 
     // Each reflection lookup consumes one response; unexpected lookups fail the test.
@@ -331,7 +344,7 @@ mod tests {
         struct Fixture(RefCell<std::vec::IntoIter<Result<FunctionMetadata, String>>>);
         unsafe impl Reflection for Fixture {
             unsafe fn find_function(&self, owner: &str, member: &str) -> Result<FunctionMetadata, String> {
-                assert_eq!((owner, member), ("/Script/Fixture.Native", "Call"));
+                assert_eq!((owner, member), (CLASS, "Call"));
                 self.0.borrow_mut().next().expect("unexpected reflection lookup")
             }
         }
@@ -347,9 +360,6 @@ mod tests {
             )
         }
     }
-
-    type Resolver = KismetReflectionResolver<()>;
-    const CLASS: &str = "/Script/Fixture.Native";
 
     #[test_case::test_case(Resolver::exec(CLASS, "Call").with_rpc(3, true); "exec")]
     #[test_case::test_case(unsafe { Resolver::rpc_sender(CLASS, "Call", 3, true) }; "sender")]

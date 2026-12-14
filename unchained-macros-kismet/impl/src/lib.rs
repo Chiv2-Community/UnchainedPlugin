@@ -128,12 +128,12 @@ impl Bindings<'_> {
         let kind = MethodKind::take(&mut method, &name)?;
         let owner = self.owner;
         let receiver = method.sig.receiver().map(|receiver| &receiver.kind);
-        let instance = receiver.is_some();
-        let mut args = method.sig.inputs.iter().skip(usize::from(instance));
+        let has_receiver = receiver.is_some();
+        let mut args = method.sig.inputs.iter().skip(usize::from(has_receiver));
         let arity = args.len();
         let result = return_value(&method.sig.output);
         let returns_value = result.is_some();
-        let member = if instance {
+        let member = if has_receiver {
             name.strip_suffix("_Implementation").unwrap_or(&name)
         } else {
             &name
@@ -146,7 +146,7 @@ impl Bindings<'_> {
                 return exec_bindings::emit_observer(self, &method, &name);
             }
             MethodKind::ValidatedRpc | MethodKind::UnvalidatedRpc => {
-                let validated = matches!(kind, MethodKind::ValidatedRpc);
+                let has_validator = matches!(kind, MethodKind::ValidatedRpc);
                 if returns_value
                     || !matches!(receiver, Some(syn::ReceiverKind::Typed(_, ty)) if mutable_pointer(ty).is_some())
                 {
@@ -155,15 +155,15 @@ impl Bindings<'_> {
                         "expected a void instance RPC with self: *mut Self",
                     ));
                 }
-                check = quote!(.with_rpc(#arity, #validated));
+                check = quote!(.with_rpc(#arity, #has_validator));
                 self.emit_binding(
                     method.clone(),
-                    quote!(unsafe { #resolver::rpc_sender(#owner, #member, #arity, #validated) }),
+                    quote!(unsafe { #resolver::rpc_sender(#owner, #member, #arity, #has_validator) }),
                 );
                 let root = &method.sig.ident;
                 let span = proc_macro2::Span::mixed_site().located_at(root.span());
                 method.sig.ident = format_ident!("{}_Implementation", root, span = span);
-                if validated {
+                if has_validator {
                     let mut validator = method.clone();
                     validator.sig.ident = format_ident!("{member}_Validate", span = span);
                     validator.sig.output = syn::parse_quote!(-> bool);
@@ -175,13 +175,13 @@ impl Bindings<'_> {
                 quote!(unsafe { #resolver::discover_virtual(#owner, #member) })
             }
             MethodKind::Native => {
-                let hidden = match (args.next(), result) {
+                let may_have_hidden_return = match (args.next(), result) {
                     (Some(syn::FnArg::Typed(arg)), Some(ty)) => may_have_return_storage(&arg.ty, ty),
                     _ => false,
                 };
-                let minimum = arity - usize::from(hidden);
-                check = quote!(.with_signature(!#instance, #minimum..=#arity, #returns_value));
-                let constructor = if instance { quote!(instance) } else { quote!(new) };
+                let minimum = arity - usize::from(may_have_hidden_return);
+                check = quote!(.with_signature(!#has_receiver, #minimum..=#arity, #returns_value));
+                let constructor = if has_receiver { quote!(instance) } else { quote!(new) };
                 quote!(#resolver::#constructor(#owner, #member))
             }
         };
@@ -264,8 +264,8 @@ mod tests {
     #[test_case(syn::parse_quote!(*mut Item), syn::parse_quote!(*mut Item), true; "mutable pointer")]
     #[test_case(syn::parse_quote!(*mut World), syn::parse_quote!(*mut Item), false; "different pointee")]
     #[test_case(syn::parse_quote!(&Item), syn::parse_quote!(&Item), false; "shared reference")]
-    fn return_storage_requires_a_writable_first_argument_matching_the_result(arg: Type, result: Type, accepted: bool) {
-        assert_eq!(may_have_return_storage(&arg, &result), accepted);
+    fn detects_hidden_return_storage(arg: Type, result: Type, should_accept: bool) {
+        assert_eq!(may_have_return_storage(&arg, &result), should_accept);
     }
 
     #[test_case(quote!(#[rpc(with_validation)]); "missing value")]
@@ -329,7 +329,7 @@ mod tests {
     #[test_case(quote!(#[rpc()]), false; "empty options")]
     #[test_case(quote!(#[rpc(with_validation = false)]), false; "unvalidated")]
     #[test_case(quote!(#[rpc(with_validation = true)]), true; "validated")]
-    fn rpc_emits_exec_implementation_and_optional_validator(attribute: Tokens, enabled: bool) {
+    fn rpc_emits_exec_implementation_and_optional_validator(attribute: Tokens, expects_validator: bool) {
         let expanded = expand_controller(quote! {
             #attribute unsafe fn Message(self: *mut Self, text: *const FString) {}
         })
@@ -338,9 +338,9 @@ mod tests {
         assert_eq!(expanded.matches("with_rpc").count(), 2);
         assert_eq!(
             expanded.contains("rpc_validator (\"/Script/Fixture.Controller\" , \"Message\" , 1usize)"),
-            enabled
+            expects_validator
         );
-        assert_eq!(expanded.contains("fn Message_Validate "), enabled);
+        assert_eq!(expanded.contains("fn Message_Validate "), expects_validator);
         assert_eq!(expanded.matches("fn execMessage ").count(), 1);
         assert!(!expanded.contains("execMessage_Validate"));
     }

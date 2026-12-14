@@ -210,10 +210,10 @@ mod tests {
     #[test_case::test_case(REFERENCE_PARM, false; "mutable reference")]
     #[test_case::test_case(OUT_PARM | CONST_PARM, false; "const out")]
     #[test_case::test_case(REFERENCE_PARM | CONST_PARM, true; "const reference")]
-    fn input_flags_require_immutable_borrows(flags: u64, accepted: bool) {
+    fn input_flags_require_immutable_borrows(flags: u64, should_accept: bool) {
         let (function, mut schema) = fixture();
         schema.parameters[0].flags = PARM | flags;
-        assert_eq!(validate(&function, &schema, &[BOOL], Some(BOOL)).is_ok(), accepted);
+        assert_eq!(validate(&function, &schema, &[BOOL], Some(BOOL)).is_ok(), should_accept);
     }
 
     #[test_case::test_case(PropertyKind::String, "StrProperty", 16; "string")]
