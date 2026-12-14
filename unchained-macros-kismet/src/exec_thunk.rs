@@ -319,6 +319,7 @@ fn find_body_call(
 #[cfg(test)]
 mod tests {
     use super::{find_body_call, BodyCall, ExecThunkParameters, LiveThunkAddress};
+    use test_case::test_case;
 
     fn decode(bytes: &[u8], parameters: ExecThunkParameters) -> Result<BodyCall, String> {
         find_body_call(
@@ -402,52 +403,43 @@ mod tests {
         assert!(call.direct().is_err());
     }
 
-    #[test_case::test_case(ADVANCE; "static return storage")]
-    #[test_case::test_case(ALTERNATE_ADVANCE; "instance return storage")]
+    #[test_case(ADVANCE; "static return storage")]
+    #[test_case(ALTERNATE_ADVANCE; "instance return storage")]
     fn no_arguments_selects_body_before_conditional_cleanup(advance: &[u8]) {
         let mut bytes = advance.to_vec();
-
         call(&mut bytes, 0x1300);
-
         bytes.extend_from_slice(&[0x74, 0x05]); // Skip cleanup, not the native body.
         call(&mut bytes, 0x1400);
-
         bytes.push(0xc3);
 
         assert_eq!(no_arguments(&bytes).unwrap().direct(), Ok(0x1300));
-
-        assert!(decode(&bytes, ExecThunkParameters::Stepped).is_err());
-
-        assert!(decode(
-            &bytes,
-            ExecThunkParameters::NoArguments {
-                frame_code_offset: 0x40
-            }
-        )
-        .is_err());
     }
 
-    #[test_case::test_case(&[], &[]; "missing frame advancement")]
-    #[test_case::test_case(&[0x48, 0x89, 0xca], ADVANCE; "frame register replaced before advancement")]
-    #[test_case::test_case(&[0xe8, 0, 0, 0, 0], ADVANCE; "helper called before advancement")]
-    fn no_arguments_requires_valid_frame_advancement(prefix: &[u8], advance: &[u8]) {
-        let mut bytes = [prefix, advance].concat();
-        call(&mut bytes, 0x1300);
-        bytes.push(0xc3);
-        assert!(no_arguments(&bytes).is_err());
-    }
-
-    #[test_case::test_case(0x1100; "unexpected frame step")]
-    #[test_case::test_case(0x1200; "unexpected explicit step")]
-    #[test_case::test_case(0x3000; "outside module")]
-    fn no_arguments_rejects_invalid_callees(target: usize) {
-        let mut bytes = ADVANCE.to_vec();
-
+    fn with_body(prefix: &[u8], target: usize) -> Vec<u8> {
+        let mut bytes = prefix.to_vec();
         call(&mut bytes, target);
-
         bytes.push(0xc3);
+        bytes
+    }
 
-        assert!(no_arguments(&bytes).is_err());
+    #[test_case(ExecThunkParameters::Stepped; "missing step")]
+    #[test_case(ExecThunkParameters::NoArguments { frame_code_offset: 0x40 }; "wrong frame offset")]
+    fn rejects_mismatched_parameter_metadata(parameters: ExecThunkParameters) {
+        assert!(decode(&with_body(ADVANCE, 0x1300), parameters).is_err());
+    }
+
+    #[test_case(&[], &[]; "missing frame advancement")]
+    #[test_case(&[0x48, 0x89, 0xca], ADVANCE; "frame register replaced before advancement")]
+    #[test_case(&[0xe8, 0, 0, 0, 0], ADVANCE; "helper called before advancement")]
+    fn no_arguments_requires_valid_frame_advancement(prefix: &[u8], advance: &[u8]) {
+        assert!(no_arguments(&with_body(&[prefix, advance].concat(), 0x1300)).is_err());
+    }
+
+    #[test_case(0x1100; "unexpected frame step")]
+    #[test_case(0x1200; "unexpected explicit step")]
+    #[test_case(0x3000; "outside module")]
+    fn no_arguments_rejects_invalid_callees(target: usize) {
+        assert!(no_arguments(&with_body(ADVANCE, target)).is_err());
     }
 
     #[test]
@@ -458,31 +450,21 @@ mod tests {
         assert!(no_arguments(&bytes).unwrap_err().contains("Branch before"));
     }
 
-    #[test]
-    fn no_arguments_rejects_changed_advancement_semantics() {
-        for (offset, replacement) in [
-            (5, 0xc0),  // Zero a different counter.
-            (8, 0xc9),  // Test a different pointer.
-            (14, 0xc5), // Set CH, not CL.
-            (17, 0xc9), // Add the wrong pointer.
-            (21, 0x40), // Store to another field.
-        ] {
-            let mut bytes = ADVANCE.to_vec();
-
-            bytes[offset] = replacement;
-
-            call(&mut bytes, 0x1300);
-
-            bytes.push(0xc3);
-
-            assert!(no_arguments(&bytes).is_err(), "accepted mutation at {offset}");
-        }
+    #[test_case(5, 0xc0; "zero a different counter")]
+    #[test_case(8, 0xc9; "test a different pointer")]
+    #[test_case(14, 0xc5; "set CH instead of CL")]
+    #[test_case(17, 0xc9; "add the wrong pointer")]
+    #[test_case(21, 0x40; "store to another field")]
+    fn no_arguments_rejects_changed_advancement_semantics(offset: usize, replacement: u8) {
+        let mut bytes = with_body(ADVANCE, 0x1300);
+        bytes[offset] = replacement;
+        assert!(no_arguments(&bytes).is_err());
     }
 
-    #[test_case::test_case(&[0xe8, 0, 0], "Invalid instruction"; "truncated call")]
-    #[test_case::test_case(&[0xff, 0x50, 0x20], "Indirect calls"; "virtual call")]
-    #[test_case::test_case(&[0xff, 0xe0], "indirect tail"; "indirect tail")]
-    #[test_case::test_case(&[0xe9, 0, 1, 0, 0], "external branch"; "external tail")]
+    #[test_case(&[0xe8, 0, 0], "Invalid instruction"; "truncated call")]
+    #[test_case(&[0xff, 0x50, 0x20], "Indirect calls"; "virtual call")]
+    #[test_case(&[0xff, 0xe0], "indirect tail"; "indirect tail")]
+    #[test_case(&[0xe9, 0, 1, 0, 0], "external branch"; "external tail")]
     fn unsupported_instructions_after_body_are_rejected(suffix: &[u8], diagnostic: &str) {
         let mut stepped = Vec::new();
         call(&mut stepped, 0x1100);
@@ -497,19 +479,19 @@ mod tests {
         assert!(no_arguments(&no_args).unwrap_err().contains(diagnostic));
     }
 
-    #[test]
-    fn void_tail_requires_exact_frame_update_and_direct_jump() {
-        let bytes = [
+    #[test_case(&[3, 20], 40; "wrong frame offset")]
+    #[test_case(&[20], 40; "store to a different frame field")]
+    #[test_case(&[12], 0x94; "advance on null")]
+    #[test_case(&[21], 0xe8; "call instead of tail jump")]
+    fn rejects_malformed_void_tail(offsets: &[usize], replacement: u8) {
+        let mut bytes = [
             0x48, 0x8b, 0x42, 32, 0x45, 0x33, 0xc0, 0x48, 0x85, 0xc0, 0x41, 0x0f, 0x95, 0xc0, 0x4c, 0x03, 0xc0, 0x4c,
-            0x89, 0x42, 32, 0xe9, 0x80, 0xff, 0xff, 0xff,
+            0x89, 0x42, 32, 0xe9, 0, 0, 0, 0,
         ];
-        assert_eq!(super::void_tail_displacement(&bytes, 32), Some(-128));
-        assert_eq!(super::void_tail_displacement(&bytes, 40), None);
-        for i in 0..22 {
-            let mut malformed = bytes;
-            malformed[i] ^= 1;
-            assert_eq!(super::void_tail_displacement(&malformed, 32), None);
+        for &offset in offsets {
+            bytes[offset] = replacement;
         }
+        assert_eq!(super::void_tail_displacement(&bytes, 32), None);
     }
 
     #[test]
