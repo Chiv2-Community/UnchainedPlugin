@@ -80,6 +80,8 @@ impl KismetContext {
             let resolver = &binding.resolver.implementation;
             if resolver.address.get().is_some()
                 || matches!(resolver.target, BindingTarget::Native | BindingTarget::Exec)
+                || (matches!(resolver.target, BindingTarget::Instance)
+                    && self.reflection.interface_reader(resolver.owner).is_some())
             {
                 continue;
             }
@@ -176,6 +178,15 @@ impl KismetContext {
     }
 
     pub(super) unsafe fn instance_address(&self, owner: &str, function: PreparedFunction) -> Result<usize, String> {
+        if let Some(read) = self.reflection.interface_reader(owner) {
+            let slot = unsafe {
+                self.environment
+                    .interface_slot(function.metadata.exec_thunk, function.arguments)?
+            };
+            let target = unsafe { read(slot)? };
+            unsafe { self.environment.verify_vtable_target(target)? };
+            return Ok(target);
+        }
         match unsafe { function.body(self.environment)? } {
             BodyCall::Direct(address) => Ok(address),
             BodyCall::Indirect { offset } => {

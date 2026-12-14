@@ -100,6 +100,17 @@ unsafe extern "C" {
 
 struct Fixture(bool);
 
+struct Interface;
+
+#[kismet_runtime_bindings("/Script/Test.Interface")]
+impl Interface {
+    unsafe fn query(self: *mut Self, value: u32) -> u32 {}
+}
+
+unsafe extern "C" fn query(_: *mut Interface, value: u32) -> u32 {
+    value.wrapping_add(3)
+}
+
 struct Early;
 
 impl AddressResolver for Early {
@@ -143,13 +154,23 @@ unsafe extern "C" fn indirect(_: *mut Fixture, value: u32) -> u32 {
 }
 
 unsafe impl Reflection for ReflectionFixture {
+    fn interface_reader(&self, owner: &str) -> Option<unchained_macros_kismet::InterfaceSlot> {
+        match owner {
+            "/Script/Test.Interface" => Some(|slot| {
+                assert_eq!(slot, 16);
+                Ok(query as *const () as usize)
+            }),
+            _ => None,
+        }
+    }
+
     unsafe fn find_function(&self, _: &str, member: &str) -> Result<FunctionMetadata, String> {
         let thunk = match member {
             "ordinary" => fixture_direct,
             "tail" => fixture_tail,
             "notify" => fixture_rpc,
             "dispatched" if self.first_dispatch.replace(false) => fixture_wrong_receiver,
-            "dispatched" => fixture_virtual,
+            "dispatched" | "query" => fixture_virtual,
             _ => unreachable!(),
         };
         Ok(FunctionMetadata {
@@ -213,4 +234,6 @@ fn instance_bindings_select_the_native_body_before_cleanup() {
     assert!(fixture.0);
     assert_eq!(unsafe { instance.ordinary(40) }, 41);
     assert_eq!(unsafe { instance.dispatched(40) }, 42);
+    let interface = &mut Interface as *mut Interface;
+    assert_eq!(unsafe { interface.query(40) }, 43);
 }

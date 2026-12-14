@@ -16,20 +16,6 @@ use crate::Chivalry2::Engine::UAssetRegistryHelpers;
 #[derive(Debug)]
 pub struct IAssetRegistry {
     #[vtable(
-        offset(0x20);
-        /// # Safety
-        /// Call on the game thread; output must be a writable engine-compatible array.
-        GetAssetsByPath(self: *const Self, path: FName, output: *mut TArray<FAssetData>, recursive: bool, on_disk_only: bool) -> bool;
-        /// # Safety
-        /// Call on the game thread; output must be a writable engine-compatible array.
-        GetAssetsByClass(self: *const Self, class: FName, output: *mut TArray<FAssetData>, search_subclasses: bool) -> bool;
-        offset(0x148);
-        /// # Safety
-        /// Call on the game thread with a live array of native path strings.
-        ScanPathsSynchronous(self: *mut Self, paths: *const TArray<FString>, force_rescan: bool);
-        /// # Safety
-        /// Call on the game thread with a live array of native filename strings.
-        ScanFilesSynchronous(self: *mut Self, files: *const TArray<FString>, force_rescan: bool);
         offset(0x1f8);
         // Target UAssetRegistryImpl::Serialize reads State at +0x30 and
         // SerializationOptions at +0x2a0, then caches paths after state serialization.
@@ -40,7 +26,54 @@ pub struct IAssetRegistry {
     vtable: *const (),
 }
 
+#[unchained_macros_kismet::kismet_runtime_bindings("/Script/AssetRegistry.AssetRegistry")]
 impl IAssetRegistry {
+    /// # Safety
+    /// Use the singleton's native interface on the game thread with a writable engine array.
+    pub unsafe fn GetAssetsByPath(
+        self: *const Self,
+        path: FName,
+        output: *mut TArray<FAssetData>,
+        recursive: bool,
+        on_disk_only: bool,
+    ) -> bool {
+    }
+
+    /// # Safety
+    /// Use the singleton's native interface on the game thread with a writable engine array.
+    pub unsafe fn GetAssetsByClass(
+        self: *const Self,
+        class: FName,
+        output: *mut TArray<FAssetData>,
+        search_subclasses: bool,
+    ) -> bool {
+    }
+
+    /// # Safety
+    /// Use the singleton's native interface on the game thread with live native path strings.
+    pub unsafe fn ScanPathsSynchronous(self: *mut Self, paths: *const TArray<FString>, force_rescan: bool) {}
+
+    /// # Safety
+    /// Use the singleton's native interface on the game thread with live native filename strings.
+    pub unsafe fn ScanFilesSynchronous(self: *mut Self, files: *const TArray<FString>, force_rescan: bool) {}
+}
+
+impl IAssetRegistry {
+    /// # Safety
+    /// On the game thread after GetAssetRegistry is bound, for a verified interface call.
+    pub(crate) unsafe fn reflected_slot(offset: usize) -> Result<usize, String> {
+        // Serialize bounds the verified portion of this secondary table.
+        if offset >= 0x1f8 || offset % size_of::<usize>() != 0 {
+            return Err(format!("Invalid asset registry interface slot {offset:#x}"));
+        }
+        let interface = unsafe { Self::asset_registry_interface()? };
+        let table = unsafe { interface.cast::<*const usize>().read() };
+        if table.is_null() {
+            return Err("Missing asset registry interface vtable".into());
+        }
+        Ok(unsafe { table.byte_add(offset).read() })
+    }
+
     /// Obtain the native secondary-base pointer; an object pointer is not a fallback.
     ///
     /// # Safety

@@ -3,7 +3,7 @@
 //! These are mandatory for blueprint reflection resolvers.
 
 use crate::Chivalry2::Engine::Runtime::CoreUObject::UObject::UObjectGlobals::StaticFindObject;
-use crate::Chivalry2::Engine::{EFunctionFlags, UClass, UObject};
+use crate::Chivalry2::Engine::{EFunctionFlags, IAssetRegistry, UClass, UObject};
 use crate::Chivalry2::Engine::{FProperty, UFunction};
 use std::ptr;
 use unchained_macros_kismet::schema::{FunctionSchema, PropertyKind, PropertyMetadata, PARM};
@@ -63,6 +63,13 @@ unsafe fn metadata(function: *const UFunction) -> FunctionMetadata {
 
 // SAFETY: Lookup validates class/function objects on the game thread.
 unsafe impl Reflection for EngineReflection {
+    fn interface_reader(&self, owner: &str) -> Option<unchained_macros_kismet::InterfaceSlot> {
+        match owner {
+            "/Script/AssetRegistry.AssetRegistry" => Some(IAssetRegistry::reflected_slot),
+            _ => None,
+        }
+    }
+
     unsafe fn find_function(&self, owner: &str, member: &str) -> Result<FunctionMetadata, String> {
         Ok(unsafe { metadata(find(owner, member)?) })
     }
