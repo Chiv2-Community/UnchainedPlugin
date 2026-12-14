@@ -1,7 +1,7 @@
 //! A UInterface exec receives the native interface subobject as its entry receiver.
-use crate::{ExecEnvironment, LiveThunkAddress};
-use binary_bloodhound::{ValueOrigin, VtableCallTracker};
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Register};
+use crate::{rpc::is_entry_receiver, ExecEnvironment, LiveThunkAddress};
+use binary_bloodhound::VtableCallTracker;
+use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory};
 
 impl ExecEnvironment {
     pub(super) unsafe fn interface_slot(self, thunk: LiveThunkAddress, arguments: u8) -> Result<usize, String> {
@@ -23,10 +23,9 @@ struct Path {
     remaining: u8,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Dispatch {
-    index: usize,
-    slot: usize,
+fn branch_index(code: &[Instruction], op: &Instruction) -> Result<usize, String> {
+    code.binary_search_by_key(&op.near_branch_target(), Instruction::ip)
+        .map_err(|_| "Branch outside interface instruction range".into())
 }
 
 // Step and StepExplicitProperty form diamonds. Follow both arms independently:
@@ -60,9 +59,7 @@ fn find_slot(bytes: &[u8], start: u64, steps: [u64; 2], arguments: u8) -> Result
                     path.remaining = path.remaining.checked_sub(1).ok_or("Extra interface argument step")?;
                 }
                 FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch => {
-                    let target = code
-                        .binary_search_by_key(&op.near_branch_target(), |i| i.ip())
-                        .map_err(|_| "Branch outside interface instructions")?;
+                    let target = branch_index(&code, op)?;
                     if target <= index {
                         return Err("Loop before interface dispatch".into());
                     }
@@ -77,17 +74,15 @@ fn find_slot(bytes: &[u8], start: u64, steps: [u64; 2], arguments: u8) -> Result
                 }
                 FlowControl::IndirectCall if path.remaining == 0 => {
                     let call = call
-                        .filter(|call| {
-                            call.vptr_byte_offset == 0
-                                && call.object_instance_origin == ValueOrigin::EntryRegister(Register::RCX)
-                        })
+                        .filter(is_entry_receiver)
                         .ok_or("Interface call lost the entry receiver")?;
-                    let site = Dispatch {
-                        index,
-                        slot: call.slot_byte_offset,
-                    };
-                    if dispatch.replace(site).is_some_and(|prior| prior != site) {
-                        return Err("Ambiguous interface dispatch".into());
+                    match &dispatch {
+                        None => {
+                            verify_cleanup(&code[index + 1..])?;
+                            dispatch = Some(call);
+                        }
+                        Some(prior) if *prior != call => return Err("Ambiguous interface dispatch".into()),
+                        _ => {}
                     }
                     break;
                 }
@@ -96,9 +91,7 @@ fn find_slot(bytes: &[u8], start: u64, steps: [u64; 2], arguments: u8) -> Result
             path.index += 1;
         }
     }
-    let Dispatch { index, slot } = dispatch.ok_or("Missing interface dispatch")?;
-    verify_cleanup(&code[index + 1..])?;
-    Ok(slot)
+    Ok(dispatch.ok_or("Missing interface dispatch")?.slot_byte_offset)
 }
 
 // Array destructors loop and may call other vtables, but cannot re-enter the dispatch.
@@ -106,21 +99,13 @@ fn verify_cleanup(cleanup: &[Instruction]) -> Result<(), String> {
     for op in cleanup {
         match op.flow_control() {
             FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch => {
-                if cleanup
-                    .binary_search_by_key(&op.near_branch_target(), |i| i.ip())
-                    .is_err()
-                {
-                    return Err("Interface cleanup branches outside cleanup".into());
-                }
+                branch_index(cleanup, op)?;
             }
             FlowControl::Next | FlowControl::Call | FlowControl::IndirectCall | FlowControl::Return => {}
             _ => return Err("Unsupported interface cleanup".into()),
         }
     }
-    if !cleanup
-        .last()
-        .is_some_and(|op| op.flow_control() == FlowControl::Return)
-    {
+    if cleanup.last().map(Instruction::flow_control) != Some(FlowControl::Return) {
         return Err("Missing interface wrapper return".into());
     }
     Ok(())

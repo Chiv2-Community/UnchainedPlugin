@@ -48,10 +48,12 @@ pub(super) async fn resolve_receiver_slots(
     receiver_slots(thunk_address, calls.iter().map(|call| call.value.as_ref()))
 }
 
+pub(super) fn is_entry_receiver(call: &VtableCall) -> bool {
+    call.vptr_byte_offset == 0 && call.object_instance_origin == ValueOrigin::EntryRegister(Register::RCX)
+}
+
 fn receiver_slots<'a>(thunk: u64, calls: impl Iterator<Item = &'a VtableCall>) -> Result<Receiver, String> {
-    let mut calls = calls.filter(|call| {
-        call.vptr_byte_offset == 0 && call.object_instance_origin == ValueOrigin::EntryRegister(Register::RCX)
-    });
+    let mut calls = calls.filter(|call| is_entry_receiver(call));
     let first = calls.next().ok_or("No calls through the instance's primary vtable")?;
     let slots = if let Some(second) = calls.next() {
         if calls.next().is_some() {

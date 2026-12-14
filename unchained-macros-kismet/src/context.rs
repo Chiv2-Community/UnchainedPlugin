@@ -80,8 +80,6 @@ impl KismetContext {
             let resolver = &binding.resolver.implementation;
             if resolver.address.get().is_some()
                 || matches!(resolver.target, BindingTarget::Native | BindingTarget::Exec)
-                || (matches!(resolver.target, BindingTarget::Instance)
-                    && self.reflection.interface_reader(resolver.owner).is_some())
             {
                 continue;
             }
@@ -91,6 +89,9 @@ impl KismetContext {
                 .entry((resolver.owner, resolver.member))
                 .or_insert(prepared);
             if matches!(resolver.target, BindingTarget::Instance) {
+                if self.reflection.interface_reader(resolver.owner).is_some() {
+                    continue;
+                }
                 let body = unsafe { function.body(self.environment) }.map_err(|e| binding.format_error(e))?;
                 function.body = Some(body);
                 if matches!(body, BodyCall::Direct(_)) {

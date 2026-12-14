@@ -101,17 +101,14 @@ binds the receiver of reflected `Name` without generating a sender.
 
 ### Native singleton interfaces
 
-For a reflected interface with one concrete implementation, the host can
-provide `Reflection::interface_reader` for its exact owner path. Bind the
-interface method with `self` and pass the native interface pointer. The reader
-must bounds-check the discovered byte offset against the interface table.
-The enclosing UObject's vtable is not a substitute.
+For a single concrete implementation, provide `Reflection::interface_reader`
+for the exact owner path. Bounds-check the slot against the native interface
+table and pass the interface pointer as `self`, not the enclosing UObject.
 
 Each path must step all arguments and reach the same first indirect call on
 the entry receiver. Only forward branches are supported before dispatch.
-Cleanup can loop within the suffix. Discovery rejects wrappers over 4096 bytes
-or more than 4096 instruction visits before dispatch. The resolved target is
-shared across calls, so this does not support multiple implementations.
+Cleanup loops must stay after dispatch. Discovery allows at most 4096 wrapper
+bytes and 4096 instruction visits before dispatch.
 
 ### RPC declarations
 

@@ -168,10 +168,8 @@ advances `FFrame::Code` and immediately jumps to an unwind-backed native entry.
 
 Declare ordinary instance methods with `self` alone. Kismet detects direct calls
 and verifies primary-vtable dispatch against the receiver at the native callsite.
-For `IAssetRegistry`, bind `UAssetRegistryHelpers::GetAssetRegistry` first.
-Its native interface pointer supplies the singleton's secondary table for
-reflected queries and scans. Pass the same interface pointer to these methods.
-Array cleanup loops are supported only after interface dispatch.
+For `IAssetRegistry`, bind `UAssetRegistryHelpers::GetAssetRegistry` first
+and pass the singleton's native interface pointer to queries and scans.
 Use `#[rpc]` to generate the RPC sender and receiver bindings.
 For pre-engine hooks, override individual methods with `#[bind_resolved_func(...)]`.
 See `ATBLPlayerController::ServerSubmitIdToken` for an early sender.
