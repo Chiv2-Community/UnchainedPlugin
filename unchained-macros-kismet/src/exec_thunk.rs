@@ -1,7 +1,7 @@
 //! Bounded analysis of native calls in reflected Unreal exec thunks.
 
 use crate::rpc::{ImageThunkAddress, LiveThunkAddress};
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register};
+use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind};
 use std::ops::Range;
 use unchained_macros_core::instruction_utls::next_ip_after_no_arg_frame_advance;
 use windows::Win32::{
@@ -43,11 +43,7 @@ impl ExecEnvironment {
     }
 
     /// Select the thunk parameter convention from the reflected argument count.
-    pub(super) unsafe fn resolve_direct_call_target(
-        self,
-        thunk: LiveThunkAddress,
-        arguments: u8,
-    ) -> Result<usize, String> {
+    pub(super) unsafe fn resolve_body_call(self, thunk: LiveThunkAddress, arguments: u8) -> Result<BodyCall, String> {
         if self.module_base == 0 || self.frame_step == 0 || self.frame_step_explicit == 0 {
             return Err("Kismet executable environment contains a null address".into());
         }
@@ -60,48 +56,7 @@ impl ExecEnvironment {
             ExecThunkParameters::Stepped
         };
 
-        unsafe { self.decode_direct_call_target(thunk, parameters) }
-    }
-
-    /// Validate an explicit slot in the UObject instance’s vtable against the first call
-    /// after the final parameter step. Later calls may destroy wrapper temporaries.
-    /// # Safety
-    /// The thunk must belong to the live module, and the caller must independently verify
-    /// which object instance the thunk uses in this build.
-    pub(super) unsafe fn verify_explicit_slot(
-        self,
-        LiveThunkAddress(thunk): LiveThunkAddress,
-        slot: usize,
-    ) -> Result<(), String> {
-        let code = unsafe { self.extent(thunk)? };
-        let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
-        let mut expecting_dispatch = false;
-        let mut matches_slot = false;
-        for op in Decoder::with_ip(64, bytes, thunk as u64, DecoderOptions::NONE) {
-            if op.is_invalid() {
-                return Err("Invalid virtual exec instruction".into());
-            }
-            if op.mnemonic() != Mnemonic::Call {
-                continue;
-            }
-            if op.op0_kind() == OpKind::NearBranch64
-                && [self.frame_step, self.frame_step_explicit].contains(&(op.near_branch_target() as usize))
-            {
-                expecting_dispatch = true;
-                matches_slot = false;
-            } else if expecting_dispatch {
-                expecting_dispatch = false;
-                matches_slot = op.op0_kind() == OpKind::Memory
-                    && op.memory_base().is_gpr64()
-                    && op.memory_index() == Register::None
-                    && op.memory_displacement64() == slot as u64;
-            }
-        }
-        if matches_slot {
-            Ok(())
-        } else {
-            Err(format!("Virtual exec does not call expected slot {slot:#x}"))
-        }
+        unsafe { self.decode_body_call(thunk, parameters) }
     }
 
     unsafe fn executable_range(self, address: usize, end: usize) -> bool {
@@ -169,6 +124,14 @@ impl ExecEnvironment {
         thunk: LiveThunkAddress,
         parameters: ExecThunkParameters,
     ) -> Result<usize, String> {
+        unsafe { self.decode_body_call(thunk, parameters)? }.direct()
+    }
+
+    unsafe fn decode_body_call(
+        self,
+        thunk: LiveThunkAddress,
+        parameters: ExecThunkParameters,
+    ) -> Result<BodyCall, String> {
         let mut module = MODULEINFO::default();
 
         unsafe {
@@ -194,7 +157,7 @@ impl ExecEnvironment {
 
         let bytes = unsafe { std::slice::from_raw_parts(range.start as *const u8, range.len()) };
 
-        let target = find_direct_body_call(
+        let target = find_body_call(
             bytes,
             thunk,
             self.frame_step,
@@ -203,7 +166,9 @@ impl ExecEnvironment {
             parameters,
         )?;
 
-        unsafe { self.extent(target) }?;
+        if let BodyCall::Direct(address) = target {
+            unsafe { self.extent(address) }?;
+        }
 
         Ok(target)
     }
@@ -218,14 +183,30 @@ pub enum ExecThunkParameters {
     NoArguments { frame_code_offset: usize },
 }
 
-fn find_direct_body_call(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BodyCall {
+    Direct(usize),
+    // Relative to the live thunk, so discovery can verify the same call in the image.
+    Indirect { offset: u64 },
+}
+
+impl BodyCall {
+    pub(super) fn direct(self) -> Result<usize, String> {
+        match self {
+            Self::Direct(address) => Ok(address),
+            Self::Indirect { .. } => Err("Indirect calls require a reflected instance method".into()),
+        }
+    }
+}
+
+fn find_body_call(
     bytes: &[u8],
     LiveThunkAddress(thunk): LiveThunkAddress,
     step: usize,
     explicit: usize,
     module: Range<usize>,
     parameters: ExecThunkParameters,
-) -> Result<usize, String> {
+) -> Result<BodyCall, String> {
     let instructions: Vec<_> = Decoder::with_ip(64, bytes, thunk as u64, DecoderOptions::NONE)
         .into_iter()
         .collect();
@@ -245,25 +226,39 @@ fn find_direct_body_call(
         }
 
         if instruction.mnemonic() == Mnemonic::Call {
+            let after_parameters = body_search_start.is_some_and(|start| instruction.ip() >= start);
             if instruction.op0_kind() != OpKind::NearBranch64 {
-                return Err("Indirect calls in exec thunks require a resolver for the object instance".into());
+                match target {
+                    None if after_parameters => {
+                        target = Some(BodyCall::Indirect {
+                            offset: instruction.ip() - thunk as u64,
+                        })
+                    }
+                    // Cleanup can call destructors. Receiver discovery must still prove a unique call.
+                    Some(BodyCall::Indirect { .. }) => {}
+                    _ => return Err("Indirect calls outside the native dispatch are unsupported".into()),
+                }
+                continue;
             }
 
             let callee = instruction.near_branch_target() as usize;
 
             if callee == step || callee == explicit {
+                if matches!(target, Some(BodyCall::Indirect { .. })) {
+                    return Err("Indirect call before the final parameter step".into());
+                }
                 if matches!(parameters, ExecThunkParameters::NoArguments { .. }) {
                     return Err("Frame stepping contradicts no-argument metadata".into());
                 }
 
                 body_search_start = Some(instruction.next_ip());
                 target = None;
-            } else if target.is_none() && body_search_start.is_some_and(|start| instruction.ip() >= start) {
+            } else if target.is_none() && after_parameters {
                 if !module.contains(&callee) {
                     return Err("Exec callee is outside the game module".into());
                 }
 
-                target = Some(callee);
+                target = Some(BodyCall::Direct(callee));
             }
         } else if matches!(
             instruction.flow_control(),
@@ -283,15 +278,15 @@ fn find_direct_body_call(
         }
     }
 
-    target.ok_or_else(|| "No direct native body after parameter handling; inlined thunks are unsupported".into())
+    target.ok_or_else(|| "No native body after parameter handling; inlined thunks are unsupported".into())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{find_direct_body_call, ExecThunkParameters, LiveThunkAddress};
+    use super::{find_body_call, BodyCall, ExecThunkParameters, LiveThunkAddress};
 
-    fn decode(bytes: &[u8], parameters: ExecThunkParameters) -> Result<usize, String> {
-        find_direct_body_call(
+    fn decode(bytes: &[u8], parameters: ExecThunkParameters) -> Result<BodyCall, String> {
+        find_body_call(
             bytes,
             LiveThunkAddress(0x1000),
             0x1100,
@@ -323,7 +318,10 @@ mod tests {
 
         bytes.push(0xc3);
 
-        assert_eq!(decode(&bytes, ExecThunkParameters::Stepped), Ok(0x1300));
+        assert_eq!(
+            decode(&bytes, ExecThunkParameters::Stepped),
+            Ok(BodyCall::Direct(0x1300))
+        );
     }
 
     // Synthetic Code += (Code != nullptr), saving the VM result pointer in a nonvolatile register.
@@ -347,13 +345,26 @@ mod tests {
         0x48, 0x89, 0x42, 0x48, // mov [rdx+0x48], rax
     ];
 
-    fn no_arguments(bytes: &[u8]) -> Result<usize, String> {
+    fn no_arguments(bytes: &[u8]) -> Result<BodyCall, String> {
         decode(
             bytes,
             ExecThunkParameters::NoArguments {
                 frame_code_offset: 0x48,
             },
         )
+    }
+
+    #[test]
+    fn no_argument_indirect_dispatch_requires_receiver_verification() {
+        let bytes = [ADVANCE, &[0xff, 0x50, 0x20, 0xc3]].concat();
+        let call = no_arguments(&bytes).unwrap();
+        assert_eq!(
+            call,
+            BodyCall::Indirect {
+                offset: ADVANCE.len() as u64
+            }
+        );
+        assert!(call.direct().is_err());
     }
 
     #[test_case::test_case(ADVANCE; "static return storage")]
@@ -368,7 +379,7 @@ mod tests {
 
         bytes.push(0xc3);
 
-        assert_eq!(no_arguments(&bytes).unwrap(), 0x1300);
+        assert_eq!(no_arguments(&bytes).unwrap().direct(), Ok(0x1300));
 
         assert!(decode(&bytes, ExecThunkParameters::Stepped).is_err());
 
@@ -453,6 +464,6 @@ mod tests {
 
     #[test]
     fn frame_advance_without_native_body_is_rejected() {
-        assert!(no_arguments(ADVANCE).unwrap_err().contains("No direct native body"));
+        assert!(no_arguments(ADVANCE).unwrap_err().contains("No native body"));
     }
 }

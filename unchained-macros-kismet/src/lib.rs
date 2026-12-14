@@ -111,17 +111,22 @@ pub struct KismetReflectionResolver<S = ()> {
     pub owner: &'static str,
     pub member: &'static str,
     target: BindingTarget,
-    rpc: Option<(usize, bool)>,
+    rpc: Option<RpcDeclaration>,
     address: OnceLock<NonZeroUsize>,
     lock: Mutex<()>,
+}
+
+struct RpcDeclaration {
+    arity: usize,
+    with_validation: bool,
 }
 
 #[derive(Clone, Copy)]
 enum BindingTarget {
     Native,
+    Instance,
     Exec,
     Sender,
-    Explicit(usize),
     Discover(VirtualMethod),
 }
 
@@ -132,43 +137,28 @@ enum VirtualMethod {
 }
 
 impl<S> KismetReflectionResolver<S> {
-    unsafe fn metadata(&self, context: &KismetContext) -> Result<(FunctionMetadata, u8), String> {
-        let function = unsafe { context.find_function(self.owner, self.member)? };
-        let arguments = self
-            .validate(&function)
-            .map_err(|error| format!("{}::{}: {error}", self.owner, self.member))?;
-        Ok((function, arguments))
-    }
-
     fn validate(&self, function: &FunctionMetadata) -> Result<u8, String> {
         let arguments = function.arguments()?;
-        let Some((arity, expected_validation)) = self.rpc else {
-            if function.is_static
-                && matches!(
-                    self.target,
-                    BindingTarget::Discover(VirtualMethod::Implementation) | BindingTarget::Explicit(_)
-                )
-            {
-                return Err(
-                    "Static native method. Remove #[kismet_virtual] and declare it without a self parameter.".into(),
-                );
+        let Some(rpc) = &self.rpc else {
+            if function.is_static && matches!(self.target, BindingTarget::Instance | BindingTarget::Discover(_)) {
+                return Err("Static native method. Declare it without a self parameter.".into());
             }
             return Ok(arguments);
         };
 
         if function.is_static {
-            return Err("Static native method. Remove #[kismet_rpc] and the self parameter.".into());
+            return Err("Static native method. Remove #[rpc] and the self parameter.".into());
         }
         let with_validation = match function.network {
-            NetworkRole::Local => return Err("Native instance method, not a network RPC. Remove #[kismet_rpc].".into()),
+            NetworkRole::Local => return Err("Native instance method, not a network RPC. Remove #[rpc].".into()),
             NetworkRole::InvalidDirection => return Err("Expected exactly one RPC direction. Use #[runtime_bindings] and #[bind_resolved_func] with a resolver for this function.".into()),
             NetworkRole::Rpc { with_validation } => with_validation,
         };
-        if expected_validation != with_validation {
+        if rpc.with_validation != with_validation {
             let attribute = if with_validation {
-                "#[kismet_rpc(with_validation = true)]"
+                "#[rpc(with_validation = true)]"
             } else {
-                "#[kismet_rpc]"
+                "#[rpc]"
             };
             return Err(format!(
                 "RPC declaration disagrees with FUNC_NetValidate. Use {attribute}."
@@ -177,9 +167,10 @@ impl<S> KismetReflectionResolver<S> {
         if function.return_value_offset != u16::MAX {
             return Err("Expected a void RPC; UFunction returns a value.".into());
         }
-        if arity != usize::from(arguments) {
+        if rpc.arity != usize::from(arguments) {
             return Err(format!(
-                "Declaration has {arity} arguments; UFunction has {arguments}. Correct the native parameter list."
+                "Declaration has {} arguments; UFunction has {arguments}. Correct the native parameter list.",
+                rpc.arity
             ));
         }
         Ok(arguments)
@@ -199,11 +190,9 @@ impl<S> KismetReflectionResolver<S> {
             lock: Mutex::new(()),
         }
     }
-    /// # Safety
-    /// The reflected thunk must dispatch on its context object's primary vtable
-    /// at this verified byte offset, with the declared native ABI.
-    pub const unsafe fn virtual_slot(owner: &'static str, member: &'static str, slot: usize) -> Self {
-        Self::for_target(owner, member, BindingTarget::Explicit(slot))
+    /// Resolve the instance method's direct call or verified primary-vtable dispatch.
+    pub const fn instance(owner: &'static str, member: &'static str) -> Self {
+        Self::for_target(owner, member, BindingTarget::Instance)
     }
     /// # Safety
     /// The declaration must match the native ABI of the reflected context-object method.
@@ -216,7 +205,7 @@ impl<S> KismetReflectionResolver<S> {
         Self::for_target(owner, member, BindingTarget::Discover(VirtualMethod::Validator)).with_rpc(arity, true)
     }
     pub const fn with_rpc(mut self, arity: usize, with_validation: bool) -> Self {
-        self.rpc = Some((arity, with_validation));
+        self.rpc = Some(RpcDeclaration { arity, with_validation });
         self
     }
     /// # Safety
@@ -240,19 +229,18 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             return Ok(*address);
         }
 
-        let (function, arguments) = unsafe { self.metadata(context)? };
-        let thunk = function.exec_thunk;
+        let function = unsafe { context.prepare(self)? };
+        let thunk = function.metadata.exec_thunk;
         let target = match self.target {
             BindingTarget::Exec => thunk.0,
             BindingTarget::Sender => unsafe { context.find_rpc_sender_address(self.member)? },
-            BindingTarget::Native => unsafe { context.environment.resolve_direct_call_target(thunk, arguments)? },
-            BindingTarget::Explicit(slot) => {
-                unsafe { context.environment.verify_explicit_slot(thunk, slot)? };
-                unsafe { context.vtable_method_address(self.owner, slot)? }
+            BindingTarget::Native => unsafe { function.body(context.environment)? }.direct()?,
+            BindingTarget::Instance => unsafe { context.instance_address(self.owner, function)? },
+            BindingTarget::Discover(method) => {
+                let slots = context.receiver(thunk)?.slots;
+                let validated = self.rpc.as_ref().is_some_and(|rpc| rpc.with_validation);
+                unsafe { context.virtual_method_address(self.owner, slots, method, validated)? }
             }
-            BindingTarget::Discover(method) => unsafe {
-                context.virtual_method_address(self.owner, thunk, method, matches!(self.rpc, Some((_, true))))?
-            },
         };
         if !matches!(self.target, BindingTarget::Exec) {
             unchained_log4rs::sinfo!(
@@ -405,11 +393,9 @@ mod tests {
                 ..environment
             },
         ] {
-            assert!(
-                unsafe { environment.resolve_direct_call_target(LiveThunkAddress(1), 0) }
-                    .unwrap_err()
-                    .contains("null address")
-            );
+            assert!(unsafe { environment.resolve_body_call(LiveThunkAddress(1), 0) }
+                .unwrap_err()
+                .contains("null address"));
         }
     }
 }
