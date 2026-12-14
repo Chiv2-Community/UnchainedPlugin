@@ -4398,10 +4398,12 @@ name = "unchained-plugin-proc-macros"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "darling",
  "inventory",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "test-case",
  "unchained-build-plan",
 ]
 
