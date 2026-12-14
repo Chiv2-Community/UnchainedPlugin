@@ -52,6 +52,13 @@ impl ExecEnvironment {
             return Err("Kismet executable environment contains a null address".into());
         }
 
+        let thunk = function.exec_thunk;
+        let range = match unsafe { self.unwind_extent(thunk.0)? } {
+            Some(range) => range,
+            // NumParms includes the return slot.
+            None if !function.is_static && function.num_parms == 0 => return unsafe { self.void_tail_target(thunk) },
+            None => return Err("Code has no x64 unwind entry".into()),
+        };
         let parameters = if arguments == 0 {
             ExecThunkParameters::NoArguments {
                 frame_code_offset: self.frame_code_offset,
@@ -60,22 +67,16 @@ impl ExecEnvironment {
             ExecThunkParameters::Stepped
         };
 
-        let thunk = function.exec_thunk;
-        let range = match unsafe { self.unwind_extent(thunk.0)? } {
-            Some(range) => range,
-            None if function.num_parms == 0 && !function.is_static => return unsafe { self.void_tail_target(thunk) },
-            None => return Err("Code has no x64 unwind entry".into()),
-        };
         unsafe { self.decode_body_call(range, parameters) }
     }
 
     // This leaf has no unwind extent. Bound the entire recognized wrapper before reading it.
     unsafe fn void_tail_target(self, LiveThunkAddress(start): LiveThunkAddress) -> Result<BodyCall, String> {
-        let end = start.checked_add(26).ok_or("Tail thunk overflow")?;
+        let end = start.checked_add(size_of::<VoidTail>()).ok_or("Tail thunk overflow")?;
         if !unsafe { self.executable_range(start, end) } {
             return Err("Tail thunk is outside executable memory".into());
         }
-        let bytes = unsafe { &*(start as *const [u8; 26]) };
+        let bytes = unsafe { &*(start as *const VoidTail) };
         let delta = void_tail_displacement(bytes, self.frame_code_offset).ok_or("Unsupported leaf thunk")?;
         let target = end
             .checked_add_signed(delta as isize)
@@ -222,9 +223,11 @@ impl BodyCall {
     }
 }
 
+type VoidTail = [u8; 26];
+
 // MSVC leaves RCX untouched, advances FFrame::Code using the unused result register,
 // then jumps directly to the body. Accept no prefix, intervening code or indirect jump.
-fn void_tail_displacement(bytes: &[u8; 26], offset: usize) -> Option<i32> {
+fn void_tail_displacement(bytes: &VoidTail, offset: usize) -> Option<i32> {
     let [
         0x48, 0x8b, 0x42, load, // mov rax,[rdx+disp8]
         0x45, 0x33, 0xc0, 0x48, 0x85, 0xc0, // xor r8d,r8d; test rax,rax
@@ -479,19 +482,19 @@ mod tests {
         assert!(no_arguments(&no_args).unwrap_err().contains(diagnostic));
     }
 
-    #[test_case(&[3, 20], 40; "wrong frame offset")]
-    #[test_case(&[20], 40; "store to a different frame field")]
-    #[test_case(&[12], 0x94; "advance on null")]
-    #[test_case(&[21], 0xe8; "call instead of tail jump")]
-    fn rejects_malformed_void_tail(offsets: &[usize], replacement: u8) {
+    #[test_case(32, |_| {}, Some(-256); "backward jump")]
+    #[test_case(40, |_| {}, None; "wrong frame offset")]
+    #[test_case(32, |b| b[20] = 40, None; "store to a different frame field")]
+    #[test_case(128, |b| { b[3] = 128; b[20] = 128; }, None; "negative frame displacement")]
+    #[test_case(32, |b| b[12] = 0x94, None; "advance on null")]
+    #[test_case(32, |b| b[21] = 0xe8, None; "call instead of tail jump")]
+    fn void_tail_requires_exact_wrapper(offset: usize, change: fn(&mut super::VoidTail), expected: Option<i32>) {
         let mut bytes = [
             0x48, 0x8b, 0x42, 32, 0x45, 0x33, 0xc0, 0x48, 0x85, 0xc0, 0x41, 0x0f, 0x95, 0xc0, 0x4c, 0x03, 0xc0, 0x4c,
-            0x89, 0x42, 32, 0xe9, 0, 0, 0, 0,
+            0x89, 0x42, 32, 0xe9, 0, 0xff, 0xff, 0xff,
         ];
-        for &offset in offsets {
-            bytes[offset] = replacement;
-        }
-        assert_eq!(super::void_tail_displacement(&bytes, 32), None);
+        change(&mut bytes);
+        assert_eq!(super::void_tail_displacement(&bytes, offset), expected);
     }
 
     #[test]

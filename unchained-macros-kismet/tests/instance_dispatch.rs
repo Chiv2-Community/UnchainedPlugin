@@ -80,7 +80,10 @@ unsafe extern "C" {
     fn fixture_tail();
 }
 
-struct Fixture(bool);
+#[repr(C)]
+struct Fixture {
+    was_called: bool,
+}
 
 struct ReflectionFixture {
     first_dispatch: Cell<bool>,
@@ -111,13 +114,14 @@ unsafe impl Reflection for ReflectionFixture {
             "dispatched" => fixture_virtual,
             _ => unreachable!(),
         };
+        let is_tail = member == "tail";
         Ok(FunctionMetadata {
             is_native: true,
             is_static: false,
             network: NetworkRole::Local,
             exec_thunk: LiveThunkAddress(thunk as *const () as usize),
-            num_parms: if member == "tail" { 0 } else { 2 },
-            return_value_offset: if member == "tail" { u16::MAX } else { 0 },
+            num_parms: if is_tail { 0 } else { 2 },
+            return_value_offset: if is_tail { u16::MAX } else { 0 },
         })
     }
 
@@ -146,10 +150,10 @@ fn instance_bindings_select_the_native_body_before_cleanup() {
     assert!(error.contains("does not match the primary-vtable call"), "{error}");
 
     unsafe { context.initialize_reflected_bindings(()) }.unwrap();
-    let mut fixture = Fixture(false);
+    let mut fixture = Fixture { was_called: false };
     let instance = &mut fixture as *mut Fixture;
     unsafe { instance.tail() };
-    assert!(fixture.0);
+    assert!(fixture.was_called);
     assert_eq!(unsafe { instance.ordinary(40) }, 41);
     assert_eq!(unsafe { instance.dispatched(40) }, 42);
 }
