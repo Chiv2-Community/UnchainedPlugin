@@ -101,9 +101,9 @@ binds the receiver of reflected `Name` without generating a sender.
 
 ### Native singleton interfaces
 
-For a single concrete implementation, provide `Reflection::interface_reader`
-for the exact owner path. Bounds-check the slot against the native interface
-table and pass the interface pointer as `self`, not the enclosing UObject.
+Before discovery, call `KismetContext::register_interface` with the exact owner
+path, native interface pointer and verified vtable size in bytes. All calls must
+use the same implementation. Pass the interface pointer as `self`, not the enclosing UObject.
 
 The shared PatternSleuth pass uses BinaryBloodhound's `VtableCallTracker`
 per path because `vtable_calls()` rejects backward branches in cleanup.

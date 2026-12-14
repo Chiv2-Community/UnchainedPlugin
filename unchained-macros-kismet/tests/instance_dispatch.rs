@@ -102,7 +102,10 @@ struct Fixture {
     was_called: bool,
 }
 
-struct Interface;
+#[repr(C)]
+struct Interface {
+    vtable: *const usize,
+}
 
 #[kismet_runtime_bindings("/Script/Test.Interface")]
 impl Interface {
@@ -170,16 +173,6 @@ unsafe extern "C" fn indirect(_: *mut Fixture, value: u32) -> u32 {
 }
 
 unsafe impl Reflection for ReflectionFixture {
-    fn interface_reader(&self, owner: &str) -> Option<unchained_macros_kismet::InterfaceSlot> {
-        match owner {
-            "/Script/Test.Interface" => Some(|slot| {
-                assert_eq!(slot, 16);
-                Ok(query as *const () as usize)
-            }),
-            _ => None,
-        }
-    }
-
     unsafe fn find_function(&self, _: &str, member: &str) -> Result<FunctionMetadata, String> {
         let metadata = |thunk: unsafe extern "C" fn(), num_parms, return_value_offset| FunctionMetadata {
             is_native: true,
@@ -233,7 +226,10 @@ fn early_bindings_survive_reflection_retry_and_instance_dispatch() {
     let reflection = ReflectionFixture {
         first_dispatch: Cell::new(true),
     };
+    let table = [0, 0, query as *const () as usize];
+    let mut interface = Interface { vtable: table.as_ptr() };
     let mut context = unsafe { KismetContext::new(reflection, environment) };
+    unsafe { context.register_interface("/Script/Test.Interface", &interface, size_of_val(&table)) }.unwrap();
     let error = unsafe { context.initialize_reflected_bindings(()) }.unwrap_err();
     assert!(error.contains("does not match the primary-vtable call"), "{error}");
 
@@ -246,6 +242,6 @@ fn early_bindings_survive_reflection_retry_and_instance_dispatch() {
     assert!(fixture.was_called);
     assert_eq!(unsafe { instance.ordinary(40) }, 41);
     assert_eq!(unsafe { instance.dispatched(40) }, 42);
-    let interface = &mut Interface as *mut Interface;
+    let interface = &mut interface as *mut Interface;
     assert_eq!(unsafe { interface.query(40) }, 43);
 }

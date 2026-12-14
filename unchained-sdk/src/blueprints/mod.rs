@@ -4,7 +4,7 @@ mod dummy_exec;
 mod reflection;
 mod rpc;
 
-use crate::Chivalry2::Engine::{FFrame, UAssetRegistryHelpers};
+use crate::Chivalry2::Engine::{FFrame, IAssetRegistry, UAssetRegistryHelpers};
 use unchained_macros_core::{apply_patches_for, initialize_bindings_for, PatchState, PatchWriter};
 use unchained_macros_kismet::{ExecEnvironment, KismetContext, KismetExecResolver, KismetReflectionResolver};
 
@@ -36,10 +36,14 @@ pub(crate) unsafe fn initialize(
             .with_dummy_dispatch(dummy_exec::dispatch_dummy_exec)
     };
     unsafe {
-        // The interface owner has no concrete CDO. Its slot reader needs the singleton.
         unchained_macros_core::initialize_selected_bindings(
             &context,
             [UAssetRegistryHelpers::__UNCHAINED_TARGET_GetAssetRegistry.binding()],
+        )?;
+        context.register_interface(
+            "/Script/AssetRegistry.AssetRegistry",
+            IAssetRegistry::asset_registry_interface()?,
+            0x1f8, // Verified through the slot preceding Serialize.
         )?;
         context.initialize_reflected_bindings(platform)?;
         apply_patches_for::<KismetReflectionResolver<crate::PlatformType>, _>(&context, platform, writer, patches)?;

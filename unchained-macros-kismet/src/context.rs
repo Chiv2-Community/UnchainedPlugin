@@ -13,11 +13,17 @@ pub struct KismetContext {
     prepared_functions: HashMap<(&'static str, &'static str), PreparedFunction>,
     sender_offsets: Result<rpc::RpcSenderOffsets, String>,
     receiver_slots: HashMap<ReceiverScan, Result<rpc::Receiver, String>>,
+    interfaces: HashMap<&'static str, InterfaceVtable>,
     pub(super) reflection: Box<dyn Reflection>,
     pub(super) dummy_dispatch: Option<DummyDispatch>,
     pub(super) environment: ExecEnvironment,
     pub(super) observation_thread: u32,
     _game_thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+struct InterfaceVtable {
+    table: *const usize,
+    bytes: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -47,11 +53,34 @@ impl KismetContext {
             prepared_functions: HashMap::new(),
             sender_offsets: Ok(HashMap::new()),
             receiver_slots: Default::default(),
+            interfaces: HashMap::new(),
             dummy_dispatch: None,
             environment,
             observation_thread: exec_binding::current_thread_id(),
             _game_thread: std::marker::PhantomData,
         }
+    }
+
+    /// Register a single native implementation before reflected discovery.
+    /// # Safety
+    /// `instance` must point to the native interface subobject. Its vtable must
+    /// remain readable for `bytes` while the context lives. All calls for this
+    /// owner must use the same implementation.
+    pub unsafe fn register_interface<T>(
+        &mut self,
+        owner: &'static str,
+        instance: *const T,
+        bytes: usize,
+    ) -> Result<(), String> {
+        if instance.is_null() || self.interfaces.contains_key(owner) {
+            return Err(format!("Missing or duplicate interface for {owner}"));
+        }
+        let table = unsafe { instance.cast::<*const usize>().read() };
+        if table.is_null() || bytes == 0 || bytes % size_of::<usize>() != 0 {
+            return Err(format!("Invalid interface vtable for {owner}"));
+        }
+        self.interfaces.insert(owner, InterfaceVtable { table, bytes });
+        Ok(())
     }
 
     /// Discover virtual slots together before publishing the selected reflected bindings.
@@ -89,9 +118,7 @@ impl KismetContext {
                 .entry((resolver.owner, resolver.member))
                 .or_insert(prepared);
             let interface_arguments = match resolver.target {
-                BindingTarget::Instance if self.reflection.interface_reader(resolver.owner).is_some() => {
-                    Some(function.arguments)
-                }
+                BindingTarget::Instance if self.interfaces.contains_key(resolver.owner) => Some(function.arguments),
                 BindingTarget::Instance => {
                     let body = unsafe { function.body(self.environment) }.map_err(|e| binding.format_error(e))?;
                     function.body = Some(body);
@@ -187,12 +214,15 @@ impl KismetContext {
     }
 
     pub(super) unsafe fn instance_address(&self, owner: &str, function: PreparedFunction) -> Result<usize, String> {
-        if let Some(read) = self.reflection.interface_reader(owner) {
+        if let Some(interface) = self.interfaces.get(owner) {
             let receiver = self.receiver(function.metadata.exec_thunk, Some(function.arguments))?;
             let RpcSlots::RpcVTableOffset(slot) = receiver.slots else {
                 return Err("Expected one interface call".into());
             };
-            let target = unsafe { read(slot)? };
+            if slot >= interface.bytes || slot % size_of::<usize>() != 0 {
+                return Err(format!("Invalid interface slot {slot:#x} for {owner}"));
+            }
+            let target = unsafe { interface.table.byte_add(slot).read() };
             unsafe { self.environment.verify_vtable_target(target)? };
             return Ok(target);
         }

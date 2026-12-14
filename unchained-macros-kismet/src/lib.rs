@@ -21,9 +21,6 @@ use std::{
 pub type DummyDispatch =
     unsafe fn(*mut std::ffi::c_void, &[schema::Parameter], &[usize], observation::EntryCallback) -> bool;
 
-/// Read a byte offset from a concrete singleton's native interface vtable.
-pub type InterfaceSlot = unsafe fn(usize) -> Result<usize, String>;
-
 /// Copied UFunction metadata; the exec address is raw storage, not a Rust fn value.
 #[derive(Clone, Copy, Debug)]
 pub struct FunctionMetadata {
@@ -56,12 +53,6 @@ pub unsafe trait Reflection {
     /// # Safety
     /// Call on the game thread after the host's reflection prerequisites are ready.
     unsafe fn find_function(&self, owner: &str, member: &str) -> Result<FunctionMetadata, String>;
-
-    /// For reflected interfaces, supply a checked slot reader instead of using the
-    /// class default object. All calls must use the same concrete implementation.
-    fn interface_reader(&self, _owner: &str) -> Option<InterfaceSlot> {
-        None
-    }
 
     /// Find native sending wrappers for the selected RPCs (member name → reflected owner).
     /// Return image-relative entry offsets, keyed by member. Do not return exec or implementation entries.
