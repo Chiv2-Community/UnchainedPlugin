@@ -348,26 +348,23 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rpc_metadata_is_checked_before_resolving_any_target() {
+    type Resolver = KismetReflectionResolver<()>;
+    const CLASS: &str = "/Script/Fixture.Native";
+
+    #[test_case::test_case(Resolver::exec(CLASS, "Call").with_rpc(3, true); "exec")]
+    #[test_case::test_case(unsafe { Resolver::rpc_sender(CLASS, "Call", 3, true) }; "sender")]
+    #[test_case::test_case(unsafe { Resolver::discover_virtual(CLASS, "Call") }.with_rpc(3, true); "implementation")]
+    #[test_case::test_case(unsafe { Resolver::rpc_validator(CLASS, "Call", 3) }; "validator")]
+    fn rpc_metadata_is_checked_before_resolving_any_target(binding: Resolver) {
         let metadata = FunctionMetadata {
             network: NetworkRole::Rpc { with_validation: true },
             is_static: false,
             ..function(2, u16::MAX)
         };
-        type Resolver = KismetReflectionResolver<()>;
-        let class = "/Script/Fixture.Native";
-        for binding in [
-            Resolver::exec(class, "Call").with_rpc(3, true),
-            unsafe { Resolver::rpc_sender(class, "Call", 3, true) },
-            unsafe { Resolver::discover_virtual(class, "Call") }.with_rpc(3, true),
-            unsafe { Resolver::rpc_validator(class, "Call", 3) },
-        ] {
-            let context = reflection_context(vec![Ok(metadata)]);
-            assert!(unsafe { binding.resolve(&context) }
-                .unwrap_err()
-                .contains("3 arguments"));
-        }
+        let context = reflection_context(vec![Ok(metadata)]);
+        assert!(unsafe { binding.resolve(&context) }
+            .unwrap_err()
+            .contains("3 arguments"));
     }
 
     #[test]
@@ -390,7 +387,7 @@ mod tests {
                 ..function(1, 0)
             }),
         ]);
-        let resolver = KismetReflectionResolver::<()>::exec("/Script/Fixture.Native", "Call");
+        let resolver = Resolver::exec(CLASS, "Call");
         for expected in ["class not loaded", "null"] {
             assert!(unsafe { resolver.resolve(&context) }.unwrap_err().contains(expected));
         }
@@ -398,32 +395,22 @@ mod tests {
         assert_eq!(unsafe { resolver.resolve(&context) }.unwrap().get(), entry);
     }
 
-    #[test]
-    fn null_environment_addresses_fail_before_native_access() {
+    #[test_case::test_case(0, 2, 3; "module base")]
+    #[test_case::test_case(1, 0, 3; "frame step")]
+    #[test_case::test_case(1, 2, 0; "explicit frame step")]
+    fn null_environment_addresses_fail_before_native_access(
+        module_base: usize,
+        frame_step: usize,
+        frame_step_explicit: usize,
+    ) {
         let environment = ExecEnvironment {
-            module_base: 1,
-            frame_step: 2,
-            frame_step_explicit: 3,
+            module_base,
+            frame_step,
+            frame_step_explicit,
             frame_code_offset: 0,
         };
-
-        for environment in [
-            ExecEnvironment {
-                module_base: 0,
-                ..environment
-            },
-            ExecEnvironment {
-                frame_step: 0,
-                ..environment
-            },
-            ExecEnvironment {
-                frame_step_explicit: 0,
-                ..environment
-            },
-        ] {
-            assert!(unsafe { environment.resolve_body_call(LiveThunkAddress(1), 0) }
-                .unwrap_err()
-                .contains("null address"));
-        }
+        assert!(unsafe { environment.resolve_body_call(LiveThunkAddress(1), 0) }
+            .unwrap_err()
+            .contains("null address"));
     }
 }

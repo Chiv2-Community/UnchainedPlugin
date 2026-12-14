@@ -423,25 +423,17 @@ mod tests {
         assert!(no_arguments(&bytes).unwrap_err().contains("Branch before"));
     }
 
-    #[test]
-    fn no_arguments_rejects_changed_advancement_semantics() {
-        for (offset, replacement) in [
-            (5, 0xc0),  // Zero a different counter.
-            (8, 0xc9),  // Test a different pointer.
-            (14, 0xc5), // Set CH, not CL.
-            (17, 0xc9), // Add the wrong pointer.
-            (21, 0x40), // Store to another field.
-        ] {
-            let mut bytes = ADVANCE.to_vec();
-
-            bytes[offset] = replacement;
-
-            call(&mut bytes, 0x1300);
-
-            bytes.push(0xc3);
-
-            assert!(no_arguments(&bytes).is_err(), "accepted mutation at {offset}");
-        }
+    #[test_case::test_case(5, 0xc0; "zero another counter")]
+    #[test_case::test_case(8, 0xc9; "test another pointer")]
+    #[test_case::test_case(14, 0xc5; "set CH instead of CL")]
+    #[test_case::test_case(17, 0xc9; "add another pointer")]
+    #[test_case::test_case(21, 0x40; "store to another field")]
+    fn no_arguments_rejects_changed_advancement_semantics(offset: usize, replacement: u8) {
+        let mut bytes = ADVANCE.to_vec();
+        bytes[offset] = replacement;
+        call(&mut bytes, 0x1300);
+        bytes.push(0xc3);
+        assert!(no_arguments(&bytes).is_err());
     }
 
     #[test_case::test_case(&[0xe8, 0, 0], "Invalid instruction"; "truncated call")]

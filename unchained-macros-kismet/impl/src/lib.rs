@@ -250,6 +250,7 @@ impl Bindings<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use test_case::test_case;
 
     pub(super) fn expand_controller(methods: Tokens) -> syn::Result<String> {
         expand(
@@ -259,74 +260,53 @@ mod tests {
         .map(|tokens| tokens.to_string())
     }
 
-    #[test]
-    fn return_storage_requires_a_writable_first_argument_matching_the_result() {
-        let accepts = |arg, result| may_have_return_storage(&arg, &result);
-        assert!(accepts(syn::parse_quote!(&mut Item), syn::parse_quote!(&mut Item)));
-        assert!(accepts(syn::parse_quote!(*mut Item), syn::parse_quote!(*mut Item)));
-        assert!(!accepts(syn::parse_quote!(*mut World), syn::parse_quote!(*mut Item)));
-        assert!(!accepts(syn::parse_quote!(&Item), syn::parse_quote!(&Item)));
+    #[test_case(syn::parse_quote!(&mut Item), syn::parse_quote!(&mut Item), true; "mutable reference")]
+    #[test_case(syn::parse_quote!(*mut Item), syn::parse_quote!(*mut Item), true; "mutable pointer")]
+    #[test_case(syn::parse_quote!(*mut World), syn::parse_quote!(*mut Item), false; "different pointee")]
+    #[test_case(syn::parse_quote!(&Item), syn::parse_quote!(&Item), false; "shared reference")]
+    fn return_storage_requires_a_writable_first_argument_matching_the_result(arg: Type, result: Type, accepted: bool) {
+        assert_eq!(may_have_return_storage(&arg, &result), accepted);
     }
 
-    #[test]
-    fn invalid_rpc_attributes_are_rejected() {
-        for attrs in [
-            quote!(#[rpc(with_validation)]),
-            quote!(#[rpc(with_validation = "true")]),
-            quote!(#[rpc(with_validation = false, with_validation = true)]),
-            quote!(#[rpc(unexpected = true)]),
-            quote!(#[rpc] #[rpc]),
-            quote!(#[rpc] #[rpc(with_validation = true)]),
-        ] {
-            assert!(
-                expand_controller(quote!(#attrs unsafe fn Message(self: *mut Self) {})).is_err(),
-                "accepted {attrs}"
-            );
-        }
+    #[test_case(quote!(#[rpc(with_validation)]); "missing value")]
+    #[test_case(quote!(#[rpc(with_validation = "true")]); "string instead of boolean")]
+    #[test_case(quote!(#[rpc(with_validation = false, with_validation = true)]); "duplicate option")]
+    #[test_case(quote!(#[rpc(unexpected = true)]); "unknown option")]
+    #[test_case(quote!(#[rpc] #[rpc]); "duplicate marker")]
+    #[test_case(quote!(#[rpc] #[rpc(with_validation = true)]); "conflicting validation")]
+    fn invalid_rpc_attributes_are_rejected(attrs: Tokens) {
+        assert!(expand_controller(quote!(#attrs unsafe fn Message(self: *mut Self) {})).is_err());
     }
 
-    #[test]
-    fn dummy_rejects_parameters_and_duplicates() {
-        for attrs in [
-            quote!(#[dummy()]),
-            quote!(#[dummy(verified)]),
-            quote!(#[dummy(verified, dummied)]),
-            quote!(#[dummy = "verified"]),
-            quote!(#[dummy] #[dummy]),
-        ] {
-            assert!(
-                expand_controller(quote!(#attrs unsafe fn Call() {})).is_err(),
-                "accepted {attrs}"
-            );
-        }
+    #[test_case(quote!(#[dummy()]); "empty list")]
+    #[test_case(quote!(#[dummy(verified)]); "single option")]
+    #[test_case(quote!(#[dummy(verified, dummied)]); "multiple options")]
+    #[test_case(quote!(#[dummy = "verified"]); "assigned value")]
+    #[test_case(quote!(#[dummy] #[dummy]); "duplicate marker")]
+    fn dummy_rejects_parameters_and_duplicates(attrs: Tokens) {
+        assert!(expand_controller(quote!(#attrs unsafe fn Call() {})).is_err());
     }
 
-    #[test]
-    fn observer_rejects_rpc_in_either_order() {
-        for attrs in [quote!(#[rpc] #[dummy]), quote!(#[dummy] #[rpc])] {
-            let error = expand_controller(quote!(#attrs unsafe fn Call() {})).unwrap_err();
-            assert!(error.to_string().contains("cannot be combined"));
-        }
+    #[test_case(quote!(#[rpc] #[dummy]); "rpc first")]
+    #[test_case(quote!(#[dummy] #[rpc]); "observer first")]
+    fn observer_rejects_rpc_in_either_order(attrs: Tokens) {
+        let error = expand_controller(quote!(#attrs unsafe fn Call() {})).unwrap_err();
+        assert!(error.to_string().contains("cannot be combined"));
     }
 
-    #[test]
-    fn rpc_attribute_rejects_generated_method_names() {
-        for name in [quote!(Message_Implementation), quote!(Message_Validate)] {
-            let error = expand_controller(quote!(#[rpc] unsafe fn #name(self: *mut Self) {})).unwrap_err();
-            assert!(error.to_string().contains("on the root RPC method"));
-        }
+    #[test_case(quote!(Message_Implementation); "implementation")]
+    #[test_case(quote!(Message_Validate); "validator")]
+    fn rpc_attribute_rejects_generated_method_names(name: Tokens) {
+        let error = expand_controller(quote!(#[rpc] unsafe fn #name(self: *mut Self) {})).unwrap_err();
+        assert!(error.to_string().contains("on the root RPC method"));
     }
 
-    #[test]
-    fn rpc_rejects_signatures_that_are_valid_only_for_ordinary_methods() {
-        for signature in [
-            quote!(unsafe fn Message()),
-            quote!(unsafe fn Message(self: *const Self)),
-            quote!(unsafe fn Message(self: *mut Self) -> bool),
-        ] {
-            let error = expand_controller(quote!(#[rpc] #signature {})).unwrap_err();
-            assert!(error.to_string().contains("expected a void instance RPC"));
-        }
+    #[test_case(quote!(unsafe fn Message()); "static")]
+    #[test_case(quote!(unsafe fn Message(self: *const Self)); "const receiver")]
+    #[test_case(quote!(unsafe fn Message(self: *mut Self) -> bool); "nonvoid")]
+    fn rpc_rejects_signatures_that_are_valid_only_for_ordinary_methods(signature: Tokens) {
+        let error = expand_controller(quote!(#[rpc] #signature {})).unwrap_err();
+        assert!(error.to_string().contains("expected a void instance RPC"));
     }
 
     #[test]
@@ -345,41 +325,36 @@ mod tests {
         assert!(output.contains("fn execMessage "));
     }
 
-    #[test]
-    fn rpc_emits_exec_implementation_and_optional_validator() {
-        for (attribute, enabled) in [
-            (quote!(#[rpc]), false),
-            (quote!(#[rpc()]), false),
-            (quote!(#[rpc(with_validation = false)]), false),
-            (quote!(#[rpc(with_validation = true)]), true),
-        ] {
-            let expanded = expand_controller(quote! {
-                #attribute unsafe fn Message(self: *mut Self, text: *const FString) {}
-            })
-            .unwrap();
-            assert_eq!(expanded.matches("discover_virtual").count(), 1);
-            assert_eq!(expanded.matches("with_rpc").count(), 2);
-            assert_eq!(
-                expanded.contains("rpc_validator (\"/Script/Fixture.Controller\" , \"Message\" , 1usize)"),
-                enabled
-            );
-            assert_eq!(expanded.contains("fn Message_Validate "), enabled);
-            assert_eq!(expanded.matches("fn execMessage ").count(), 1);
-            assert!(!expanded.contains("execMessage_Validate"));
-        }
+    #[test_case(quote!(#[rpc]), false; "bare marker")]
+    #[test_case(quote!(#[rpc()]), false; "empty options")]
+    #[test_case(quote!(#[rpc(with_validation = false)]), false; "unvalidated")]
+    #[test_case(quote!(#[rpc(with_validation = true)]), true; "validated")]
+    fn rpc_emits_exec_implementation_and_optional_validator(attribute: Tokens, enabled: bool) {
+        let expanded = expand_controller(quote! {
+            #attribute unsafe fn Message(self: *mut Self, text: *const FString) {}
+        })
+        .unwrap();
+        assert_eq!(expanded.matches("discover_virtual").count(), 1);
+        assert_eq!(expanded.matches("with_rpc").count(), 2);
+        assert_eq!(
+            expanded.contains("rpc_validator (\"/Script/Fixture.Controller\" , \"Message\" , 1usize)"),
+            enabled
+        );
+        assert_eq!(expanded.contains("fn Message_Validate "), enabled);
+        assert_eq!(expanded.matches("fn execMessage ").count(), 1);
+        assert!(!expanded.contains("execMessage_Validate"));
     }
 
-    #[test]
-    fn runtime_bindings_reject_a_second_address_source() {
-        for marker in [quote!(), quote!(#[dummy])] {
-            let error = expand_controller(quote! {
-                #marker
-                #[bind_resolved_func(Backend, &DESCRIPTOR)]
-                unsafe fn call() {}
-            })
-            .unwrap_err();
-            assert!(error.to_string().contains("cannot also declare an address binding"));
-        }
+    #[test_case(quote!(); "native")]
+    #[test_case(quote!(#[dummy]); "observer")]
+    fn runtime_bindings_reject_a_second_address_source(marker: Tokens) {
+        let error = expand_controller(quote! {
+            #marker
+            #[bind_resolved_func(Backend, &DESCRIPTOR)]
+            unsafe fn call() {}
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("cannot also declare an address binding"));
     }
 
     #[test]
