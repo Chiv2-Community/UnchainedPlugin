@@ -273,7 +273,7 @@ impl tools::cli_args::CLIArgs {
 
 struct RuntimeStartup {
     status: AtomicU8,
-    callback: std::sync::Mutex<Option<unchained_sdk::PostEngineInitCallback>>,
+    callback: std::sync::Mutex<Option<unchained_sdk::EngineInitCallback>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -328,12 +328,12 @@ impl RuntimeStartup {
             .is_ok()
     }
 
-    fn install_callback(callback: unchained_sdk::PostEngineInitCallback) {
-        *Self::global().callback.lock().expect("post-init callback") = Some(callback);
+    fn install_callback(callback: unchained_sdk::EngineInitCallback) {
+        *Self::global().callback.lock().expect("engine init callback") = Some(callback);
     }
 
-    fn take_callback() -> Option<unchained_sdk::PostEngineInitCallback> {
-        Self::global().callback.lock().expect("post-init callback").take()
+    fn take_callback() -> Option<unchained_sdk::EngineInitCallback> {
+        Self::global().callback.lock().expect("engine init callback").take()
     }
 
     fn finish_native_init(ready: bool) {
