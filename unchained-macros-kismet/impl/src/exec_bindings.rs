@@ -1,10 +1,9 @@
 use crate::{cfg_attributes, Bindings};
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
-use syn::ext::IdentExt;
 use syn::{FnArg, Type};
 
-pub(super) fn emit_dummy(bindings: &mut Bindings<'_>, method: &syn::ImplItemFn) -> syn::Result<()> {
+pub(super) fn emit_dummy(bindings: &mut Bindings<'_>, method: &syn::ImplItemFn, member: &str) -> syn::Result<()> {
     let class = bindings.class;
     let owner = bindings.owner;
     let signature = &method.sig;
@@ -25,7 +24,6 @@ pub(super) fn emit_dummy(bindings: &mut Bindings<'_>, method: &syn::ImplItemFn) 
     }
 
     let method_name = &signature.ident;
-    let member = method_name.unraw().to_string();
     let prefix = format_ident!("__UNCHAINED_EXEC_{}_{}", class, method_name);
     let resolver = format_ident!("{}_RESOLVER", prefix);
     let binding = format_ident!("{}_BINDING", prefix);

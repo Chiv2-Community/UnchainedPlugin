@@ -74,26 +74,22 @@ Hidden native return storage is not a reflected argument.
 This is candidate discovery, not ABI verification: independently inspect each
 declaration's thunk and native target before use.
 
-Indirect calls, external/tail branches, invalid instructions, missing unwind
+Unsupported indirect calls, external/tail branches, invalid instructions, missing unwind
 entries, and unsupported parameter handling fail closed. No-argument thunks
 also reject helpers or branches before Code advancement, frame-register replacement,
 branches before the native call, and contradictory frame-step calls.
 Inlined bodies and shipping-folded leaf stubs are unsupported.
 There is **no fallback to the exec thunk**, whose ABI is different.
-Generalized VM argument marshalling and interface/vtable recovery are not included.
-For a context-object virtual call, use `#[kismet_virtual]` to discover
-the slot from the reflected thunk. The post-engine binding pass shares one PatternSleuth
-evaluation across the selected bindings. It looks up their live `UFunction`s,
-then scans each distinct exec thunk once, scoping `vtable_calls()` to its PE root.
-The validator and implementation bindings read the same ordered slots. Ordinary discovery requires exactly one call
-through the primary vtable of the instance passed to the thunk. For validated RPCs use
-`#[rpc(with_validation = true)]` below.
 
-For independently verified context-object virtual calls, `#[kismet_virtual(0x…)]` declares
-the primary-vtable byte offset. The resolver checks the stepped thunk's call
-operand and reads the concrete entry from the class default object. An RPC
-method ending in `_Implementation` uses the reflected name without that suffix.
-For interface subobjects, verify which subobject pointer the call uses.
+Ordinary methods with `self` need no dispatch annotation. If the first call
+after argument handling is indirect, it must be the only call through the
+entry object's primary vtable, at that exact instruction. Kismet reads the
+concrete slot from the class default object. Static declarations require a
+direct call. Interface subobjects are unsupported.
+
+The post-engine pass batches virtual and RPC discovery, scanning each distinct
+receiver thunk once. A standalone instance method named `Name_Implementation`
+binds the receiver of reflected `Name` without generating a sender.
 
 ### RPC declarations
 
@@ -114,8 +110,7 @@ cache and the Windows x64 UHT dispatch sequence to find its native entry during 
 initialization. Missing or ambiguous senders fail discovery. Calling `_Implementation` directly executes the body locally.
 Binding checks native instance/network flags, void
 return and argument count. The unsafe declaration supplies the native argument
-types; the generated native methods reuse them verbatim. RPCs without validation can also use
-`#[kismet_virtual(offset)]` to select an independently verified slot.
+types; the generated native methods reuse them verbatim.
 
 Use `#[rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
 This also generates `Name_Validate` with the native implementation’s arguments
