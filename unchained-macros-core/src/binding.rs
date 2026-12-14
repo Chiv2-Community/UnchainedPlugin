@@ -103,6 +103,10 @@ impl<R: crate::AddressResolver> FunctionBinding<R> {
         self.resolver.name
     }
 
+    pub fn format_error(&self, cause: impl std::fmt::Display) -> String {
+        format!("Binding {} ({}): {cause}", self.name(), self.resolver_name())
+    }
+
     pub fn supports(&self, selector: R::Selector) -> bool {
         self.resolver.supports(selector)
     }
@@ -229,16 +233,14 @@ pub unsafe fn initialize_selected_bindings<R: crate::AddressResolver>(
     let mut resolved = Vec::new();
 
     for binding in bindings {
-        let address = unsafe { binding.resolver.implementation.resolve(context) }
-            .map_err(|error| format!("Binding {} ({}): {error}", binding.name(), binding.resolver_name()))?;
+        let address =
+            unsafe { binding.resolver.implementation.resolve(context) }.map_err(|error| binding.format_error(error))?;
 
         resolved.push((binding, address));
     }
 
     for (binding, address) in resolved {
-        unsafe {
-            binding.initialize_address(address)?;
-        }
+        unsafe { binding.initialize_address(address) }.map_err(|error| binding.format_error(error))?;
     }
 
     Ok(())

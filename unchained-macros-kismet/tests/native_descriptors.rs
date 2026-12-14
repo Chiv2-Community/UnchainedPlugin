@@ -77,6 +77,10 @@ fn reflection_descriptors_preserve_names_backend_signatures_and_lifetimes() {
         .map(|resolver| resolver.name)
         .collect();
 
+    for method in ["IsDedicatedServer", "IsServer", "IsStandalone"] {
+        let exec = format!("UKismetSystemLibrary__exec{method}");
+        assert!(names.contains(&exec.as_str()), "missing resolver {exec}");
+    }
     assert_eq!(names.iter().filter(|name| name.contains("__exec")).count(), 9);
     names.retain(|name| !name.contains("__exec"));
     names.sort_unstable();

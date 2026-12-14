@@ -1,17 +1,20 @@
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
+use syn::ext::IdentExt;
+use syn::parse::{ParseStream, Parser};
 use syn::{Ident, ImplItem, ImplItemFn, ItemImpl, LitStr, Type};
 
 mod exec_bindings;
-mod rpc;
+mod method_attributes;
+use method_attributes::MethodAttributes;
 
 /// Bind native C++ methods by reflected class path through the host's Kismet backend.
 /// Native methods resolve C++ bodies; `#[dummy]` methods observe exec entry only.
 #[proc_macro_attribute]
 pub fn kismet_runtime_bindings(args: TokenStream, item: TokenStream) -> TokenStream {
     expand(args.into(), item.into())
-        .unwrap_or_else(|error| error.to_compile_error())
+        .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
 
@@ -21,33 +24,28 @@ fn cfg_attributes(attributes: &[syn::Attribute]) -> impl Iterator<Item = &syn::A
         .filter(|attribute| attribute.path().is_ident("cfg") || attribute.path().is_ident("cfg_attr"))
 }
 
-fn class_path(args: Tokens) -> syn::Result<(syn::LitStr, Tokens)> {
-    use syn::parse::Parser;
-    let (owner, key) = (|input: syn::parse::ParseStream| {
-        let owner: syn::LitStr = input.parse()?;
-        let key = if input.is_empty() {
-            None
-        } else {
-            input.parse::<syn::Token![,]>()?;
-            Some(input.parse::<syn::Path>()?)
-        };
-        Ok((owner, key))
-    })
-    .parse2(args)?;
-
-    if !owner.value().starts_with("/Script/") || !owner.value().contains('.') || owner.value().contains('\0') {
+fn class_path(input: ParseStream) -> syn::Result<(LitStr, Tokens)> {
+    let owner: LitStr = input.parse()?;
+    let path = owner.value();
+    if !path.starts_with("/Script/") || !path.contains('.') || path.contains('\0') {
         return Err(syn::Error::new_spanned(
             owner,
             "expected a /Script/Package.Class path without NUL",
         ));
     }
 
-    let filter = key.map_or_else(|| quote!(None), |key| quote!(Some(|selector| selector == #key)));
+    let filter = if input.is_empty() {
+        quote!(None)
+    } else {
+        input.parse::<syn::Token![,]>()?;
+        let key: syn::Path = input.parse()?;
+        quote!(Some(|selector| selector == #key))
+    };
     Ok((owner, filter))
 }
 
 fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
-    let (owner, filter) = class_path(args)?;
+    let (owner, filter) = class_path.parse2(args)?;
 
     let mut implementation: ItemImpl = syn::parse2(item)?;
 
@@ -60,14 +58,14 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
 
     let class = &ty.path.segments.last().unwrap().ident;
 
-    let implementation_cfg: Vec<_> = cfg_attributes(&implementation.attrs).cloned().collect();
+    let implementation_cfg = cfg_attributes(&implementation.attrs);
 
     let mut bindings = Bindings {
         class,
         owner: &owner,
         filter: &filter,
         items: Vec::new(),
-        declarations: Vec::new(),
+        declarations: Tokens::new(),
     };
     for item in std::mem::take(&mut implementation.items) {
         match item {
@@ -81,40 +79,11 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
     Ok(quote! {
         #(#implementation_cfg)*
         const _: () = {
-            #(#declarations)*
+            #declarations
             #[::unchained_macros_core::runtime_bindings]
             #implementation
         };
     })
-}
-
-enum Dispatch {
-    Direct,
-    Discover,
-    VtableOffset(syn::LitInt),
-}
-
-impl Dispatch {
-    fn take(method: &mut ImplItemFn, rpc: bool) -> syn::Result<Self> {
-        let Some(index) = method.attrs.iter().position(|a| a.path().is_ident("kismet_virtual")) else {
-            return Ok(if rpc { Self::Discover } else { Self::Direct });
-        };
-        let attr = method.attrs.remove(index);
-        if matches!(attr.meta, syn::Meta::Path(_)) {
-            Ok(Self::Discover)
-        } else {
-            attr.parse_args().map(Self::VtableOffset)
-        }
-    }
-
-    fn resolver(&self, owner: &LitStr, member: &str) -> Tokens {
-        let resolver = quote!(::unchained_macros_kismet::KismetReflectionResolver);
-        match self {
-            Self::Direct => quote!(#resolver::new(#owner, #member)),
-            Self::Discover => quote!(unsafe { #resolver::discover_virtual(#owner, #member) }),
-            Self::VtableOffset(offset) => quote!(unsafe { #resolver::virtual_slot(#owner, #member, #offset) }),
-        }
-    }
 }
 
 fn return_value(output: &syn::ReturnType) -> Option<&Type> {
@@ -125,106 +94,114 @@ fn return_value(output: &syn::ReturnType) -> Option<&Type> {
     }
 }
 
-fn reflected_signature(sig: &syn::Signature, rpc: Option<&rpc::Rpc>) -> syn::Result<Tokens> {
-    let receiver = sig.receiver();
-    let is_static = receiver.is_none();
-    let arity = sig.inputs.len() - usize::from(receiver.is_some());
-    let result = return_value(&sig.output);
-    let returns_value = result.is_some();
-    if let Some(rpc) = rpc {
-        // Core checks that native receivers point to Self. RPCs specifically require *mut Self.
-        let mutable_pointer = receiver.is_some_and(|r| matches!(r.ty.as_ref(), Type::Ptr(p) if p.mutability.is_some()));
-        if !mutable_pointer || returns_value {
-            return Err(syn::Error::new_spanned(
-                sig,
-                "expected a void instance RPC with self: *mut Self",
-            ));
-        }
-        let validated = rpc.with_validation;
-        return Ok(quote!(.with_rpc(#arity, #validated)));
-    }
-    // Native declarations can expose hidden return storage as the first argument and return its address.
+fn ordinary_signature(sig: &syn::Signature) -> Tokens {
+    let is_static = sig.receiver().is_none();
+    let arity = sig.inputs.len() - usize::from(!is_static);
+    let returns_value = return_value(&sig.output).is_some();
+    let minimum = arity - usize::from(may_have_return_storage(sig));
+    quote!(.with_signature(#is_static, #minimum..=#arity, #returns_value))
+}
+
+// A hidden return buffer precedes the reflected arguments and is returned by address.
+fn may_have_return_storage(sig: &syn::Signature) -> bool {
     let first = sig.inputs.iter().find_map(|arg| match arg {
         syn::FnArg::Typed(arg) => Some(arg.ty.as_ref()),
         _ => None,
     });
-    let writable_storage = matches!(first, Some(syn::Type::Ptr(p)) if p.mutability.is_some())
-        || matches!(first, Some(syn::Type::Reference(r)) if r.mutability.is_some());
-    let storage_return = writable_storage && matches!(result, Some(syn::Type::Ptr(_) | syn::Type::Reference(_)));
-    let minimum = arity - usize::from(storage_return);
-    Ok(quote!(.with_signature(#is_static, #minimum..=#arity, #returns_value)))
+    let storage = match first {
+        Some(Type::Ptr(p)) if matches!(p.mutability, syn::PointerMutability::Mut(_)) => Some(&p.elem),
+        Some(Type::Reference(r)) if r.mutability.is_some() => Some(&r.elem),
+        _ => None,
+    };
+    match return_value(&sig.output) {
+        Some(Type::Ptr(p)) => storage == Some(&p.elem),
+        Some(Type::Reference(r)) => storage == Some(&r.elem),
+        _ => false,
+    }
+}
+
+fn rpc_arity(sig: &syn::Signature) -> syn::Result<usize> {
+    // Core checks that `self` points to the implementing type; RPCs specifically require a mutable pointer.
+    let mutable_pointer = match sig.receiver().map(|receiver| &receiver.kind) {
+        Some(syn::ReceiverKind::Typed(_, ty)) => matches!(
+            ty.as_ref(),
+            Type::Ptr(syn::TypePtr {
+                mutability: syn::PointerMutability::Mut(_),
+                ..
+            })
+        ),
+        _ => false,
+    };
+    if !mutable_pointer || return_value(&sig.output).is_some() {
+        return Err(syn::Error::new_spanned(
+            sig,
+            "expected a void instance RPC with self: *mut Self",
+        ));
+    }
+    Ok(sig.inputs.len() - 1)
 }
 
 struct Bindings<'a> {
     class: &'a Ident,
     owner: &'a LitStr,
     filter: &'a Tokens,
-    declarations: Vec<Tokens>,
+    declarations: Tokens,
     items: Vec<ImplItem>,
 }
 
 impl Bindings<'_> {
     fn expand_method(&mut self, mut method: ImplItemFn) -> syn::Result<()> {
-        if method.attrs.iter().any(|attr| {
-            attr.path()
-                .segments
-                .last()
-                .is_some_and(|s| s.ident == "bind_resolved_func")
-        }) {
-            return Err(syn::Error::new_spanned(
-                method,
-                "Kismet methods cannot also declare an address binding",
-            ));
+        let MethodAttributes { rpc, dummy } = MethodAttributes::take(&mut method)?;
+        let name = method.sig.ident.unraw().to_string();
+        if dummy {
+            self.emit_exec(&method, &name, &Tokens::new());
+            return exec_bindings::emit_dummy(self, &method, &name);
         }
-        let rpc = rpc::Rpc::take(&mut method)?;
-        let dispatch = Dispatch::take(&mut method, rpc.is_some())?;
-        let name = method.sig.ident.to_string();
-        let member = match dispatch {
-            Dispatch::Direct => &name,
-            _ => name.strip_suffix("_Implementation").unwrap_or(&name),
-        };
-        if rpc.is_some() {
-            method.sig.ident = format_ident!("{}_Implementation", method.sig.ident);
-        }
-        let dummy = method.attrs.iter().any(|attr| attr.path().is_ident("dummy"));
-        let check = if dummy {
-            // Dummy declarations describe VM parameters, not the native receiver or ABI.
-            Tokens::new()
+        let owner = self.owner;
+        let instance = method.sig.receiver().is_some();
+        let member = if instance {
+            name.strip_suffix("_Implementation").unwrap_or(&name)
         } else {
-            reflected_signature(&method.sig, rpc.as_ref())?
+            &name
+        };
+        let resolver = quote!(::unchained_macros_kismet::KismetReflectionResolver);
+        let check;
+        let constructor = if let Some(rpc) = rpc {
+            let arity = rpc_arity(&method.sig)?;
+            let validated = rpc.with_validation.is_some_and(|value| value.value);
+            check = quote!(.with_rpc(#arity, #validated));
+            self.emit_binding(
+                method.clone(),
+                quote!(unsafe { #resolver::rpc_sender(#owner, #member, #arity, #validated) }),
+            );
+            let root = &method.sig.ident;
+            let span = proc_macro2::Span::mixed_site().located_at(root.span());
+            method.sig.ident = format_ident!("{}_Implementation", root, span = span);
+            if validated {
+                let mut validator = method.clone();
+                validator.sig.ident = format_ident!("{member}_Validate", span = span);
+                validator.sig.output = syn::parse_quote!(-> bool);
+                let constructor = quote!(unsafe {
+                    #resolver::rpc_validator(#owner, #member, #arity)
+                });
+                self.emit_binding(validator, constructor);
+            }
+            quote!(unsafe { #resolver::discover_virtual(#owner, #member) })
+        } else {
+            check = ordinary_signature(&method.sig);
+            if instance {
+                quote!(#resolver::instance(#owner, #member))
+            } else {
+                quote!(#resolver::new(#owner, #member))
+            }
         };
         self.emit_exec(&method, member, &check);
-        if dummy {
-            let (metadata, helpers) = exec_bindings::expand_method(self.owner, self.filter, self.class, &method)?;
-            self.items.extend(metadata);
-            self.declarations.push(helpers);
-        } else if rpc.is_some_and(|rpc| rpc.with_validation) {
-            if matches!(dispatch, Dispatch::VtableOffset(_)) {
-                return Err(syn::Error::new_spanned(
-                    method,
-                    "validated RPCs discover both slots; omit the explicit slot",
-                ));
-            }
-            self.emit_validated_rpc(method, member, &check);
-        } else {
-            self.emit_binding(method, dispatch.resolver(self.owner, member), &check);
-        }
+        self.emit_binding(method, quote!((#constructor)#check));
         Ok(())
     }
 
-    fn emit_validated_rpc(&mut self, method: ImplItemFn, member: &str, check: &Tokens) {
-        let mut validator = method.clone();
-        validator.sig.ident = format_ident!("{member}_Validate");
-        validator.sig.output = syn::parse_quote!(-> bool);
-        let owner = self.owner;
-        for (method, is_validator) in [(method, false), (validator, true)] {
-            let constructor = quote!(unsafe { ::unchained_macros_kismet::KismetReflectionResolver::validated_rpc(#owner, #member, #is_validator) });
-            self.emit_binding(method, constructor, check);
-        }
-    }
-
     fn emit_exec(&mut self, method: &ImplItemFn, member: &str, check: &Tokens) {
-        let exec = format_ident!("exec{}", member);
+        let exec = format_ident!("exec{}", member, span = method.sig.ident.span());
         let owner = self.owner;
         let vis = &method.vis;
         let guards = cfg_attributes(&method.attrs);
@@ -237,31 +214,46 @@ impl Bindings<'_> {
         };
         self.emit_binding(
             wrapper,
-            quote!(::unchained_macros_kismet::KismetReflectionResolver::exec(#owner, #member)),
-            check,
+            quote!(::unchained_macros_kismet::KismetReflectionResolver::exec(#owner, #member)#check),
         );
     }
 
-    fn emit_binding(&mut self, mut method: ImplItemFn, constructor: Tokens, check: &Tokens) {
-        let resolver = format_ident!("__UNCHAINED_KISMET_RESOLVER_{}", method.sig.ident);
+    fn emit_binding(&mut self, mut method: ImplItemFn, constructor: Tokens) {
+        let resolver = format_ident!(
+            "__UNCHAINED_KISMET_RESOLVER_{}",
+            method.sig.ident,
+            span = proc_macro2::Span::mixed_site()
+        );
         let name = &method.sig.ident;
         let key = format!("{}__{name}", self.class);
+        let backend = quote!(::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>);
+        self.emit_resolver(&method, &resolver, &key, &backend, constructor);
+        method
+            .attrs
+            .push(syn::parse_quote!(#[bind_resolved_func(#backend, &#resolver)]));
+        self.items.push(ImplItem::Fn(method));
+    }
+
+    fn emit_resolver(
+        &mut self,
+        method: &ImplItemFn,
+        resolver: &Ident,
+        key: &str,
+        backend: &Tokens,
+        constructor: Tokens,
+    ) {
         let filter = self.filter;
         let guards = cfg_attributes(&method.attrs);
-        self.declarations.push(quote! {
+        self.declarations.extend(quote! {
             #(#guards)*
             #[allow(non_upper_case_globals)]
-            static #resolver: ::unchained_macros_core::Resolver<::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>> = {
+            static #resolver: ::unchained_macros_core::Resolver<#backend> = {
                 ::unchained_macros_core::__private::inventory::submit! {
                     &#resolver as &dyn ::unchained_macros_core::__private::ResolverInfo
                 }
-                ::unchained_macros_core::Resolver { name: #key, filter: #filter, implementation: (#constructor)#check }
+                ::unchained_macros_core::Resolver { name: #key, filter: #filter, implementation: #constructor }
             };
         });
-        method.attrs.push(syn::parse_quote!(#[bind_resolved_func(
-            ::unchained_macros_kismet::KismetReflectionResolver<crate::BindingSelector>, &#resolver
-        )]));
-        self.items.push(ImplItem::Fn(method));
     }
 }
 
@@ -271,12 +263,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn explicit_return_storage_does_not_require_a_reflected_argument() {
-        let sig = syn::parse_quote!(unsafe fn Name(self: *const Self, output: &mut FString) -> &mut FString);
-        assert_eq!(
-            reflected_signature(&sig, None).unwrap().to_string(),
-            quote!(.with_signature(false, 0usize..=1usize, true)).to_string()
-        );
+    fn return_storage_requires_a_writable_first_argument_matching_the_result() {
+        assert!(may_have_return_storage(
+            &syn::parse_quote!(unsafe fn name(self: *const Self, output: &mut String) -> &mut String)
+        ));
+        assert!(may_have_return_storage(
+            &syn::parse_quote!(unsafe fn load(output: *mut Item, index: u32) -> *mut Item)
+        ));
+        assert!(!may_have_return_storage(
+            &syn::parse_quote!(unsafe fn find(context: *mut World) -> *mut Item)
+        ));
+        assert!(!may_have_return_storage(
+            &syn::parse_quote!(unsafe fn identity(value: &Item) -> &Item)
+        ));
     }
 
     #[test]
@@ -286,18 +285,39 @@ mod tests {
             syn::parse_quote!(unsafe fn Message(self: *const Self)),
             syn::parse_quote!(unsafe fn Message(self: *mut Self) -> bool),
         ] {
-            assert!(reflected_signature(&signature, None).is_ok());
-            assert!(reflected_signature(&signature, Some(&rpc::Rpc { with_validation: false })).is_err());
+            assert!(rpc_arity(&signature).is_err());
         }
     }
 
     #[test]
-    fn validation_is_optional_and_emits_one_native_bool_method() {
+    fn reflected_names_omit_raw_identifier_prefixes_and_implementation_suffixes() {
+        let output = expand(
+            quote!("/Script/Fixture.Controller"),
+            quote! {
+                impl Controller {
+                    #[rpc]
+                    unsafe fn r#type(self: *mut Self) {}
+                    #[dummy]
+                    unsafe fn r#match() {}
+                    unsafe fn Message_Implementation(self: *mut Self, id: u64) {}
+                }
+            },
+        )
+        .unwrap()
+        .to_string();
+        assert!(output.contains("rpc_sender (\"/Script/Fixture.Controller\" , \"type\""));
+        assert!(output.contains("KismetExecResolver :: new (\"/Script/Fixture.Controller\" , \"match\""));
+        assert!(output.contains("instance (\"/Script/Fixture.Controller\" , \"Message\")"));
+        assert!(output.contains("fn execMessage "));
+    }
+
+    #[test]
+    fn rpc_emits_exec_implementation_and_optional_validator() {
         for (attribute, enabled) in [
-            (quote!(#[kismet_rpc]), false),
-            (quote!(#[kismet_rpc()]), false),
-            (quote!(#[kismet_rpc(with_validation = false)]), false),
-            (quote!(#[kismet_rpc(with_validation = true)]), true),
+            (quote!(#[rpc]), false),
+            (quote!(#[rpc()]), false),
+            (quote!(#[rpc(with_validation = false)]), false),
+            (quote!(#[rpc(with_validation = true)]), true),
         ] {
             let expanded = expand(
                 quote!("/Script/Game.Controller"),
@@ -305,157 +325,55 @@ mod tests {
                     impl Controller { #attribute unsafe fn Message(self: *mut Self, text: *const FString) {} }
                 },
             )
-            .unwrap()
-            .to_string();
+            .unwrap();
+            let expanded = expanded.to_string();
+            assert_eq!(expanded.matches("discover_virtual").count(), 1);
+            assert_eq!(expanded.matches("with_rpc").count(), 2);
             assert_eq!(
-                expanded.contains("fn Message_Validate (self : * mut Self , text : * const FString) -> bool"),
+                expanded.contains("rpc_validator (\"/Script/Game.Controller\" , \"Message\" , 1usize)"),
                 enabled
             );
+            assert_eq!(expanded.contains("fn Message_Validate "), enabled);
             assert_eq!(expanded.matches("fn execMessage ").count(), 1);
             assert!(!expanded.contains("execMessage_Validate"));
         }
     }
 
     #[test]
-    fn rpc_emits_only_vm_and_native_bindings() {
-        let result = expand(
-            quote!("/Script/Game.Controller"),
-            quote! {
-                impl Controller {
-                    #[kismet_rpc]
-                    unsafe fn Message(self: *mut Self, text: *const FString, count: i32) {}
-                }
-            },
-        )
-        .unwrap();
-        syn::parse2::<syn::File>(result.clone()).unwrap();
-        let text = result.to_string();
-        assert!(!text.contains("fn Message ("));
-        assert!(text.contains("fn Message_Implementation (self : * mut Self , text : * const FString"));
-        assert!(text.contains("fn execMessage "));
-        assert_eq!(text.matches("with_rpc").count(), 2);
-    }
-
-    #[test]
-    fn bare_virtual_uses_the_registered_rpc_name_without_a_slot_literal() {
-        let result = expand(
-            quote!("/Script/Game.Controller"),
-            quote! {
-                impl Controller {
-                    #[kismet_virtual]
-                    unsafe fn Message_Implementation(self: *mut Self, id: u64) {}
-                }
-            },
-        )
-        .unwrap()
-        .to_string();
-        assert!(result.contains("discover_virtual (\"/Script/Game.Controller\" , \"Message\")"));
-        assert!(result.contains("fn execMessage "));
-    }
-
-    #[test]
-    fn runtime_bindings_emit_typed_descriptors_not_resolver_declarations() {
-        let expanded = expand(
-            quote!("/Script/Engine.KismetSystemLibrary"),
-            quote! {
-                #[cfg(feature = "fixture")]
-                impl UKismetSystemLibrary {
-                    #[cfg(any())]
-                    pub(crate) unsafe fn IsDedicatedServer(value: *const ()) -> bool {}
-                    pub unsafe fn IsServer(value: *const ()) -> bool {}
-                    unsafe fn IsStandalone(value: *const ()) -> bool {}
-                }
-            },
-        )
-        .unwrap();
-
-        syn::parse2::<syn::File>(expanded.clone()).unwrap();
-
-        let text = expanded.to_string();
-
-        for method in ["IsDedicatedServer", "IsServer", "IsStandalone"] {
-            assert!(text.contains(&format!("\"UKismetSystemLibrary__{method}\"")));
-
-            assert!(text.contains(&format!("\"UKismetSystemLibrary__exec{method}\"")));
-        }
-
-        assert_eq!(text.matches("bind_resolved_func").count(), 6);
-
-        assert_eq!(
-            text.matches("as & dyn :: unchained_macros_core :: __private :: ResolverInfo")
-                .count(),
-            6
-        );
-
-        assert!(!text.contains("struct "));
-
-        assert!(!text.contains("ResolverDeclaration"));
-
-        assert!(!text.contains("doc (hidden)"));
-
-        // The method and its resolver carry the guard; the inventory entry lives inside the resolver.
-        assert_eq!(text.matches("cfg (any ())").count(), 4);
-
-        assert!(text.contains("pub (crate) unsafe fn IsDedicatedServer"));
-
-        assert!(text.contains("cfg (feature = \"fixture\")"));
-    }
-
-    #[test]
     fn runtime_bindings_reject_a_second_address_source() {
-        assert!(expand(
-            quote!("/Script/Fixture.Native"),
-            quote! {
-                impl Native {
-                    #[bind_resolved_func(Backend, &DESCRIPTOR)]
-                    unsafe fn call() {}
-                }
-            }
-        )
-        .is_err());
-
-        assert!(expand(
-            quote!("/Script/Fixture.Native"),
-            quote! {
-                impl Native {
-                    #[dummy]
-                    #[bind_resolved_func(Backend, &DESCRIPTOR)]
-                    unsafe fn call() {}
-                }
-            }
-        )
-        .is_err());
+        for marker in [quote!(), quote!(#[dummy])] {
+            let error = expand(
+                quote!("/Script/Fixture.Native"),
+                quote! {
+                    impl Native {
+                        #marker
+                        #[bind_resolved_func(Backend, &DESCRIPTOR)]
+                        unsafe fn call() {}
+                    }
+                },
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("cannot also declare an address binding"));
+        }
     }
 
     #[test]
-    fn mixed_impl_preserves_constants_visibility_and_native_lifetimes() {
+    fn generated_methods_and_dummy_markers_preserve_visibility() {
         let output = expand(
             quote!("/Script/Fixture.Native"),
             quote! {
                 impl Native {
-                    pub(crate) const AUTHORED: u32 = 42;
-                    pub unsafe fn Call<'a>(&'a self) -> &'a Self {}
+                    pub unsafe fn Call() {}
                     #[dummy]
                     pub(crate) unsafe fn Observe(value: bool) {}
                 }
             },
         )
-        .unwrap();
-
-        syn::parse2::<syn::File>(output.clone()).unwrap();
-
-        let text = output.to_string();
-
-        assert_eq!(text.matches("runtime_bindings").count(), 1);
-
-        assert_eq!(text.matches("KismetReflectionResolver :: new").count(), 1);
-
-        assert_eq!(text.matches("KismetExecResolver :: new").count(), 1);
-
-        assert!(text.contains("pub (crate) const AUTHORED"));
-
-        assert!(text.contains("pub (crate) const Observe"));
-
-        assert!(text.contains("pub unsafe fn Call < 'a > (& 'a self) -> & 'a Self"));
+        .unwrap()
+        .to_string();
+        assert!(output.contains("pub unsafe fn Call "));
+        assert!(output.contains("pub unsafe fn execCall "));
+        assert!(output.contains("pub (crate) const Observe "));
+        assert!(output.contains("pub (crate) unsafe fn execObserve "));
     }
 }

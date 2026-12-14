@@ -59,13 +59,15 @@ hooks after its bindings and aliases are published. See the plugin’s
 
 ## Decoder limits
 
-Before decoding, the library checks native status and the exec pointer. Generated native
-bindings also check the receiver, argument count and presence of a return value against
-the source declaration. RPC bindings additionally check network direction and validation flags. A return
+Before decoding, generated native bindings check native status, the exec pointer,
+static versus instance dispatch, argument count and presence of a return value.
+A writable first argument pointing to the returned type can represent hidden
+return storage. RPCs require a void instance method and also check network
+direction and the validation flag. A return
 parameter is excluded from the argument count. The reflection adapter cannot
 override the decoded native address.
 
-`native_body(thunk, module_base, frame_step, frame_step_explicit, parameters)` is Windows x64 only.
+`ExecEnvironment::decode_direct_call_target(thunk, parameters)` is Windows x64 only.
 It uses unwind metadata to bound the thunk and checks executable mappings.
 `ExecThunkParameters::Stepped` discovers the first direct call after the last
 recognized frame-step call. For functions with no non-return parameters,
@@ -75,26 +77,22 @@ Hidden native return storage is not a reflected argument.
 This is candidate discovery, not ABI verification: independently inspect each
 declaration's thunk and native target before use.
 
-Indirect calls, external/tail branches, invalid instructions, missing unwind
+Unsupported indirect calls, external/tail branches, invalid instructions, missing unwind
 entries, and unsupported parameter handling fail closed. No-argument thunks
 also reject helpers or branches before Code advancement, frame-register replacement,
 branches before the native call, and contradictory frame-step calls.
 Inlined bodies and shipping-folded leaf stubs are unsupported.
 There is **no fallback to the exec thunk**, whose ABI is different.
-Generalized VM argument marshalling and interface/vtable recovery are not included.
-For a context-object virtual call, use `#[kismet_virtual]` to discover
-the slot from the reflected thunk. The post-engine binding pass shares one PatternSleuth
-evaluation across the selected bindings. It looks up their live `UFunction`s,
-then scans each distinct exec thunk once, scoping `vtable_calls()` to its PE root.
-The validator and implementation bindings read the same ordered slots. Ordinary discovery requires exactly one call
-through the primary vtable of the entry receiver. For validated RPCs use
-`#[kismet_rpc(with_validation = true)]` below.
 
-For independently verified context-object virtual calls, `#[kismet_virtual(0x…)]` declares
-the primary-vtable byte offset. The resolver checks the stepped thunk's call
-operand and reads the concrete entry from the class default object. An RPC
-method ending in `_Implementation` uses the reflected name without that suffix.
-Interface subobjects require a separately verified receiver.
+Ordinary methods with `self` need no dispatch annotation. If the first call
+after argument handling is indirect, it must be the only call through the
+entry object's primary vtable, at that exact instruction. Kismet reads the
+concrete slot from the class default object. Static declarations require a
+direct call. Interface subobjects are unsupported.
+
+The post-engine pass batches virtual and RPC discovery, scanning each distinct
+receiver thunk once. A standalone instance method named `Name_Implementation`
+binds the receiver of reflected `Name` without generating a sender.
 
 ### RPC declarations
 
@@ -103,25 +101,32 @@ Declare a native instance RPC once, using its registered name:
 ```rust,ignore
 #[kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
 impl ATBLPlayerController {
-    #[kismet_rpc]
+    #[rpc]
     pub unsafe fn ServerSetPlatformOSSUniqueId(self: *mut Self, id: *const FUniqueNetIdRepl) {}
 }
 ```
 
 This generates `execServerSetPlatformOSSUniqueId` (VM ABI) and
 `ServerSetPlatformOSSUniqueId_Implementation` (detourable native ABI).
-Call the game's native RPC wrapper to send; the macro leaves that name available
-for a separate binding. Binding checks native instance/network flags, void
+The root name binds the native sender that calls `ProcessEvent`. Kismet uses the registered name
+cache and the Windows x64 UHT dispatch sequence to find its native entry during post-engine
+initialization. Missing or ambiguous senders fail discovery. Calling `_Implementation` directly executes the body locally.
+Binding checks native instance/network flags, void
 return and argument count. The unsafe declaration supplies the native argument
-types; the generated native methods reuse them verbatim. RPCs without validation can also use
-`#[kismet_virtual(offset)]` to select an independently verified slot.
+types; the generated native methods reuse them verbatim.
 
-Use `#[kismet_rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
+Use `#[rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
 This also generates `Name_Validate` with the native implementation’s arguments
 and a `bool` return. The default is `false`; the setting must match the reflected
 `FUNC_NetValidate` flag in either direction. Discovery requires exactly two matching callsites with distinct
 slots. It uses the supported Unreal wrapper layout: the validator callsite appears
 first in address order, followed by the implementation. It does not decode the verdict test.
+The resolver binds each vtable entry as stored, including leaf functions and jump stubs.
+Entries must point into executable memory in the game module; they need no unwind record.
+
+For manually constructed resolvers, use `rpc_validator(owner, member, arity)` for
+`_Validate` and `discover_virtual(owner, member).with_rpc(arity, true)` for
+`_Implementation`. Both check the reflected RPC's void return and argument count.
 
 ## Dummy entry listeners
 

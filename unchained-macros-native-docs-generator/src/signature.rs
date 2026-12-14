@@ -28,11 +28,16 @@ impl BindingSignature {
         for argument in &signature.inputs {
             match argument {
                 FnArg::Receiver(receiver) => {
-                    let Parameter::Indirect { mutable, .. } = parameter(&receiver.ty, owner)? else {
-                        return None;
-                    };
-
-                    receiver_const = Some(!mutable);
+                    receiver_const = Some(match &receiver.kind {
+                        syn::ReceiverKind::Reference(_, _, mutable) => mutable.is_none(),
+                        syn::ReceiverKind::Typed(_, ty) => {
+                            let Parameter::Indirect { mutable, .. } = parameter(ty, owner)? else {
+                                return None;
+                            };
+                            !mutable
+                        }
+                        _ => return None,
+                    });
                 }
 
                 FnArg::Typed(argument) => {
@@ -45,7 +50,9 @@ impl BindingSignature {
                             return None;
                         };
 
-                        pointer.mutability?;
+                        if !matches!(pointer.mutability, syn::PointerMutability::Mut(_)) {
+                            return None;
+                        }
 
                         parameters.push(Parameter::IndirectValue(type_name(&pointer.elem, owner)?));
                     } else {
@@ -93,7 +100,7 @@ fn parameter(ty: &Type, owner: &str) -> Option<Parameter> {
     Some(match ty {
         Type::Ptr(pointer) => Parameter::Indirect {
             name: type_name(&pointer.elem, owner)?,
-            mutable: pointer.mutability.is_some(),
+            mutable: matches!(pointer.mutability, syn::PointerMutability::Mut(_)),
         },
 
         Type::Reference(reference) => Parameter::Indirect {
@@ -138,7 +145,7 @@ fn type_name(ty: &Type, owner: &str) -> Option<String> {
         Type::Ptr(pointer) => {
             let pointee = type_name(&pointer.elem, owner)?;
 
-            Some(if pointer.mutability.is_some() {
+            Some(if matches!(pointer.mutability, syn::PointerMutability::Mut(_)) {
                 format!("{pointee}*")
             } else if pointee.ends_with('*') {
                 format!("{pointee}const*")

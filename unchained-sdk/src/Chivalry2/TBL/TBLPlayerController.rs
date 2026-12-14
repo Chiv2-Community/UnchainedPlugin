@@ -120,6 +120,10 @@ impl ATBLPlayerController {
         BaseOnly: bool,
     ) -> *mut FOwnershipResponse {
     }
+
+    // The extra legacy player_state argument is not established by the native signature.
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ConditionalInitializeCustomizationOnServer)]
+    pub unsafe fn ConditionalInitializeCustomizationOnServer(self: *mut Self, player_state: *mut c_void) -> c_void {}
 }
 
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
@@ -138,22 +142,21 @@ impl ATBLPlayerController {
         CharacterSubclass: *mut TSubclassOfATBLCharacter,
     ) -> *mut FOwnershipResponse {
     }
-}
 
-#[unchained_macros_core::runtime_bindings]
-impl ATBLPlayerController {
-    // The extra legacy player_state argument is not established by the native signature.
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ConditionalInitializeCustomizationOnServer)]
-    pub unsafe fn ConditionalInitializeCustomizationOnServer(self: *mut Self, player_state: *mut c_void) -> c_void {}
-}
-
-#[unchained_macros_kismet::kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
-impl ATBLPlayerController {
     #[cfg(feature = "server_registration")]
-    #[kismet_rpc]
+    #[rpc]
     pub unsafe fn ServerSetPlatformOSSUniqueId(self: *mut Self, id: *const FUniqueNetIdRepl) {}
 
-    #[kismet_rpc]
+    /// Reliable server RPC: the server validates the client's autospawn request before applying it.
+    #[rpc(with_validation = true)]
+    pub unsafe fn ServerToggleAutospawn(self: *mut Self, enabled: bool, leave_current_wave: bool) {}
+
+    /// ## ClientReceiveChat
+    /// Sends a chat message from the server to this controller’s owning client.
+    ///
+    /// ## ClientReceiveChat_Implementation
+    /// Adds the message to the client's chat overlay.
+    #[rpc]
     pub unsafe fn ClientReceiveChat(
         self: *mut Self,
         sender: *mut ATBLPlayerState,
@@ -164,6 +167,6 @@ impl ATBLPlayerController {
     ) {
     }
 
-    #[kismet_rpc]
+    #[rpc]
     pub unsafe fn ClientReceiveLocalizedChat(self: *mut Self, message: *const FText, channel: u32) {}
 }
