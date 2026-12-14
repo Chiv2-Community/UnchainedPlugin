@@ -60,6 +60,13 @@ core::arch::global_asm!(
     .endm
     wrapper fixture_direct, ordinary
     wrapper fixture_virtual, dispatch, cleanup
+    .macro cleanup_loop
+    1:
+        cleanup
+        test eax, eax
+        jne 1b
+    .endm
+    wrapper fixture_interface, dispatch, cleanup_loop
     wrapper fixture_rpc, receive
     wrapper fixture_wrong_receiver, cleanup, dispatch
     .macro mark_called
@@ -84,6 +91,7 @@ unsafe extern "C" {
     fn fixture_step();
     fn fixture_direct();
     fn fixture_virtual();
+    fn fixture_interface();
     fn fixture_rpc();
     fn fixture_wrong_receiver();
     fn fixture_tail();
@@ -189,7 +197,8 @@ unsafe impl Reflection for ReflectionFixture {
                 ..metadata(fixture_rpc, 1, u16::MAX)
             },
             "dispatched" if self.first_dispatch.replace(false) => metadata(fixture_wrong_receiver, 2, 0),
-            "dispatched" | "query" => metadata(fixture_virtual, 2, 0),
+            "dispatched" => metadata(fixture_virtual, 2, 0),
+            "query" => metadata(fixture_interface, 2, 0),
             _ => unreachable!(),
         })
     }

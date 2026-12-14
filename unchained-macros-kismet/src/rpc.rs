@@ -32,15 +32,30 @@ pub(super) struct Receiver {
     pub slots: RpcSlots,
 }
 
+// The same thunk can serve an ordinary method and an interface with stricter path checks.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct ReceiverScan {
+    pub thunk: LiveThunkAddress,
+    pub interface_arguments: Option<u8>,
+}
+
 pub(super) async fn resolve_receiver_slots(
     ctx: &AsyncContext<'_>,
     ImageThunkAddress(thunk_address): ImageThunkAddress,
+    scan: ReceiverScan,
+    environment: crate::ExecEnvironment,
 ) -> Result<Receiver, String> {
-    // vtable_calls emits this function's callsites in instruction-address order.
-    let calls = BinaryMatcher::address(thunk_address)
+    let root = BinaryMatcher::address(thunk_address)
         .root_functions()
         .filter(|root| root.start == thunk_address)
-        .ensure_one()
+        .ensure_one();
+    if let Some(arguments) = scan.interface_arguments {
+        let entry = root.resolve(ctx).await.map_err(|error| error.to_string())?;
+        let call = environment.interface_call(ctx, &entry.value, scan.thunk, arguments)?;
+        return receiver_slots(scan.thunk.0 as u64, std::iter::once(&call));
+    }
+    // vtable_calls emits this function's callsites in instruction-address order.
+    let calls = root
         .vtable_calls()
         .resolve(ctx)
         .await

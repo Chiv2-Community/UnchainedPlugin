@@ -268,7 +268,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             BindingTarget::Native => unsafe { function.body(context.environment)? }.direct()?,
             BindingTarget::Instance => unsafe { context.instance_address(self.owner, function)? },
             BindingTarget::Discover(method) => {
-                let slots = context.receiver(thunk)?.slots;
+                let slots = context.receiver(thunk, None)?.slots;
                 let has_validator = self.signature.as_ref().and_then(|sig| sig.rpc_validation) == Some(true);
                 unsafe { context.virtual_method_address(self.owner, slots, method, has_validator)? }
             }
