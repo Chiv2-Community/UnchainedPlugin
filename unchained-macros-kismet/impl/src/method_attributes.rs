@@ -15,11 +15,12 @@ pub(super) enum MethodKind {
 }
 
 impl MethodKind {
-    pub fn take(method: &mut ImplItemFn, name: &str) -> syn::Result<Self> {
+    pub fn take(method: &mut ImplItemFn) -> syn::Result<Self> {
         let mut kind = Self::Native;
         for attr in std::mem::take(&mut method.attrs) {
             let path = attr.path();
             let next = if path.is_ident("rpc") {
+                let name = method.sig.ident.to_string();
                 if name.ends_with("_Implementation") || name.ends_with("_Validate") {
                     return Err(Error::new_spanned(
                         attr,

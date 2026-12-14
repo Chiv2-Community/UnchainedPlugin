@@ -1,4 +1,4 @@
-//! Ordinary instance declarations share one initialization pass for both forms of dispatch.
+//! Early RPC bindings and reflected instance dispatch share a controller.
 #![cfg(all(windows, target_arch = "x86_64"))]
 #![feature(arbitrary_self_types_pointers)]
 
@@ -11,16 +11,8 @@ use unchained_macros_kismet::{
 
 pub type BindingSelector = ();
 
-static SENDER: Resolver<Early> = Resolver {
-    name: "Sender",
-    implementation: Early(|| send as *const () as usize),
-    filter: None,
-};
-static EXEC: Resolver<Early> = Resolver {
-    name: "Exec",
-    implementation: Early(|| exec as *const () as usize),
-    filter: None,
-};
+static SENDER: Resolver<Early> = early("Sender", || send as *const () as usize);
+static EXEC: Resolver<Early> = early("Exec", || exec as *const () as usize);
 
 // Stepped wrappers have unwind records and the same step. Only the order of the
 // receiver call and unrelated cleanup distinguishes the two virtual cases.
@@ -104,6 +96,14 @@ struct Fixture {
 
 struct Early(fn() -> usize);
 
+const fn early(name: &'static str, address: fn() -> usize) -> Resolver<Early> {
+    Resolver {
+        name,
+        implementation: Early(address),
+        filter: None,
+    }
+}
+
 impl AddressResolver for Early {
     type Selector = ();
     type Context = ();
@@ -152,33 +152,24 @@ unsafe extern "C" fn indirect(_: *mut Fixture, value: u32) -> u32 {
 
 unsafe impl Reflection for ReflectionFixture {
     unsafe fn find_function(&self, _: &str, member: &str) -> Result<FunctionMetadata, String> {
-        let thunk = match member {
-            "ordinary" => fixture_direct,
-            "tail" => fixture_tail,
-            "notify" => fixture_rpc,
-            "dispatched" if self.first_dispatch.replace(false) => fixture_wrong_receiver,
-            "dispatched" => fixture_virtual,
-            _ => unreachable!(),
-        };
-        Ok(FunctionMetadata {
+        let metadata = |thunk: unsafe extern "C" fn(), num_parms, return_value_offset| FunctionMetadata {
             is_native: true,
             is_static: false,
-            network: if member == "notify" {
-                NetworkRole::Rpc { with_validation: false }
-            } else {
-                NetworkRole::Local
-            },
+            network: NetworkRole::Local,
             exec_thunk: LiveThunkAddress(thunk as *const () as usize),
-            num_parms: match member {
-                "tail" => 0,
-                "notify" => 1,
-                _ => 2,
+            num_parms,
+            return_value_offset,
+        };
+        Ok(match member {
+            "ordinary" => metadata(fixture_direct, 2, 0),
+            "tail" => metadata(fixture_tail, 0, u16::MAX),
+            "notify" => FunctionMetadata {
+                network: NetworkRole::Rpc { with_validation: false },
+                ..metadata(fixture_rpc, 1, u16::MAX)
             },
-            return_value_offset: if matches!(member, "tail" | "notify") {
-                u16::MAX
-            } else {
-                0
-            },
+            "dispatched" if self.first_dispatch.replace(false) => metadata(fixture_wrong_receiver, 2, 0),
+            "dispatched" => metadata(fixture_virtual, 2, 0),
+            _ => unreachable!(),
         })
     }
 
@@ -192,7 +183,7 @@ unsafe impl Reflection for ReflectionFixture {
 }
 
 #[test]
-fn instance_bindings_select_the_native_body_before_cleanup() {
+fn early_bindings_survive_reflection_retry_and_instance_dispatch() {
     let mut fixture = Fixture { was_called: false };
     let instance = &mut fixture as *mut Fixture;
     unsafe { initialize_bindings_for::<Early>(&(), ()).unwrap() };

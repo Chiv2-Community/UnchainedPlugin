@@ -76,42 +76,7 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         declarations: Tokens::new(),
         explicit: BTreeMap::new(),
     };
-    // Collect overrides before expanding any root, regardless of declaration order.
-    let mut methods = Vec::new();
-    for item in std::mem::take(&mut implementation.items) {
-        let ImplItem::Fn(mut method) = item else {
-            bindings.items.push(item);
-            continue;
-        };
-        let name = method.sig.ident.unraw().to_string();
-        let kind = MethodKind::take(&mut method, &name)?;
-        if method.attrs.iter().any(is_binding) {
-            if matches!(kind, MethodKind::ExecObserver) {
-                return Err(syn::Error::new_spanned(
-                    method,
-                    "#[dummy] cannot also declare an address binding",
-                ));
-            }
-            if bindings.explicit.insert(name.clone(), method.clone()).is_some() {
-                return Err(syn::Error::new_spanned(method.sig.ident, "duplicate explicit binding"));
-            }
-            if matches!(kind, MethodKind::Native) {
-                continue;
-            }
-            // Only the sender owns the root's resolver. Its siblings inherit the other attributes.
-            method.attrs.retain(|attr| !is_binding(attr));
-        }
-        methods.push((method, kind));
-    }
-    for (method, kind) in methods {
-        bindings.expand_method(method, kind)?;
-    }
-    if let Some(method) = bindings.explicit.values().next() {
-        return Err(syn::Error::new_spanned(
-            &method.sig.ident,
-            "Kismet methods cannot also declare an address binding unless overriding a generated method",
-        ));
-    }
+    bindings.expand_items(implementation.items)?;
     implementation.items = bindings.items;
     let declarations = bindings.declarations;
 
@@ -159,10 +124,51 @@ struct Bindings<'a> {
     filter: &'a Tokens,
     declarations: Tokens,
     items: Vec<ImplItem>,
-    explicit: BTreeMap<String, ImplItemFn>,
+    explicit: BTreeMap<Ident, ImplItemFn>,
 }
 
 impl Bindings<'_> {
+    fn expand_items(&mut self, items: Vec<ImplItem>) -> syn::Result<()> {
+        let mut roots = Vec::new();
+        for item in items {
+            let ImplItem::Fn(mut method) = item else {
+                self.items.push(item);
+                continue;
+            };
+            let kind = MethodKind::take(&mut method)?;
+            if !method.attrs.iter().any(is_binding) {
+                roots.push((method, kind));
+                continue;
+            }
+            let name = method.sig.ident.unraw();
+            if matches!(kind, MethodKind::ExecObserver) {
+                return Err(syn::Error::new_spanned(
+                    name,
+                    "#[dummy] cannot also declare an address binding",
+                ));
+            }
+            if !matches!(kind, MethodKind::Native) {
+                // The sender's resolver must not propagate to its siblings.
+                let mut root = method.clone();
+                root.attrs.retain(|attr| !is_binding(attr));
+                roots.push((root, kind));
+            }
+            if self.explicit.insert(name.clone(), method).is_some() {
+                return Err(syn::Error::new_spanned(name, "duplicate explicit binding"));
+            }
+        }
+        for (method, kind) in roots {
+            self.expand_method(method, kind)?;
+        }
+        if let Some(name) = self.explicit.keys().next() {
+            return Err(syn::Error::new_spanned(
+                name,
+                "explicit binding does not override a generated method",
+            ));
+        }
+        Ok(())
+    }
+
     fn expand_method(&mut self, mut method: ImplItemFn, kind: MethodKind) -> syn::Result<()> {
         let name = method.sig.ident.unraw().to_string();
         let owner = self.owner;
@@ -247,7 +253,7 @@ impl Bindings<'_> {
     }
 
     fn emit_binding(&mut self, mut method: ImplItemFn, constructor: Tokens) -> syn::Result<()> {
-        if let Some(explicit) = self.explicit.remove(&method.sig.ident.unraw().to_string()) {
+        if let Some(explicit) = self.explicit.remove(&method.sig.ident.unraw()) {
             if !cfg_attributes(&explicit.attrs).eq(cfg_attributes(&method.attrs)) {
                 return Err(syn::Error::new_spanned(
                     explicit.sig.ident,
@@ -394,16 +400,16 @@ mod tests {
         assert!(!expanded.contains("execMessage_Validate"));
     }
 
-    #[test_case(quote!(); "native")]
-    #[test_case(quote!(#[dummy]); "observer")]
-    fn runtime_bindings_reject_a_second_address_source(marker: Tokens) {
+    #[test_case(quote!(), "does not override"; "native")]
+    #[test_case(quote!(#[dummy]), "cannot also declare"; "observer")]
+    fn runtime_bindings_reject_a_second_address_source(marker: Tokens, diagnostic: &str) {
         let error = expand_controller(quote! {
             #marker
             #[bind_resolved_func(Backend, &DESCRIPTOR)]
             unsafe fn call() {}
         })
         .unwrap_err();
-        assert!(error.to_string().contains("cannot also declare an address binding"));
+        assert!(error.to_string().contains(diagnostic));
     }
 
     #[test_case(quote!(Message_Implementation(self: *mut Self)), "discover_virtual"; "implementation")]
