@@ -3,7 +3,7 @@ use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
 use syn::{FnArg, Type};
 
-pub(super) fn emit_dummy(bindings: &mut Bindings<'_>, method: &syn::ImplItemFn, member: &str) -> syn::Result<()> {
+pub(super) fn emit_observer(bindings: &mut Bindings<'_>, method: &syn::ImplItemFn, member: &str) -> syn::Result<()> {
     let class = bindings.class;
     let owner = bindings.owner;
     let signature = &method.sig;
@@ -76,7 +76,7 @@ pub(super) fn emit_dummy(bindings: &mut Bindings<'_>, method: &syn::ImplItemFn, 
     bindings.items.push(syn::parse_quote! {
         #(#attributes)*
         #[allow(non_upper_case_globals)]
-        #[doc = "Entry-only dummy observation marker. This is not a native-call binding."]
+        #[doc = "Observes exec entry with evaluated arguments. This is not a native-call binding."]
         #visibility const #method_name: () = ();
     });
     bindings.items.push(syn::parse_quote! {

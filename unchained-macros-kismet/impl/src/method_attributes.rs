@@ -9,7 +9,7 @@ struct RpcArgs {
 
 pub(super) enum MethodKind {
     Native,
-    Dummy,
+    ExecObserver,
     ValidatedRpc,
     UnvalidatedRpc,
 }
@@ -34,7 +34,7 @@ impl MethodKind {
                 }
             } else if path.is_ident("dummy") {
                 attr.meta.require_path_only()?;
-                Self::Dummy
+                Self::ExecObserver
             } else if path.segments.last().is_some_and(|s| s.ident == "bind_resolved_func") {
                 return Err(Error::new_spanned(
                     attr,
@@ -46,8 +46,8 @@ impl MethodKind {
             };
             kind = match (kind, next) {
                 (Self::Native, next) => next,
-                (Self::Dummy, Self::Dummy) => return Err(Error::new_spanned(attr, "duplicate #[dummy]")),
-                (Self::Dummy, _) | (_, Self::Dummy) => {
+                (Self::ExecObserver, Self::ExecObserver) => return Err(Error::new_spanned(attr, "duplicate #[dummy]")),
+                (Self::ExecObserver, _) | (_, Self::ExecObserver) => {
                     return Err(Error::new_spanned(attr, "#[dummy] cannot be combined with #[rpc]"))
                 }
                 _ => return Err(Error::new_spanned(attr, "duplicate #[rpc]")),

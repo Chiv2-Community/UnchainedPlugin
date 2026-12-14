@@ -129,9 +129,9 @@ impl Bindings<'_> {
             MethodKind::Native => None,
             MethodKind::ValidatedRpc => Some(true),
             MethodKind::UnvalidatedRpc => Some(false),
-            MethodKind::Dummy => {
+            MethodKind::ExecObserver => {
                 self.emit_exec(&method, &name, &Tokens::new());
-                return exec_bindings::emit_dummy(self, &method, &name);
+                return exec_bindings::emit_observer(self, &method, &name);
             }
         };
         let owner = self.owner;
