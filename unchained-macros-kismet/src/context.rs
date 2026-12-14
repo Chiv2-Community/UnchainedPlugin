@@ -181,15 +181,12 @@ impl KismetContext {
                 if receiver.call_offset != offset {
                     return Err("Native dispatch does not match the primary-vtable call".into());
                 }
-                let RpcSlots::RpcVTableOffset(slot) = receiver.slots else {
-                    return Err("Expected one primary-vtable call; use #[kismet_rpc(with_validation = true)] for a validated RPC".into());
-                };
-                unsafe { self.vtable_method_address(owner, slot) }
+                unsafe { self.virtual_method_address(owner, receiver.slots, VirtualMethod::Implementation, false) }
             }
         }
     }
 
-    fn receiver(&self, thunk: LiveThunkAddress) -> Result<rpc::Receiver, String> {
+    pub(super) fn receiver(&self, thunk: LiveThunkAddress) -> Result<rpc::Receiver, String> {
         self.receiver_slots.get(&thunk).cloned().ok_or_else(|| {
             format!(
                 "No prepared virtual slots at {:#x}; call initialize_reflected_bindings first",
@@ -198,15 +195,14 @@ impl KismetContext {
         })?
     }
 
-    /// Read the native method address from the instance's vtable slot discovered for this thunk.
+    /// Select a discovered slot and verify its concrete target on the class default object.
     pub(super) unsafe fn virtual_method_address(
         &self,
         owner: &str,
-        thunk: LiveThunkAddress,
+        slots: RpcSlots,
         method: VirtualMethod,
         with_validation: bool,
     ) -> Result<usize, String> {
-        let slots = self.receiver(thunk)?.slots;
         use RpcSlots::{RpcVTableOffset, ValidatedRpcVTableOffsets};
         let slot = match (slots, with_validation, method) {
             (RpcVTableOffset(offset), false, VirtualMethod::Implementation) => offset,
@@ -219,11 +215,6 @@ impl KismetContext {
                 return Err("Expected one call through the instance's primary vtable, found two. For a validated RPC, use #[kismet_rpc(with_validation = true)].".into());
             }
         };
-        unsafe { self.vtable_method_address(owner, slot) }
-    }
-
-    /// Read a verified slot from the class default object and check its target before binding.
-    unsafe fn vtable_method_address(&self, owner: &str, slot: usize) -> Result<usize, String> {
         let target = unsafe { self.reflection.default_object_slot(owner, slot)? };
         unsafe { self.environment.verify_vtable_target(target)? };
         Ok(target)
@@ -287,20 +278,13 @@ mod tests {
             frame_step_explicit: 0,
             frame_code_offset: 0,
         };
-        let thunk = LiveThunkAddress(body);
+        let slots = RpcSlots::ValidatedRpcVTableOffsets {
+            validator: 8,
+            implementation: 16,
+        };
         let resolve = |target, method, offset| {
-            let mut context = unsafe { KismetContext::new(Slot { offset, target }, env) };
-            context.receiver_slots.insert(
-                thunk,
-                Ok(rpc::Receiver {
-                    call_offset: 0,
-                    slots: RpcSlots::ValidatedRpcVTableOffsets {
-                        validator: 8,
-                        implementation: 16,
-                    },
-                }),
-            );
-            unsafe { context.virtual_method_address("Fixture", thunk, method, true) }
+            let context = unsafe { KismetContext::new(Slot { offset, target }, env) };
+            unsafe { context.virtual_method_address("Fixture", slots, method, true) }
         };
         assert_eq!(resolve(body, VirtualMethod::Validator, 8), Ok(body));
         assert_eq!(resolve(leaf, VirtualMethod::Implementation, 16), Ok(leaf));

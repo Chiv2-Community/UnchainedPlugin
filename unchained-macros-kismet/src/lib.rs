@@ -238,9 +238,12 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             BindingTarget::Sender => unsafe { context.find_rpc_sender_address(self.member)? },
             BindingTarget::Native => unsafe { context.environment.resolve_body_call(thunk, arguments)? }.direct()?,
             BindingTarget::Instance => unsafe { context.instance_address(self.owner, self.member, thunk, arguments)? },
-            BindingTarget::Discover(method) => unsafe {
-                context.virtual_method_address(self.owner, thunk, method, matches!(self.rpc, Some((_, true))))?
-            },
+            BindingTarget::Discover(method) => {
+                let slots = context.receiver(thunk)?.slots;
+                unsafe {
+                    context.virtual_method_address(self.owner, slots, method, matches!(self.rpc, Some((_, true))))?
+                }
+            }
         };
         if !matches!(self.target, BindingTarget::Exec) {
             unchained_log4rs::sinfo!(
