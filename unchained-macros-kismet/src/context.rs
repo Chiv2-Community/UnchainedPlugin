@@ -20,9 +20,20 @@ pub struct KismetContext {
     _game_thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
-struct PreparedFunction {
-    metadata: FunctionMetadata,
+#[derive(Clone, Copy)]
+pub(super) struct PreparedFunction {
+    pub metadata: FunctionMetadata,
+    arguments: u8,
     body: Option<BodyCall>,
+}
+
+impl PreparedFunction {
+    pub(super) unsafe fn body(&self, environment: ExecEnvironment) -> Result<BodyCall, String> {
+        match self.body {
+            Some(body) => Ok(body),
+            None => unsafe { environment.resolve_body_call(self.metadata.exec_thunk, self.arguments) },
+        }
+    }
 }
 
 impl KismetContext {
@@ -72,20 +83,15 @@ impl KismetContext {
             {
                 continue;
             }
-            let (metadata, arguments) = unsafe { resolver.metadata(self) }.map_err(|e| binding.format_error(e))?;
+            let prepared = unsafe { self.prepare(resolver) }.map_err(|e| binding.format_error(e))?;
             let function = self
                 .prepared_functions
                 .entry((resolver.owner, resolver.member))
-                .or_insert(PreparedFunction { metadata, body: None });
-            let thunk = metadata.exec_thunk;
+                .or_insert(prepared);
             if matches!(resolver.target, BindingTarget::Instance) {
-                if function.body.is_none() {
-                    function.body = Some(
-                        unsafe { self.environment.resolve_body_call(thunk, arguments) }
-                            .map_err(|e| binding.format_error(e))?,
-                    );
-                }
-                if matches!(function.body, Some(BodyCall::Direct(_))) {
+                let body = unsafe { function.body(self.environment) }.map_err(|e| binding.format_error(e))?;
+                function.body = Some(body);
+                if matches!(body, BodyCall::Direct(_)) {
                     continue;
                 }
             }
@@ -98,7 +104,7 @@ impl KismetContext {
                     return Err(binding.format_error("RPC sender name is shared by multiple reflected classes"));
                 }
             } else {
-                receiver_thunks.entry(thunk).or_insert(binding);
+                receiver_thunks.entry(function.metadata.exec_thunk).or_insert(binding);
             }
         }
         let Some(first) = first_scan else { return Ok(()) };
@@ -152,32 +158,28 @@ impl KismetContext {
         self
     }
 
-    pub(super) unsafe fn find_function(
-        &self,
-        owner: &'static str,
-        member: &'static str,
-    ) -> Result<FunctionMetadata, String> {
-        match self.prepared_functions.get(&(owner, member)) {
-            Some(function) => Ok(function.metadata),
-            None => unsafe { self.reflection.find_function(owner, member) },
-        }
+    pub(super) unsafe fn prepare<S>(&self, resolver: &KismetReflectionResolver<S>) -> Result<PreparedFunction, String> {
+        let (owner, member) = (resolver.owner, resolver.member);
+        let cached = self.prepared_functions.get(&(owner, member));
+        let metadata = match cached {
+            Some(function) => function.metadata,
+            None => unsafe { self.reflection.find_function(owner, member)? },
+        };
+        let arguments = resolver
+            .validate(&metadata)
+            .map_err(|error| format!("{owner}::{member}: {error}"))?;
+        Ok(PreparedFunction {
+            metadata,
+            arguments,
+            body: cached.and_then(|f| f.body),
+        })
     }
 
-    pub(super) unsafe fn instance_address(
-        &self,
-        owner: &'static str,
-        member: &'static str,
-        thunk: LiveThunkAddress,
-        arguments: u8,
-    ) -> Result<usize, String> {
-        let body = match self.prepared_functions.get(&(owner, member)).and_then(|f| f.body) {
-            Some(body) => body,
-            None => unsafe { self.environment.resolve_body_call(thunk, arguments)? },
-        };
-        match body {
+    pub(super) unsafe fn instance_address(&self, owner: &str, function: PreparedFunction) -> Result<usize, String> {
+        match unsafe { function.body(self.environment)? } {
             BodyCall::Direct(address) => Ok(address),
             BodyCall::Indirect { offset } => {
-                let receiver = self.receiver(thunk)?;
+                let receiver = self.receiver(function.metadata.exec_thunk)?;
                 if receiver.call_offset != offset {
                     return Err("Native dispatch does not match the primary-vtable call".into());
                 }

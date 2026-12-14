@@ -132,14 +132,6 @@ enum VirtualMethod {
 }
 
 impl<S> KismetReflectionResolver<S> {
-    unsafe fn metadata(&self, context: &KismetContext) -> Result<(FunctionMetadata, u8), String> {
-        let function = unsafe { context.find_function(self.owner, self.member)? };
-        let arguments = self
-            .validate(&function)
-            .map_err(|error| format!("{}::{}: {error}", self.owner, self.member))?;
-        Ok((function, arguments))
-    }
-
     fn validate(&self, function: &FunctionMetadata) -> Result<u8, String> {
         let arguments = function.arguments()?;
         let Some((arity, expected_validation)) = self.rpc else {
@@ -231,13 +223,13 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             return Ok(*address);
         }
 
-        let (function, arguments) = unsafe { self.metadata(context)? };
-        let thunk = function.exec_thunk;
+        let function = unsafe { context.prepare(self)? };
+        let thunk = function.metadata.exec_thunk;
         let target = match self.target {
             BindingTarget::Exec => thunk.0,
             BindingTarget::Sender => unsafe { context.find_rpc_sender_address(self.member)? },
-            BindingTarget::Native => unsafe { context.environment.resolve_body_call(thunk, arguments)? }.direct()?,
-            BindingTarget::Instance => unsafe { context.instance_address(self.owner, self.member, thunk, arguments)? },
+            BindingTarget::Native => unsafe { function.body(context.environment)? }.direct()?,
+            BindingTarget::Instance => unsafe { context.instance_address(self.owner, function)? },
             BindingTarget::Discover(method) => {
                 let slots = context.receiver(thunk)?.slots;
                 unsafe {
