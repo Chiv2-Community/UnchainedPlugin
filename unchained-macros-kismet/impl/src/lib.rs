@@ -114,20 +114,6 @@ fn may_have_return_storage(first: &Type, result: &Type) -> bool {
     }
 }
 
-fn rpc_arity(sig: &syn::Signature) -> syn::Result<usize> {
-    // Core checks that `self` points to the implementing type; RPCs specifically require a mutable pointer.
-    let receiver = sig.receiver().map(|receiver| &receiver.kind);
-    if !matches!(receiver, Some(syn::ReceiverKind::Typed(_, ty)) if mutable_pointer(ty).is_some())
-        || return_value(&sig.output).is_some()
-    {
-        return Err(syn::Error::new_spanned(
-            sig,
-            "expected a void instance RPC with self: *mut Self",
-        ));
-    }
-    Ok(sig.inputs.len() - 1)
-}
-
 struct Bindings<'a> {
     class: &'a Ident,
     owner: &'a LitStr,
@@ -145,7 +131,12 @@ impl Bindings<'_> {
             return exec_bindings::emit_dummy(self, &method, &name);
         }
         let owner = self.owner;
-        let instance = method.sig.receiver().is_some();
+        let receiver = method.sig.receiver().map(|receiver| &receiver.kind);
+        let instance = receiver.is_some();
+        let mut args = method.sig.inputs.iter().skip(usize::from(instance));
+        let arity = args.len();
+        let result = return_value(&method.sig.output);
+        let returns_value = result.is_some();
         let member = if instance {
             name.strip_suffix("_Implementation").unwrap_or(&name)
         } else {
@@ -154,7 +145,14 @@ impl Bindings<'_> {
         let resolver = quote!(::unchained_macros_kismet::KismetReflectionResolver);
         let check;
         let constructor = if let Some(rpc) = rpc {
-            let arity = rpc_arity(&method.sig)?;
+            if returns_value
+                || !matches!(receiver, Some(syn::ReceiverKind::Typed(_, ty)) if mutable_pointer(ty).is_some())
+            {
+                return Err(syn::Error::new_spanned(
+                    &method.sig,
+                    "expected a void instance RPC with self: *mut Self",
+                ));
+            }
             let validated = rpc.with_validation.is_some_and(|value| value.value);
             check = quote!(.with_rpc(#arity, #validated));
             self.emit_binding(
@@ -175,15 +173,11 @@ impl Bindings<'_> {
             }
             quote!(unsafe { #resolver::discover_virtual(#owner, #member) })
         } else {
-            let mut args = method.sig.inputs.iter().skip(usize::from(instance));
-            let arity = args.len();
-            let result = return_value(&method.sig.output);
             let hidden = match (args.next(), result) {
                 (Some(syn::FnArg::Typed(arg)), Some(ty)) => may_have_return_storage(&arg.ty, ty),
                 _ => false,
             };
             let minimum = arity - usize::from(hidden);
-            let returns_value = result.is_some();
             check = quote!(.with_signature(!#instance, #minimum..=#arity, #returns_value));
             if instance {
                 quote!(#resolver::instance(#owner, #member))
@@ -255,8 +249,15 @@ impl Bindings<'_> {
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
+
+    fn expand_controller(methods: Tokens) -> syn::Result<String> {
+        expand(
+            quote!("/Script/Fixture.Controller"),
+            quote!(impl Controller { #methods }),
+        )
+        .map(|tokens| tokens.to_string())
+    }
 
     #[test]
     fn return_storage_requires_a_writable_first_argument_matching_the_result() {
@@ -270,30 +271,25 @@ mod tests {
     #[test]
     fn rpc_rejects_signatures_that_are_valid_only_for_ordinary_methods() {
         for signature in [
-            syn::parse_quote!(unsafe fn Message()),
-            syn::parse_quote!(unsafe fn Message(self: *const Self)),
-            syn::parse_quote!(unsafe fn Message(self: *mut Self) -> bool),
+            quote!(unsafe fn Message()),
+            quote!(unsafe fn Message(self: *const Self)),
+            quote!(unsafe fn Message(self: *mut Self) -> bool),
         ] {
-            assert!(rpc_arity(&signature).is_err());
+            let error = expand_controller(quote!(#[rpc] #signature {})).unwrap_err();
+            assert!(error.to_string().contains("expected a void instance RPC"));
         }
     }
 
     #[test]
     fn reflected_names_omit_raw_identifier_prefixes_and_implementation_suffixes() {
-        let output = expand(
-            quote!("/Script/Fixture.Controller"),
-            quote! {
-                impl Controller {
-                    #[rpc]
-                    unsafe fn r#type(self: *mut Self) {}
-                    #[dummy]
-                    unsafe fn r#match() {}
-                    unsafe fn Message_Implementation(self: *mut Self, id: u64) {}
-                }
-            },
-        )
-        .unwrap()
-        .to_string();
+        let output = expand_controller(quote! {
+            #[rpc]
+            unsafe fn r#type(self: *mut Self) {}
+            #[dummy]
+            unsafe fn r#match() {}
+            unsafe fn Message_Implementation(self: *mut Self, id: u64) {}
+        })
+        .unwrap();
         assert!(output.contains("rpc_sender (\"/Script/Fixture.Controller\" , \"type\""));
         assert!(output.contains("KismetExecResolver :: new (\"/Script/Fixture.Controller\" , \"match\""));
         assert!(output.contains("instance (\"/Script/Fixture.Controller\" , \"Message\")"));
@@ -308,18 +304,14 @@ mod tests {
             (quote!(#[rpc(with_validation = false)]), false),
             (quote!(#[rpc(with_validation = true)]), true),
         ] {
-            let expanded = expand(
-                quote!("/Script/Game.Controller"),
-                quote! {
-                    impl Controller { #attribute unsafe fn Message(self: *mut Self, text: *const FString) {} }
-                },
-            )
+            let expanded = expand_controller(quote! {
+                #attribute unsafe fn Message(self: *mut Self, text: *const FString) {}
+            })
             .unwrap();
-            let expanded = expanded.to_string();
             assert_eq!(expanded.matches("discover_virtual").count(), 1);
             assert_eq!(expanded.matches("with_rpc").count(), 2);
             assert_eq!(
-                expanded.contains("rpc_validator (\"/Script/Game.Controller\" , \"Message\" , 1usize)"),
+                expanded.contains("rpc_validator (\"/Script/Fixture.Controller\" , \"Message\" , 1usize)"),
                 enabled
             );
             assert_eq!(expanded.contains("fn Message_Validate "), enabled);
@@ -331,16 +323,11 @@ mod tests {
     #[test]
     fn runtime_bindings_reject_a_second_address_source() {
         for marker in [quote!(), quote!(#[dummy])] {
-            let error = expand(
-                quote!("/Script/Fixture.Native"),
-                quote! {
-                    impl Native {
-                        #marker
-                        #[bind_resolved_func(Backend, &DESCRIPTOR)]
-                        unsafe fn call() {}
-                    }
-                },
-            )
+            let error = expand_controller(quote! {
+                #marker
+                #[bind_resolved_func(Backend, &DESCRIPTOR)]
+                unsafe fn call() {}
+            })
             .unwrap_err();
             assert!(error.to_string().contains("cannot also declare an address binding"));
         }
@@ -348,18 +335,12 @@ mod tests {
 
     #[test]
     fn generated_methods_and_dummy_markers_preserve_visibility() {
-        let output = expand(
-            quote!("/Script/Fixture.Native"),
-            quote! {
-                impl Native {
-                    pub unsafe fn Call() {}
-                    #[dummy]
-                    pub(crate) unsafe fn Observe(value: bool) {}
-                }
-            },
-        )
-        .unwrap()
-        .to_string();
+        let output = expand_controller(quote! {
+            pub unsafe fn Call() {}
+            #[dummy]
+            pub(crate) unsafe fn Observe(value: bool) {}
+        })
+        .unwrap();
         assert!(output.contains("pub unsafe fn Call "));
         assert!(output.contains("pub unsafe fn execCall "));
         assert!(output.contains("pub (crate) const Observe "));
