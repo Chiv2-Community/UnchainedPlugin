@@ -125,15 +125,7 @@ struct Bindings<'a> {
 impl Bindings<'_> {
     fn expand_method(&mut self, mut method: ImplItemFn) -> syn::Result<()> {
         let name = method.sig.ident.unraw().to_string();
-        let rpc_validation = match MethodKind::take(&mut method, &name)? {
-            MethodKind::Native => None,
-            MethodKind::ValidatedRpc => Some(true),
-            MethodKind::UnvalidatedRpc => Some(false),
-            MethodKind::ExecObserver => {
-                self.emit_exec(&method, &name, &Tokens::new());
-                return exec_bindings::emit_observer(self, &method, &name);
-            }
-        };
+        let kind = MethodKind::take(&mut method, &name)?;
         let owner = self.owner;
         let receiver = method.sig.receiver().map(|receiver| &receiver.kind);
         let instance = receiver.is_some();
@@ -148,44 +140,49 @@ impl Bindings<'_> {
         };
         let resolver = quote!(::unchained_macros_kismet::KismetReflectionResolver);
         let check;
-        let constructor = if let Some(validated) = rpc_validation {
-            if returns_value
-                || !matches!(receiver, Some(syn::ReceiverKind::Typed(_, ty)) if mutable_pointer(ty).is_some())
-            {
-                return Err(syn::Error::new_spanned(
-                    &method.sig,
-                    "expected a void instance RPC with self: *mut Self",
-                ));
+        let constructor = match kind {
+            MethodKind::ExecObserver => {
+                self.emit_exec(&method, &name, &Tokens::new());
+                return exec_bindings::emit_observer(self, &method, &name);
             }
-            check = quote!(.with_rpc(#arity, #validated));
-            self.emit_binding(
-                method.clone(),
-                quote!(unsafe { #resolver::rpc_sender(#owner, #member, #arity, #validated) }),
-            );
-            let root = &method.sig.ident;
-            let span = proc_macro2::Span::mixed_site().located_at(root.span());
-            method.sig.ident = format_ident!("{}_Implementation", root, span = span);
-            if validated {
-                let mut validator = method.clone();
-                validator.sig.ident = format_ident!("{member}_Validate", span = span);
-                validator.sig.output = syn::parse_quote!(-> bool);
-                let constructor = quote!(unsafe {
-                    #resolver::rpc_validator(#owner, #member, #arity)
-                });
-                self.emit_binding(validator, constructor);
+            MethodKind::ValidatedRpc | MethodKind::UnvalidatedRpc => {
+                let validated = matches!(kind, MethodKind::ValidatedRpc);
+                if returns_value
+                    || !matches!(receiver, Some(syn::ReceiverKind::Typed(_, ty)) if mutable_pointer(ty).is_some())
+                {
+                    return Err(syn::Error::new_spanned(
+                        &method.sig,
+                        "expected a void instance RPC with self: *mut Self",
+                    ));
+                }
+                check = quote!(.with_rpc(#arity, #validated));
+                self.emit_binding(
+                    method.clone(),
+                    quote!(unsafe { #resolver::rpc_sender(#owner, #member, #arity, #validated) }),
+                );
+                let root = &method.sig.ident;
+                let span = proc_macro2::Span::mixed_site().located_at(root.span());
+                method.sig.ident = format_ident!("{}_Implementation", root, span = span);
+                if validated {
+                    let mut validator = method.clone();
+                    validator.sig.ident = format_ident!("{member}_Validate", span = span);
+                    validator.sig.output = syn::parse_quote!(-> bool);
+                    let constructor = quote!(unsafe {
+                        #resolver::rpc_validator(#owner, #member, #arity)
+                    });
+                    self.emit_binding(validator, constructor);
+                }
+                quote!(unsafe { #resolver::discover_virtual(#owner, #member) })
             }
-            quote!(unsafe { #resolver::discover_virtual(#owner, #member) })
-        } else {
-            let hidden = match (args.next(), result) {
-                (Some(syn::FnArg::Typed(arg)), Some(ty)) => may_have_return_storage(&arg.ty, ty),
-                _ => false,
-            };
-            let minimum = arity - usize::from(hidden);
-            check = quote!(.with_signature(!#instance, #minimum..=#arity, #returns_value));
-            if instance {
-                quote!(#resolver::instance(#owner, #member))
-            } else {
-                quote!(#resolver::new(#owner, #member))
+            MethodKind::Native => {
+                let hidden = match (args.next(), result) {
+                    (Some(syn::FnArg::Typed(arg)), Some(ty)) => may_have_return_storage(&arg.ty, ty),
+                    _ => false,
+                };
+                let minimum = arity - usize::from(hidden);
+                check = quote!(.with_signature(!#instance, #minimum..=#arity, #returns_value));
+                let constructor = if instance { quote!(instance) } else { quote!(new) };
+                quote!(#resolver::#constructor(#owner, #member))
             }
         };
         self.emit_exec(&method, member, &check);
@@ -254,7 +251,7 @@ impl Bindings<'_> {
 mod tests {
     use super::*;
 
-    fn expand_controller(methods: Tokens) -> syn::Result<String> {
+    pub(super) fn expand_controller(methods: Tokens) -> syn::Result<String> {
         expand(
             quote!("/Script/Fixture.Controller"),
             quote!(impl Controller { #methods }),
@@ -272,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_method_attributes_are_rejected() {
+    fn invalid_rpc_attributes_are_rejected() {
         for attrs in [
             quote!(#[rpc(with_validation)]),
             quote!(#[rpc(with_validation = "true")]),
@@ -280,14 +277,35 @@ mod tests {
             quote!(#[rpc(unexpected = true)]),
             quote!(#[rpc] #[rpc]),
             quote!(#[rpc] #[rpc(with_validation = true)]),
-            quote!(#[dummy] #[dummy]),
-            quote!(#[rpc] #[dummy]),
-            quote!(#[dummy] #[rpc]),
         ] {
             assert!(
                 expand_controller(quote!(#attrs unsafe fn Message(self: *mut Self) {})).is_err(),
                 "accepted {attrs}"
             );
+        }
+    }
+
+    #[test]
+    fn dummy_rejects_parameters_and_duplicates() {
+        for attrs in [
+            quote!(#[dummy()]),
+            quote!(#[dummy(verified)]),
+            quote!(#[dummy(verified, dummied)]),
+            quote!(#[dummy = "verified"]),
+            quote!(#[dummy] #[dummy]),
+        ] {
+            assert!(
+                expand_controller(quote!(#attrs unsafe fn Call() {})).is_err(),
+                "accepted {attrs}"
+            );
+        }
+    }
+
+    #[test]
+    fn observer_rejects_rpc_in_either_order() {
+        for attrs in [quote!(#[rpc] #[dummy]), quote!(#[dummy] #[rpc])] {
+            let error = expand_controller(quote!(#attrs unsafe fn Call() {})).unwrap_err();
+            assert!(error.to_string().contains("cannot be combined"));
         }
     }
 

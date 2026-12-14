@@ -167,37 +167,19 @@ fn parameter(ty: &Type) -> syn::Result<Tokens> {
 mod tests {
 
     use super::*;
-    use crate::expand;
-
-    #[test]
-    fn dummy_rejects_parameters_and_duplicates() {
-        for attributes in [
-            quote!(#[dummy()]),
-            quote!(#[dummy(verified)]),
-            quote!(#[dummy(verified, dummied)]),
-            quote!(#[dummy = "verified"]),
-            quote!(#[dummy] #[dummy]),
-        ] {
-            assert!(expand(
-                quote!("/Script/Fixture.Library"),
-                quote! {
-                    impl Library { #attributes unsafe fn Call() {} }
-                }
-            )
-            .is_err());
-        }
-    }
+    use crate::{expand, tests::expand_controller};
 
     #[test]
     fn unsupported_results_and_mutable_borrows_are_rejected() {
-        for declaration in [
-            quote!(impl Library { #[dummy] unsafe fn Call(value: &mut FString) {} }),
-            quote!(impl Library { #[dummy] unsafe fn Call() -> UnsupportedAggregate {} }),
-            quote!(impl Library { #[dummy] unsafe fn Call(&self) {} }),
-            quote!(impl Library { #[dummy] unsafe fn Call() { todo!() } }),
-            quote!(impl Library { #[dummy] unsafe fn Call<T>(value: T) {} }),
+        for method in [
+            quote!(Call(value: &mut FString) {}),
+            quote!(Call() -> UnsupportedAggregate {}),
+            quote!(Call(&self) {}),
+            quote!(Call() { todo!() }),
+            quote!(Call<T>(value: T) {}),
         ] {
-            assert!(expand(quote!("/Script/Fixture.Library"), declaration).is_err());
+            let result = expand_controller(quote!(#[dummy] unsafe fn #method));
+            assert!(result.is_err(), "accepted {method}");
         }
     }
 
@@ -253,20 +235,12 @@ mod tests {
 
     #[test]
     fn qualified_bool_inputs_always_decode_vm_bool32() {
-        let output = expand(
-            quote!("/Script/Fixture.Library"),
-            quote! {
-                impl Library {
-                    #[dummy]
-                    unsafe fn Call(value: std::primitive::bool) {}
-                }
-            },
-        )
-        .unwrap()
-        .to_string();
-
+        let output = expand_controller(quote!(
+            #[dummy]
+            unsafe fn Call(value: std::primitive::bool) {}
+        ))
+        .unwrap();
         assert!(output.contains(". boolean ()"));
-
         assert!(!output.contains("borrow :: < std :: primitive :: bool >"));
     }
 }
