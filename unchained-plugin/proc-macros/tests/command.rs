@@ -26,7 +26,7 @@ mod unchained {
     }
 }
 
-#[game_command(input = [chat, console], role = "moderator", name = "lookup", about = "Look up a player")]
+#[game_command(input = [chat, console], role = "moderator", name = "lookup", alias = "find", alias = "search")]
 #[derive(Parser)]
 struct Lookup {
     player: String,
@@ -68,9 +68,13 @@ fn declarations_preserve_clap_and_register_each_args_type_once() {
     assert!(lookup.sources.console && lookup.sources.chat && !lookup.sources.discord);
     assert_eq!(lookup.rpc, Some(RpcRole::Required("moderator")));
     assert_eq!(Lookup::command().get_name(), "lookup");
+    assert_eq!(
+        Lookup::command().get_all_aliases().collect::<Vec<_>>(),
+        ["find", "search"]
+    );
     assert_eq!(Lookup::parse_from(["lookup", "Ada"]).player, "Ada");
     let local = declaration::<Local>();
-    assert!(local.sources.console && !local.sources.chat && local.rpc.is_none());
+    assert!(local.sources.console && local.sources.server_console && !local.sources.chat && local.rpc.is_none());
     let message = declaration::<Message>();
     assert!(!message.sources.console && message.sources.chat);
     assert_eq!(message.rpc, Some(RpcRole::Inherit));
