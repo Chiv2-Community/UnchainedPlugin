@@ -95,13 +95,6 @@ pub struct ATBLPlayerController {
 
 #[unchained_macros_core::runtime_bindings]
 impl ATBLPlayerController {
-    /// Native reflected RPC wrapper, not its server implementation. The FString
-    /// is borrowed and copied by the wrapper before ProcessEvent dispatch.
-    /// Confirmed at current Steam/EGS entry 0x141c65310; absent from the old SDK header.
-    #[cfg(feature = "server_registration")]
-    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSubmitIdToken)]
-    pub unsafe fn ServerSubmitIdToken(self: *mut Self, token: *const FString) {}
-
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__GetOwnershipFromPlayerControllerAndState)]
     pub unsafe fn GetOwnershipFromPlayerControllerAndState(
         result: *mut FOwnershipResponse,
@@ -119,6 +112,15 @@ impl ATBLPlayerController {
 
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/TBL.TBLPlayerController")]
 impl ATBLPlayerController {
+    /// Bind the sender before engine initialization so the admission hook covers startup.
+    ///
+    /// # Safety
+    /// Call on the game thread with a live controller and a borrowed native string.
+    #[cfg(feature = "server_registration")]
+    #[rpc]
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSubmitIdToken)]
+    pub unsafe fn ServerSubmitIdToken(self: *mut Self, token: *const FString) {}
+
     /// # Safety
     /// Call on the game thread with a live controller.
     pub unsafe fn ListPlayers(self: *mut Self) {}

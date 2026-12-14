@@ -1,6 +1,7 @@
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
+use std::collections::BTreeMap;
 use syn::ext::IdentExt;
 use syn::parse::{ParseStream, Parser};
 use syn::{Ident, ImplItem, ImplItemFn, ItemImpl, LitStr, Type};
@@ -22,6 +23,13 @@ fn cfg_attributes(attributes: &[syn::Attribute]) -> impl Iterator<Item = &syn::A
     attributes
         .iter()
         .filter(|attribute| attribute.path().is_ident("cfg") || attribute.path().is_ident("cfg_attr"))
+}
+
+fn is_binding(attr: &syn::Attribute) -> bool {
+    attr.path()
+        .segments
+        .last()
+        .is_some_and(|s| s.ident == "bind_resolved_func")
 }
 
 fn class_path(input: ParseStream) -> syn::Result<(LitStr, Tokens)> {
@@ -66,13 +74,9 @@ fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         filter: &filter,
         items: Vec::new(),
         declarations: Tokens::new(),
+        explicit: BTreeMap::new(),
     };
-    for item in std::mem::take(&mut implementation.items) {
-        match item {
-            ImplItem::Fn(method) => bindings.expand_method(method)?,
-            other => bindings.items.push(other),
-        }
-    }
+    bindings.expand_items(implementation.items)?;
     implementation.items = bindings.items;
     let declarations = bindings.declarations;
 
@@ -120,12 +124,47 @@ struct Bindings<'a> {
     filter: &'a Tokens,
     declarations: Tokens,
     items: Vec<ImplItem>,
+    explicit: BTreeMap<Ident, ImplItemFn>,
 }
 
 impl Bindings<'_> {
-    fn expand_method(&mut self, mut method: ImplItemFn) -> syn::Result<()> {
+    fn expand_items(&mut self, items: Vec<ImplItem>) -> syn::Result<()> {
+        let mut roots = Vec::new();
+        for item in items {
+            let ImplItem::Fn(mut method) = item else {
+                self.items.push(item);
+                continue;
+            };
+            match (MethodKind::take(&mut method)?, method.attrs.iter().any(is_binding)) {
+                (MethodKind::Native, true) => {
+                    let name = method.sig.ident.unraw();
+                    if self.explicit.insert(name.clone(), method).is_some() {
+                        return Err(syn::Error::new_spanned(name, "duplicate explicit binding"));
+                    }
+                }
+                (MethodKind::ExecObserver, true) => {
+                    return Err(syn::Error::new_spanned(
+                        method.sig.ident,
+                        "#[dummy] cannot also declare a binding",
+                    ));
+                }
+                (kind, _) => roots.push((method, kind)),
+            }
+        }
+        for (method, kind) in roots {
+            self.expand_method(method, kind)?;
+        }
+        if let Some(name) = self.explicit.keys().next() {
+            return Err(syn::Error::new_spanned(
+                name,
+                "explicit binding does not override a generated method",
+            ));
+        }
+        Ok(())
+    }
+
+    fn expand_method(&mut self, mut method: ImplItemFn, kind: MethodKind) -> syn::Result<()> {
         let name = method.sig.ident.unraw().to_string();
-        let kind = MethodKind::take(&mut method, &name)?;
         let owner = self.owner;
         let receiver = method.sig.receiver().map(|receiver| &receiver.kind);
         let has_receiver = receiver.is_some();
@@ -142,7 +181,7 @@ impl Bindings<'_> {
         let check;
         let constructor = match kind {
             MethodKind::ExecObserver => {
-                self.emit_exec(&method, &name, &Tokens::new());
+                self.emit_exec(&method, &name, &Tokens::new())?;
                 return exec_bindings::emit_observer(self, &method, &name);
             }
             MethodKind::ValidatedRpc | MethodKind::UnvalidatedRpc => {
@@ -156,10 +195,16 @@ impl Bindings<'_> {
                     ));
                 }
                 check = quote!(.with_rpc(#arity, #has_validator));
-                self.emit_binding(
-                    method.clone(),
-                    quote!(unsafe { #resolver::rpc_sender(#owner, #member, #arity, #has_validator) }),
-                );
+                let sender = method.clone();
+                if let Some(index) = method.attrs.iter().position(is_binding) {
+                    method.attrs.remove(index);
+                    self.items.push(ImplItem::Fn(sender));
+                } else {
+                    self.emit_binding(
+                        sender,
+                        quote!(unsafe { #resolver::rpc_sender(#owner, #member, #arity, #has_validator) }),
+                    )?;
+                }
                 let root = &method.sig.ident;
                 let span = proc_macro2::Span::mixed_site().located_at(root.span());
                 method.sig.ident = format_ident!("{}_Implementation", root, span = span);
@@ -170,7 +215,7 @@ impl Bindings<'_> {
                     let constructor = quote!(unsafe {
                         #resolver::rpc_validator(#owner, #member, #arity)
                     });
-                    self.emit_binding(validator, constructor);
+                    self.emit_binding(validator, constructor)?;
                 }
                 quote!(unsafe { #resolver::discover_virtual(#owner, #member) })
             }
@@ -185,12 +230,11 @@ impl Bindings<'_> {
                 quote!(#resolver::#constructor(#owner, #member))
             }
         };
-        self.emit_exec(&method, member, &check);
-        self.emit_binding(method, quote!((#constructor)#check));
-        Ok(())
+        self.emit_exec(&method, member, &check)?;
+        self.emit_binding(method, quote!((#constructor)#check))
     }
 
-    fn emit_exec(&mut self, method: &ImplItemFn, member: &str, check: &Tokens) {
+    fn emit_exec(&mut self, method: &ImplItemFn, member: &str, check: &Tokens) -> syn::Result<()> {
         let exec = format_ident!("exec{}", member, span = method.sig.ident.span());
         let owner = self.owner;
         let vis = &method.vis;
@@ -205,10 +249,20 @@ impl Bindings<'_> {
         self.emit_binding(
             wrapper,
             quote!(::unchained_macros_kismet::KismetReflectionResolver::exec(#owner, #member)#check),
-        );
+        )
     }
 
-    fn emit_binding(&mut self, mut method: ImplItemFn, constructor: Tokens) {
+    fn emit_binding(&mut self, mut method: ImplItemFn, constructor: Tokens) -> syn::Result<()> {
+        if let Some(explicit) = self.explicit.remove(&method.sig.ident.unraw()) {
+            if !cfg_attributes(&explicit.attrs).eq(cfg_attributes(&method.attrs)) {
+                return Err(syn::Error::new_spanned(
+                    explicit.sig.ident,
+                    "use the same cfg guards as the generating method",
+                ));
+            }
+            self.items.push(ImplItem::Fn(explicit));
+            return Ok(());
+        }
         let resolver = format_ident!(
             "__UNCHAINED_KISMET_RESOLVER_{}",
             method.sig.ident,
@@ -222,6 +276,7 @@ impl Bindings<'_> {
             .attrs
             .push(syn::parse_quote!(#[bind_resolved_func(#backend, &#resolver)]));
         self.items.push(ImplItem::Fn(method));
+        Ok(())
     }
 
     fn emit_resolver(
@@ -345,16 +400,45 @@ mod tests {
         assert!(!expanded.contains("execMessage_Validate"));
     }
 
-    #[test_case(quote!(); "native")]
-    #[test_case(quote!(#[dummy]); "observer")]
-    fn runtime_bindings_reject_a_second_address_source(marker: Tokens) {
+    #[test_case(quote!(), "does not override"; "missing root")]
+    #[test_case(quote!(#[dummy]), "cannot also declare"; "observer")]
+    #[test_case(quote!(#[rpc] unsafe fn Message(self: *mut Self) {} #[cfg(feature = "early")]), "same cfg"; "mismatched guards")]
+    fn rejects_invalid_overrides(prefix: Tokens, diagnostic: &str) {
         let error = expand_controller(quote! {
-            #marker
+            #prefix
             #[bind_resolved_func(Backend, &DESCRIPTOR)]
-            unsafe fn call() {}
+            unsafe fn Message_Implementation(self: *mut Self) {}
         })
         .unwrap_err();
-        assert!(error.to_string().contains("cannot also declare an address binding"));
+        assert!(error.to_string().contains(diagnostic));
+    }
+
+    #[test_case(false; "explicit receiver and validator")]
+    #[test_case(true; "fully explicit")]
+    fn only_unbound_rpc_methods_use_reflection(is_fully_explicit: bool) {
+        let sender = is_fully_explicit.then(|| quote!(#[bind_resolved_func(Sender)]));
+        let exec = is_fully_explicit.then(|| {
+            quote! {
+                #[bind_resolved_func(Exec)]
+                unsafe fn execMessage(context: *mut c_void, frame: *mut c_void, result: *mut c_void) {}
+            }
+        });
+        let output = expand_controller(quote! {
+            #[unchained_macros_core::bind_resolved_func(Receiver)]
+            unsafe fn Message_Implementation(self: *mut Self) {}
+            #[rpc(with_validation = true)]
+            #sender
+            unsafe fn Message(self: *mut Self) {}
+            #[bind_resolved_func(Validator)]
+            unsafe fn Message_Validate(self: *mut Self) -> bool {}
+            #exec
+        })
+        .unwrap();
+        assert_eq!(output.matches("bind_resolved_func").count(), 4);
+        assert!(!output.contains("discover_virtual"));
+        assert!(!output.contains("rpc_validator"));
+        assert_eq!(output.contains("rpc_sender"), !is_fully_explicit);
+        assert_eq!(output.contains("KismetReflectionResolver :: exec"), !is_fully_explicit);
     }
 
     #[test]

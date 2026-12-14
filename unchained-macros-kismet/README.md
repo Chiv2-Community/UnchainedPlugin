@@ -120,6 +120,12 @@ Binding checks native instance/network flags, void
 return and argument count. The unsafe declaration supplies the native argument
 types; the generated native methods reuse them verbatim.
 
+`#[bind_resolved_func(...)]` overrides discovery per method. Put it on the
+`#[rpc]` declaration for the sender, or declare `execName`, `Name_Implementation`
+or `Name_Validate` in the same impl with the root’s `cfg` guards. Order does
+not matter. Explicit methods use their own resolver and platform selection.
+Only generated bindings require reflection and post-init validation.
+
 Use `#[rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
 This also generates `Name_Validate` with the native implementation’s arguments
 and a `bool` return. The default is `false`; the setting must match the reflected

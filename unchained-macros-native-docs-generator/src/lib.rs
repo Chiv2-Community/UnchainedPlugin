@@ -639,11 +639,11 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                         _ => item.self_ty.to_token_stream().to_string().replace(' ', ""),
                     };
 
-                    for method in item.items {
-                        let syn::ImplItem::Fn(method) = method else {
-                            continue;
-                        };
-
+                    let methods = item.items.iter().filter_map(|member| match member {
+                        syn::ImplItem::Fn(method) => Some(method),
+                        _ => None,
+                    });
+                    for method in methods.clone() {
                         if runtime_owner.is_some() && attr(&method.attrs, "dummy").is_some() {
                             continue;
                         }
@@ -658,7 +658,7 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                             .and_then(|_| attr(&method.attrs, "rpc"))
                             .map(with_validation)
                             .transpose()?;
-                        let signatures = native_signatures(&method, source, rpc);
+                        let signatures = native_signatures(method, source, rpc);
                         let documentation = notes(&method.attrs);
                         let directive = |prefix: &str| {
                             documentation
@@ -686,6 +686,13 @@ pub fn generate(source_dirs: &[PathBuf], workspace: &Path, output: &Path) -> Res
                             .collect::<Vec<_>>()
                             .join("\n");
                         for (name, signature) in signatures {
+                            if method.sig.ident != name
+                                && methods.clone().any(|other| {
+                                    other.sig.ident == name && attr(&other.attrs, "bind_resolved_func").is_some()
+                                })
+                            {
+                                continue;
+                            }
                             let binding = binding.filter(|_| method.sig.ident == name);
                             let (resolver_name, descriptor) =
                                 match binding.map(binding_args::<syn::Path, syn::Expr>).transpose()? {
@@ -1028,6 +1035,8 @@ impl Controller {
     pub unsafe fn Message(self: *mut Self, value: i32) -> () {}
     #[rpc]
     pub unsafe fn Notify(self: *mut Self) {}
+    #[bind_resolved_func(Early, &EARLY)]
+    pub unsafe fn Notify_Implementation(self: *mut Self) {}
 }
 #[bind_func_detour(Controller::Message)]
 unsafe fn send_message(this: *mut Controller, value: i32) {}
@@ -1104,6 +1113,7 @@ unsafe fn validate_message(this: *mut Controller, value: i32) -> bool { true }
         assert!(sender.ends_with("No C++ source available for `Message_Validate`."));
         assert_eq!(docs("binding-Controller__execMessage"), sender);
         let notify = docs("binding-Controller__Notify");
+        assert_eq!(docs("binding-Controller__Notify_Implementation"), notify);
         let header_link = linked("Controller::Notify", &file_link(&header, 1).unwrap());
         let rule = "\n\n---\n\n&nbsp;\n\n";
         assert_eq!(notify, format!("Controller::Notify RPC Pipeline\n\n## {header_link}{rule}## Controller::Notify_Implementation{rule}## Controller::execNotify{rule}{NO_CPP_SOURCES}"));
