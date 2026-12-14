@@ -2,7 +2,7 @@
 
 use unchained_sdk::Chivalry2::Engine::Runtime::Engine::Engine::GameEngine::*;
 use unchained_sdk::Chivalry2::Engine::FString;
-use crate::unchained::commands::NATIVE_COMMAND_QUEUE;
+use crate::unchained::features::console_input::NATIVE_COMMAND_QUEUE;
 use ::windows::Win32::System::Memory::IsBadReadPtr;
 use std::sync::{Mutex, Once};
 

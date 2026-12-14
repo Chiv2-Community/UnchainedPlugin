@@ -35,7 +35,7 @@ pub fn handle_rcon() {
                             }
                         }
 
-                        crate::unchained::commands::NATIVE_COMMAND_QUEUE.lock().unwrap().push(line.to_owned());
+                        crate::unchained::features::console_input::NATIVE_COMMAND_QUEUE.lock().unwrap().push(line.to_owned());
                     }
                 });
             }
