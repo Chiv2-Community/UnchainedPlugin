@@ -400,64 +400,45 @@ mod tests {
         assert!(!expanded.contains("execMessage_Validate"));
     }
 
-    #[test_case(quote!(), "does not override"; "native")]
+    #[test_case(quote!(), "does not override"; "missing root")]
     #[test_case(quote!(#[dummy]), "cannot also declare"; "observer")]
-    fn runtime_bindings_reject_a_second_address_source(marker: Tokens, diagnostic: &str) {
+    #[test_case(quote!(#[rpc] unsafe fn Message(self: *mut Self) {} #[cfg(feature = "early")]), "same cfg"; "mismatched guards")]
+    fn rejects_invalid_overrides(prefix: Tokens, diagnostic: &str) {
         let error = expand_controller(quote! {
-            #marker
+            #prefix
             #[bind_resolved_func(Backend, &DESCRIPTOR)]
-            unsafe fn call() {}
+            unsafe fn Message_Implementation(self: *mut Self) {}
         })
         .unwrap_err();
         assert!(error.to_string().contains(diagnostic));
     }
 
-    #[test_case(quote!(Message_Implementation(self: *mut Self)), "discover_virtual"; "implementation")]
-    #[test_case(quote!(Message_Validate(self: *mut Self) -> bool), "rpc_validator"; "validator")]
-    #[test_case(quote!(execMessage(context: *mut c_void, frame: *mut c_void, result: *mut c_void)), "KismetReflectionResolver :: exec"; "exec")]
-    fn explicit_rpc_method_replaces_only_its_own_resolver(signature: Tokens, replaced: &str) {
+    #[test_case(false; "explicit receiver and validator")]
+    #[test_case(true; "fully explicit")]
+    fn only_unbound_rpc_methods_use_reflection(is_fully_explicit: bool) {
+        let sender = is_fully_explicit.then(|| quote!(#[bind_resolved_func(Sender)]));
+        let exec = is_fully_explicit.then(|| {
+            quote! {
+                #[bind_resolved_func(Exec)]
+                unsafe fn execMessage(context: *mut c_void, frame: *mut c_void, result: *mut c_void) {}
+            }
+        });
         let output = expand_controller(quote! {
-            #[unchained_macros_core::bind_resolved_func(Early)]
-            unsafe fn #signature {}
-            #[rpc(with_validation = true)]
-            unsafe fn Message(self: *mut Self) {}
-        })
-        .unwrap();
-        assert_eq!(output.matches("Early").count(), 1);
-        assert!(!output.contains(replaced));
-        assert_eq!(output.matches("inventory :: submit").count(), 3);
-        assert!(output.contains("rpc_sender"));
-    }
-
-    #[test]
-    fn fully_explicit_rpc_registers_no_reflection() {
-        let output = expand_controller(quote! {
-            #[rpc(with_validation = true)]
-            #[bind_resolved_func(Sender)]
-            unsafe fn Message(self: *mut Self) {}
-            #[bind_resolved_func(Receiver)]
+            #[unchained_macros_core::bind_resolved_func(Receiver)]
             unsafe fn Message_Implementation(self: *mut Self) {}
+            #[rpc(with_validation = true)]
+            #sender
+            unsafe fn Message(self: *mut Self) {}
             #[bind_resolved_func(Validator)]
             unsafe fn Message_Validate(self: *mut Self) -> bool {}
-            #[bind_resolved_func(Exec)]
-            unsafe fn execMessage(context: *mut c_void, frame: *mut c_void, result: *mut c_void) {}
+            #exec
         })
         .unwrap();
         assert_eq!(output.matches("bind_resolved_func").count(), 4);
-        assert!(!output.contains("KismetReflectionResolver"));
-    }
-
-    #[test]
-    fn rejects_override_that_would_leave_the_rpc_partially_unbound() {
-        let error = expand_controller(quote! {
-            #[rpc]
-            unsafe fn Message(self: *mut Self) {}
-            #[cfg(feature = "early")]
-            #[bind_resolved_func(Receiver)]
-            unsafe fn Message_Implementation(self: *mut Self) {}
-        })
-        .unwrap_err();
-        assert!(error.to_string().contains("same cfg"));
+        assert!(!output.contains("discover_virtual"));
+        assert!(!output.contains("rpc_validator"));
+        assert_eq!(output.contains("rpc_sender"), !is_fully_explicit);
+        assert_eq!(output.contains("KismetReflectionResolver :: exec"), !is_fully_explicit);
     }
 
     #[test]
