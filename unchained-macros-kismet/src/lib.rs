@@ -13,6 +13,7 @@ pub use exec_binding::{DummyExecTarget, KismetExecResolver};
 pub use rpc::LiveThunkAddress;
 use std::{
     num::NonZeroUsize,
+    ops::RangeInclusive,
     sync::{Mutex, OnceLock},
 };
 
@@ -116,15 +117,15 @@ pub struct KismetReflectionResolver<S = ()> {
     pub member: &'static str,
     target: BindingTarget,
     signature: Option<MethodSignature>,
-    rpc_validation: Option<bool>,
     address: OnceLock<NonZeroUsize>,
     lock: Mutex<()>,
 }
 
 struct MethodSignature {
     is_static: bool,
-    arity: std::ops::RangeInclusive<usize>,
+    arity: RangeInclusive<usize>,
     returns_value: bool,
+    rpc_validation: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -152,7 +153,7 @@ impl<S> KismetReflectionResolver<S> {
             return Ok(arguments);
         };
         match (sig.is_static, function.is_static) {
-            (false, true) if self.rpc_validation.is_some() => {
+            (false, true) if sig.rpc_validation.is_some() => {
                 return Err("Static native method. Remove #[rpc] and the self parameter.".into())
             }
             (false, true) => return Err("Static native method. Remove the self parameter.".into()),
@@ -170,17 +171,12 @@ impl<S> KismetReflectionResolver<S> {
                 sig.arity.end()
             ));
         }
-        let Some(expected_validation) = self.rpc_validation else {
-            return Ok(arguments);
-        };
-        match function.network {
-            NetworkRole::Local => Err("Native instance method, not a network RPC. Remove #[rpc].".into()),
-            NetworkRole::InvalidDirection => Err("Expected exactly one RPC direction. Use #[runtime_bindings] and #[bind_resolved_func] with a resolver for this function.".into()),
-            NetworkRole::Rpc { with_validation } if with_validation == expected_validation => Ok(arguments),
-            NetworkRole::Rpc { with_validation } => {
-                let attribute = if with_validation { "#[rpc(with_validation = true)]" } else { "#[rpc]" };
-                Err(format!("RPC declaration disagrees with FUNC_NetValidate. Use {attribute}."))
-            }
+        match (sig.rpc_validation, function.network) {
+            (Some(_), NetworkRole::Local) => Err("Native instance method, not a network RPC. Remove #[rpc].".into()),
+            (Some(_), NetworkRole::InvalidDirection) => Err("Expected exactly one RPC direction. Use #[runtime_bindings] and #[bind_resolved_func] with a resolver for this function.".into()),
+            (Some(false), NetworkRole::Rpc { with_validation: true }) => Err("RPC requires #[rpc(with_validation = true)].".into()),
+            (Some(true), NetworkRole::Rpc { with_validation: false }) => Err("RPC has no validator. Use #[rpc].".into()),
+            (None, _) | (Some(_), NetworkRole::Rpc { .. }) => Ok(arguments),
         }
     }
     pub const fn new(owner: &'static str, member: &'static str) -> Self {
@@ -194,7 +190,6 @@ impl<S> KismetReflectionResolver<S> {
             member,
             target,
             signature: None,
-            rpc_validation: None,
             address: OnceLock::new(),
             lock: Mutex::new(()),
         }
@@ -213,22 +208,24 @@ impl<S> KismetReflectionResolver<S> {
     pub const unsafe fn rpc_validator(owner: &'static str, member: &'static str, arity: usize) -> Self {
         Self::for_target(owner, member, BindingTarget::Discover(VirtualMethod::Validator)).with_rpc(arity, true)
     }
-    pub const fn with_signature(
-        mut self,
-        is_static: bool,
-        arity: std::ops::RangeInclusive<usize>,
-        returns_value: bool,
-    ) -> Self {
+    pub const fn with_signature(mut self, is_static: bool, arity: RangeInclusive<usize>, returns_value: bool) -> Self {
+        assert!(self.signature.is_none(), "binding signature already specified");
         self.signature = Some(MethodSignature {
             is_static,
             arity,
             returns_value,
+            rpc_validation: None,
         });
         self
     }
     pub const fn with_rpc(mut self, arity: usize, with_validation: bool) -> Self {
-        self.rpc_validation = Some(with_validation);
-        self.with_signature(false, arity..=arity, false)
+        self.signature = Some(MethodSignature {
+            is_static: false,
+            arity: arity..=arity,
+            returns_value: false,
+            rpc_validation: Some(with_validation),
+        });
+        self
     }
     /// # Safety
     /// The declared native ABI must match this RPC sender.
@@ -260,7 +257,7 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             BindingTarget::Instance => unsafe { context.instance_address(self.owner, function)? },
             BindingTarget::Discover(method) => {
                 let slots = context.receiver(thunk)?.slots;
-                let validated = self.rpc_validation == Some(true);
+                let validated = self.signature.as_ref().and_then(|sig| sig.rpc_validation) == Some(true);
                 unsafe { context.virtual_method_address(self.owner, slots, method, validated)? }
             }
         };
@@ -324,11 +321,8 @@ mod tests {
     #[test_case::test_case(true, 0, true, "Remove the declared return type"; "return mismatch")]
     #[test_case::test_case(true, 1, false, "Correct the native parameter list"; "argument count mismatch")]
     fn ordinary_signature_reports_the_correction(is_static: bool, arity: usize, returns_value: bool, fix: &str) {
-        let binding = KismetReflectionResolver::<()>::new("Class", "Call").with_signature(
-            is_static,
-            arity..=arity,
-            returns_value,
-        );
+        let binding = KismetReflectionResolver::<()>::new("Class", "Call");
+        let binding = binding.with_signature(is_static, arity..=arity, returns_value);
         assert!(binding.validate(&function(0, u16::MAX)).unwrap_err().contains(fix));
     }
 
