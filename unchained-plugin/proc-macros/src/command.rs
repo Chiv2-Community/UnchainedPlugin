@@ -1,103 +1,62 @@
+use darling::{ast::NestedMeta, Error, FromMeta};
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{parse::Parser, punctuated::Punctuated, Error, Expr, ExprLit, ItemStruct, Lit, Meta, Token};
+use syn::{Expr, ItemStruct, LitBool, LitStr, Meta};
 
-pub(crate) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
+#[derive(FromMeta)]
+struct GameCommand {
+    #[darling(with = "parse_inputs")]
+    input: Inputs,
+    rpc: Option<LitBool>,
+    role: Option<LitStr>,
+    #[darling(flatten)]
+    clap: ClapOptions,
+}
+
+#[derive(Default, FromMeta)]
+#[darling(default)]
+struct Inputs {
+    console: bool,
+    server_console: bool,
+    chat: bool,
+    discord: bool,
+}
+
+struct ClapOptions(TokenStream);
+
+impl FromMeta for ClapOptions {
+    fn from_list(items: &[NestedMeta]) -> darling::Result<Self> {
+        Ok(Self(quote!(#(#items),*)))
+    }
+}
+
+pub(crate) fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> {
     let mut item: ItemStruct = syn::parse2(item)?;
-    let parse_args = Punctuated::<Meta, Token![,]>::parse_terminated;
-    let options = parse_args.parse2(args)?;
-    let mut console = false;
-    let mut chat = false;
-    let mut discord = false;
-    let mut server_console = false;
-    let mut clap = Vec::new();
-    let mut rpc = None;
-    let mut role = None;
-    for option in options {
-        if option.path().is_ident("input") {
-            if chat || console || discord || server_console {
-                return Err(Error::new_spanned(option, "duplicate input setting"));
-            }
-            let value = &option.require_name_value()?.value;
-            if matches!(value, Expr::Path(path) if path.path.is_ident("any")) {
-                console = true;
-                chat = true;
-                discord = true;
-                server_console = true;
-                continue;
-            }
-            let Expr::Array(inputs) = value else {
-                return Err(Error::new_spanned(
-                    option,
-                    "expected input = any or a list of chat, console, server_console, or discord",
-                ));
-            };
-            if inputs.elems.is_empty() {
-                return Err(Error::new_spanned(inputs, "input list cannot be empty"));
-            }
-            for input in &inputs.elems {
-                let enabled = match input {
-                    Expr::Path(p) if p.path.is_ident("chat") => &mut chat,
-                    Expr::Path(p) if p.path.is_ident("console") => &mut console,
-                    Expr::Path(p) if p.path.is_ident("server_console") => &mut server_console,
-                    Expr::Path(p) if p.path.is_ident("discord") => &mut discord,
-                    _ => {
-                        return Err(Error::new_spanned(
-                            input,
-                            "expected chat, console, server_console, or discord",
-                        ))
-                    }
-                };
-                if *enabled {
-                    return Err(Error::new_spanned(input, "duplicate command input"));
-                }
-                *enabled = true;
-            }
-            continue;
+    let command = GameCommand::from_list(&NestedMeta::parse_meta_list(args)?)?;
+    let rpc = match (command.rpc.map(|flag| flag.value), command.role) {
+        (Some(false), Some(role)) => {
+            return Err(Error::custom("a role requires server RPC execution").with_span(&role));
         }
-        if option.path().is_ident("rpc") || option.path().is_ident("role") {
-            let Meta::NameValue(value) = &option else {
-                return Err(Error::new_spanned(option, "expected a literal value"));
-            };
-            let Expr::Lit(ExprLit { lit, .. }) = &value.value else {
-                return Err(Error::new_spanned(value, "expected a literal value"));
-            };
-            if value.path.is_ident("rpc") {
-                let Lit::Bool(flag) = lit else {
-                    return Err(Error::new_spanned(lit, "rpc must be true or false"));
-                };
-                if rpc.replace(flag.value).is_some() {
-                    return Err(Error::new_spanned(value, "duplicate rpc setting"));
-                }
-            } else {
-                let Lit::Str(name) = lit else {
-                    return Err(Error::new_spanned(lit, "role must be a string"));
-                };
-                if name.value().contains('\0') {
-                    return Err(Error::new_spanned(name, "role cannot contain a NUL character"));
-                }
-                if name.value().trim().is_empty() || role.replace(name.clone()).is_some() {
-                    return Err(Error::new_spanned(name, "expected one nonempty role"));
-                }
+        (_, Some(role)) => {
+            let name = role.value();
+            if name.trim().is_empty() || name.contains('\0') {
+                return Err(Error::custom("expected a nonempty role without NUL characters").with_span(&role));
             }
-        } else {
-            clap.push(option);
+            quote!(Some(crate::unchained::commands::RpcRole::Required(#role)))
         }
-    }
-    if !chat && !console && !discord && !server_console {
-        return Err(Error::new_spanned(&item.ident, "missing input setting"));
-    }
-    if rpc == Some(false) && role.is_some() {
-        return Err(Error::new_spanned(&item.ident, "a role requires server RPC execution"));
-    }
-    let rpc = match role {
-        Some(name) => quote!(Some(crate::unchained::commands::RpcRole::Required(#name))),
-        None if rpc == Some(true) => quote!(Some(crate::unchained::commands::RpcRole::Inherit)),
-        None => quote!(None),
+        (Some(true), None) => quote!(Some(crate::unchained::commands::RpcRole::Inherit)),
+        (_, None) => quote!(None),
     };
+    let ClapOptions(clap) = command.clap;
     if !clap.is_empty() {
-        item.attrs.push(syn::parse_quote!(#[command(#(#clap),*)]));
+        item.attrs.push(syn::parse_quote!(#[command(#clap)]));
     }
+    let Inputs {
+        console,
+        server_console,
+        chat,
+        discord,
+    } = command.input;
     let server_console = server_console || console;
     let args = &item.ident;
     Ok(quote! {
@@ -116,4 +75,50 @@ pub(crate) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenS
             }
         }
     })
+}
+
+fn parse_inputs(meta: &Meta) -> darling::Result<Inputs> {
+    let value = &meta.require_name_value()?.value;
+    if matches!(value, Expr::Path(path) if path.path.is_ident("any")) {
+        return Ok(Inputs {
+            console: true,
+            server_console: true,
+            chat: true,
+            discord: true,
+        });
+    }
+    let Expr::Array(array) = value else {
+        return Err(Error::custom("expected input = any or an input list").with_span(value));
+    };
+    if array.elems.is_empty() {
+        return Err(Error::custom("input list cannot be empty").with_span(array));
+    }
+    let mut inputs = Vec::new();
+    for expr in &array.elems {
+        let Expr::Path(path) = expr else {
+            return Err(Error::custom("expected a command input name").with_span(expr));
+        };
+        inputs.push(NestedMeta::Meta(Meta::Path(path.path.clone())));
+    }
+    Inputs::from_list(&inputs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use test_case::test_case;
+
+    #[test_case(quote!(name = "test"); "missing input")]
+    #[test_case(quote!(input = [chat, chat]); "duplicate source")]
+    #[test_case(quote!(input = [unknown]); "unknown source")]
+    #[test_case(quote!(input = []); "empty input")]
+    #[test_case(quote!(input = any, rpc = true, rpc = false); "conflicting rpc flags")]
+    #[test_case(quote!(input = any, rpc = false, role = "admin"); "local role")]
+    #[test_case(quote!(input = any, role = "admin\0"); "nul in role")]
+    fn rejects_invalid_declaration(args: TokenStream) {
+        let item = quote!(
+            struct Args;
+        );
+        assert!(expand(args, item).is_err());
+    }
 }

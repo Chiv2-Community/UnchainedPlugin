@@ -7,6 +7,6 @@ mod command;
 #[proc_macro_attribute]
 pub fn game_command(args: TokenStream, item: TokenStream) -> TokenStream {
     command::expand(args.into(), item.into())
-        .unwrap_or_else(|e| e.to_compile_error())
+        .unwrap_or_else(darling::Error::write_errors)
         .into()
 }
