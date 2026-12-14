@@ -173,9 +173,9 @@ Its native interface pointer supplies the singleton's secondary table for
 reflected queries and scans. Pass the same interface pointer to these methods.
 Array cleanup loops are supported only after interface dispatch.
 Use `#[rpc]` to generate the RPC sender and receiver bindings.
-When a sender needs a pre-engine hook, add `#[bind_resolved_func(SenderResolver)]`
-to the RPC declaration. This replaces sender discovery only. See
-`ATBLPlayerController::ServerSubmitIdToken` under `server_registration`.
+For pre-engine hooks, override individual methods with `#[bind_resolved_func(...)]`.
+See `ATBLPlayerController::ServerSubmitIdToken` for an early sender.
+
 Other indirect dispatch, unsupported tail branches, missing unwind metadata,
 inlined bodies, and folded leaf stubs fail closed. There is no fallback to
 calling the exec wrapper with a guessed native ABI.

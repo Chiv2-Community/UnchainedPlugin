@@ -232,6 +232,7 @@ fn color_result_is_forwarded_with_aligned_or_misaligned_storage() {
             .register(Entry(color_result))
     }
     .unwrap();
+    // Both calls must use the thread that resolved the shared observation binding.
     for offset in [0, 1] {
         let mut buffer = Buffer([0; size_of::<FLinearColor>() + 1]);
         unsafe {
@@ -244,6 +245,6 @@ fn color_result_is_forwarded_with_aligned_or_misaligned_storage() {
             let color = result.read_unaligned();
             assert_eq!((color.red, color.green, color.blue, color.alpha), (1.0, 0.5, 0.25, 1.0));
         }
+        assert_eq!(COLOR_ENTRIES.swap(0, Ordering::SeqCst), 1, "offset {offset}");
     }
-    assert_eq!(COLOR_ENTRIES.load(Ordering::SeqCst), 2);
 }
