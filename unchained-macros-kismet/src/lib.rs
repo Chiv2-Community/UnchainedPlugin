@@ -393,7 +393,7 @@ mod tests {
                 ..environment
             },
         ] {
-            assert!(unsafe { environment.resolve_body_call(LiveThunkAddress(1), 0) }
+            assert!(unsafe { environment.resolve_body_call(function(0, u16::MAX), 0) }
                 .unwrap_err()
                 .contains("null address"));
         }

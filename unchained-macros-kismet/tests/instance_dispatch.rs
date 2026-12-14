@@ -10,7 +10,7 @@ use unchained_macros_kismet::{
 
 pub type BindingSelector = ();
 
-// All wrappers have unwind records and the same step. Only the order of the
+// Stepped wrappers have unwind records and the same step. Only the order of the
 // receiver call and unrelated cleanup distinguishes the two virtual cases.
 core::arch::global_asm!(
     r#"
@@ -54,6 +54,25 @@ core::arch::global_asm!(
     wrapper fixture_direct, ordinary
     wrapper fixture_virtual, dispatch, cleanup
     wrapper fixture_wrong_receiver, cleanup, dispatch
+    .seh_proc fixture_tail_body
+    fixture_tail_body:
+        push rbx
+        .seh_pushreg rbx
+        .seh_endprologue
+        mov byte ptr [rcx], 1
+        pop rbx
+        ret
+    .seh_endproc
+    .globl fixture_tail
+    fixture_tail:
+        mov rax, [rdx + 32]
+        .byte 0x45, 0x33, 0xc0
+        test rax, rax
+        setne r8b
+        .byte 0x4c, 0x03, 0xc0
+        mov [rdx + 32], r8
+        .byte 0xe9
+        .long fixture_tail_body - . - 4
     "#,
     direct = sym direct,
 );
@@ -63,9 +82,10 @@ unsafe extern "C" {
     fn fixture_direct();
     fn fixture_virtual();
     fn fixture_wrong_receiver();
+    fn fixture_tail();
 }
 
-struct Fixture;
+struct Fixture(bool);
 
 struct ReflectionFixture {
     first_dispatch: Cell<bool>,
@@ -75,6 +95,7 @@ struct ReflectionFixture {
 impl Fixture {
     unsafe fn ordinary(self: *mut Self, value: u32) -> u32 {}
     unsafe fn dispatched(self: *mut Self, value: u32) -> u32 {}
+    unsafe fn tail(self: *mut Self) {}
 }
 
 #[inline(never)]
@@ -90,6 +111,7 @@ unsafe impl Reflection for ReflectionFixture {
     unsafe fn find_function(&self, _: &str, member: &str) -> Result<FunctionMetadata, String> {
         let thunk = match member {
             "ordinary" => fixture_direct,
+            "tail" => fixture_tail,
             "dispatched" if self.first_dispatch.replace(false) => fixture_wrong_receiver,
             "dispatched" => fixture_virtual,
             _ => unreachable!(),
@@ -99,8 +121,8 @@ unsafe impl Reflection for ReflectionFixture {
             is_static: false,
             network: NetworkRole::Local,
             exec_thunk: LiveThunkAddress(thunk as *const () as usize),
-            num_parms: 2,
-            return_value_offset: 0,
+            num_parms: if member == "tail" { 0 } else { 2 },
+            return_value_offset: if member == "tail" { u16::MAX } else { 0 },
         })
     }
 
@@ -118,7 +140,7 @@ fn instance_bindings_select_the_native_body_before_cleanup() {
         module_base: module.0 as usize,
         frame_step: step,
         frame_step_explicit: step,
-        frame_code_offset: 0,
+        frame_code_offset: 32,
     };
     // A later call on the right receiver cannot rescue a different first dispatch.
     let reflection = ReflectionFixture {
@@ -129,7 +151,10 @@ fn instance_bindings_select_the_native_body_before_cleanup() {
     assert!(error.contains("does not match the primary-vtable call"), "{error}");
 
     unsafe { context.initialize_reflected_bindings(()) }.unwrap();
-    let instance = &mut Fixture as *mut Fixture;
+    let mut fixture = Fixture(false);
+    let instance = &mut fixture as *mut Fixture;
+    unsafe { instance.tail() };
+    assert!(fixture.0);
     assert_eq!(unsafe { instance.ordinary(40) }, 41);
     assert_eq!(unsafe { instance.dispatched(40) }, 42);
 }

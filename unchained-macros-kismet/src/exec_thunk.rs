@@ -43,11 +43,21 @@ impl ExecEnvironment {
     }
 
     /// Select the thunk parameter convention from the reflected argument count.
-    pub(super) unsafe fn resolve_body_call(self, thunk: LiveThunkAddress, arguments: u8) -> Result<BodyCall, String> {
+    pub(super) unsafe fn resolve_body_call(
+        self,
+        function: crate::FunctionMetadata,
+        arguments: u8,
+    ) -> Result<BodyCall, String> {
         if self.module_base == 0 || self.frame_step == 0 || self.frame_step_explicit == 0 {
             return Err("Kismet executable environment contains a null address".into());
         }
 
+        let thunk = function.exec_thunk;
+        if function.num_parms == 0 && !function.is_static {
+            if let Some(target) = unsafe { self.void_tail_target(thunk)? } {
+                return Ok(BodyCall::Direct(target));
+            }
+        }
         let parameters = if arguments == 0 {
             ExecThunkParameters::NoArguments {
                 frame_code_offset: self.frame_code_offset,
@@ -57,6 +67,26 @@ impl ExecEnvironment {
         };
 
         unsafe { self.decode_body_call(thunk, parameters) }
+    }
+
+    // This leaf has no unwind extent. Bound the entire recognized wrapper before reading it.
+    unsafe fn void_tail_target(self, LiveThunkAddress(start): LiveThunkAddress) -> Result<Option<usize>, String> {
+        let end = start.checked_add(26).ok_or("Tail thunk overflow")?;
+        let mut image = 0;
+        if !unsafe { RtlLookupFunctionEntry(start as u64, &mut image, None) }.is_null()
+            || !unsafe { self.executable_range(start, end) }
+        {
+            return Ok(None);
+        }
+        let bytes = unsafe { &*(start as *const [u8; 26]) };
+        let Some(delta) = void_tail_displacement(bytes, self.frame_code_offset) else {
+            return Ok(None);
+        };
+        let target = end
+            .checked_add_signed(delta as isize)
+            .ok_or("Tail destination overflow")?;
+        unsafe { self.extent(target)? };
+        Ok(Some(target))
     }
 
     unsafe fn executable_range(self, address: usize, end: usize) -> bool {
@@ -197,6 +227,18 @@ impl BodyCall {
             Self::Indirect { .. } => Err("Indirect calls require a reflected instance method".into()),
         }
     }
+}
+
+// MSVC leaves RCX untouched, advances FFrame::Code using the unused result register,
+// then jumps directly to the body. Accept no prefix, intervening code or indirect jump.
+fn void_tail_displacement(bytes: &[u8; 26], offset: usize) -> Option<i32> {
+    let [
+        0x48, 0x8b, 0x42, load, // mov rax,[rdx+disp8]
+        0x45, 0x33, 0xc0, 0x48, 0x85, 0xc0, // xor r8d,r8d; test rax,rax
+        0x41, 0x0f, 0x95, 0xc0, 0x4c, 0x03, 0xc0, // setne r8b; add r8,rax
+        0x4c, 0x89, 0x42, store, 0xe9, a, b, c, d, // mov [rdx+disp8],r8; jmp rel32
+    ] = *bytes else { return None };
+    (load == store && load <= i8::MAX as u8 && usize::from(load) == offset).then(|| i32::from_le_bytes([a, b, c, d]))
 }
 
 fn find_body_call(
@@ -460,6 +502,21 @@ mod tests {
             .unwrap_err()
             .contains(diagnostic));
         assert!(no_arguments(&no_args).unwrap_err().contains(diagnostic));
+    }
+
+    #[test]
+    fn void_tail_requires_exact_frame_update_and_direct_jump() {
+        let bytes = [
+            0x48, 0x8b, 0x42, 32, 0x45, 0x33, 0xc0, 0x48, 0x85, 0xc0, 0x41, 0x0f, 0x95, 0xc0, 0x4c, 0x03, 0xc0, 0x4c,
+            0x89, 0x42, 32, 0xe9, 0x80, 0xff, 0xff, 0xff,
+        ];
+        assert_eq!(super::void_tail_displacement(&bytes, 32), Some(-128));
+        assert_eq!(super::void_tail_displacement(&bytes, 40), None);
+        for i in 0..22 {
+            let mut malformed = bytes;
+            malformed[i] ^= 1;
+            assert_eq!(super::void_tail_displacement(&malformed, 32), None);
+        }
     }
 
     #[test]
