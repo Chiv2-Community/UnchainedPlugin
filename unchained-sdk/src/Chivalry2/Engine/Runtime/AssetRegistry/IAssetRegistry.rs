@@ -59,21 +59,6 @@ impl IAssetRegistry {
 }
 
 impl IAssetRegistry {
-    /// # Safety
-    /// On the game thread after GetAssetRegistry is bound, for a verified interface call.
-    pub(crate) unsafe fn reflected_slot(offset: usize) -> Result<usize, String> {
-        // Serialize bounds the verified portion of this secondary table.
-        if offset >= 0x1f8 || offset % size_of::<usize>() != 0 {
-            return Err(format!("Invalid asset registry interface slot {offset:#x}"));
-        }
-        let interface = unsafe { Self::asset_registry_interface()? };
-        let table = unsafe { interface.cast::<*const usize>().read() };
-        if table.is_null() {
-            return Err("Missing asset registry interface vtable".into());
-        }
-        Ok(unsafe { table.byte_add(offset).read() })
-    }
-
     /// Obtain the native secondary-base pointer; an object pointer is not a fallback.
     ///
     /// # Safety

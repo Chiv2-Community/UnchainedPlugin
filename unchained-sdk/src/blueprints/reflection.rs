@@ -32,11 +32,24 @@ unsafe fn default_object_vtable(owner: &str) -> Result<*const usize, String> {
     if object.is_null() {
         return Err(format!("No default object for {owner}"));
     }
+    unsafe { native_vtable(object, owner) }
+}
+
+unsafe fn native_vtable<T>(object: *const T, owner: &str) -> Result<*const usize, String> {
     let vtable = unsafe { object.cast::<*const usize>().read() };
     if vtable.is_null() {
         return Err(format!("Null vtable for {owner}"));
     }
     Ok(vtable)
+}
+
+unsafe fn asset_registry_slot(offset: usize) -> Result<usize, String> {
+    // Serialize bounds the verified portion of the singleton's secondary table.
+    if offset >= 0x1f8 || offset % size_of::<usize>() != 0 {
+        return Err(format!("Invalid asset registry interface slot {offset:#x}"));
+    }
+    let interface = unsafe { IAssetRegistry::asset_registry_interface()? };
+    Ok(unsafe { native_vtable(interface, "IAssetRegistry")?.byte_add(offset).read() })
 }
 
 unsafe fn metadata(function: *const UFunction) -> FunctionMetadata {
@@ -65,7 +78,7 @@ unsafe fn metadata(function: *const UFunction) -> FunctionMetadata {
 unsafe impl Reflection for EngineReflection {
     fn interface_reader(&self, owner: &str) -> Option<unchained_macros_kismet::InterfaceSlot> {
         match owner {
-            "/Script/AssetRegistry.AssetRegistry" => Some(IAssetRegistry::reflected_slot),
+            "/Script/AssetRegistry.AssetRegistry" => Some(asset_registry_slot),
             _ => None,
         }
     }
