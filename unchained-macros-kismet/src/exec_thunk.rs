@@ -72,20 +72,19 @@ impl ExecEnvironment {
 
     // This leaf has no unwind extent. Bound the entire recognized wrapper before reading it.
     unsafe fn void_tail_target(self, LiveThunkAddress(start): LiveThunkAddress) -> Result<BodyCall, String> {
-        let end = start.checked_add(size_of::<VoidTail>()).ok_or("Tail thunk overflow")?;
-        if !unsafe { self.executable_range(start, end) } {
-            return Err("Tail thunk is outside executable memory".into());
-        }
+        let range = unsafe { self.executable_range(start, size_of::<VoidTail>())? };
         let bytes = unsafe { &*(start as *const VoidTail) };
         let delta = void_tail_displacement(bytes, self.frame_code_offset).ok_or("Unsupported leaf thunk")?;
-        let target = end
+        let target = range
+            .end
             .checked_add_signed(delta as isize)
             .ok_or("Tail destination overflow")?;
         unsafe { self.extent(target)? };
         Ok(BodyCall::Direct(target))
     }
 
-    unsafe fn executable_range(self, address: usize, end: usize) -> bool {
+    unsafe fn executable_range(self, address: usize, len: usize) -> Result<Range<usize>, String> {
+        let end = address.checked_add(len).ok_or("Executable range overflow")?;
         let mut info = MEMORY_BASIC_INFORMATION::default();
 
         let read = unsafe {
@@ -96,7 +95,7 @@ impl ExecEnvironment {
             )
         };
 
-        read != 0
+        if read != 0
             && info.AllocationBase as usize == self.module_base
             && info.State == MEM_COMMIT
             && !info.Protect.contains(PAGE_GUARD)
@@ -104,15 +103,15 @@ impl ExecEnvironment {
             && (info.BaseAddress as usize)
                 .checked_add(info.RegionSize)
                 .is_some_and(|limit| end <= limit)
+        {
+            Ok(address..end)
+        } else {
+            Err("Range is outside the game module's executable memory".into())
+        }
     }
 
     pub(super) unsafe fn verify_vtable_target(self, target: usize) -> Result<(), String> {
-        let end = target.checked_add(1).ok_or("Vtable target address overflow")?;
-        if unsafe { self.executable_range(target, end) } {
-            Ok(())
-        } else {
-            Err("Vtable target is outside the game module's executable memory".into())
-        }
+        unsafe { self.executable_range(target, 1) }.map(|_| ())
     }
 
     pub(super) unsafe fn extent(self, address: usize) -> Result<Range<usize>, String> {
@@ -126,23 +125,14 @@ impl ExecEnvironment {
             return Ok(None);
         };
 
-        let start = image
-            .checked_add(u64::from(entry.BeginAddress))
-            .ok_or("Unwind address overflow")? as usize;
-
-        let end = image
-            .checked_add(u64::from(entry.EndAddress))
-            .ok_or("Unwind address overflow")? as usize;
-
         if image as usize != self.module_base
-            || start != address
-            || end <= start
-            || !unsafe { self.executable_range(start, end) }
+            || address.checked_sub(self.module_base) != Some(entry.BeginAddress as usize)
+            || entry.EndAddress <= entry.BeginAddress
         {
             return Err("Address is not an executable function entry in the game module".into());
         }
-
-        Ok(Some(start..end))
+        let len = (entry.EndAddress - entry.BeginAddress) as usize;
+        unsafe { self.executable_range(address, len) }.map(Some)
     }
 
     /// Decode the direct call following parameter handling and return its live target address.
@@ -337,24 +327,18 @@ mod tests {
 
     fn call(bytes: &mut Vec<u8>, target: usize) {
         let next = 0x1000 + bytes.len() + 5;
-
         bytes.push(0xe8);
-
         bytes.extend_from_slice(&i32::try_from(target as isize - next as isize).unwrap().to_le_bytes());
     }
 
     #[test]
     fn direct_body_precedes_cleanup_after_the_final_step() {
         let mut bytes = Vec::new();
-
         call(&mut bytes, 0x1100);
         call(&mut bytes, 0x1500); // A helper between steps is not the final body.
         call(&mut bytes, 0x1200);
-
         call(&mut bytes, 0x1300);
-
         call(&mut bytes, 0x1400);
-
         bytes.push(0xc3);
 
         assert_eq!(
@@ -384,19 +368,14 @@ mod tests {
         0x48, 0x89, 0x42, 0x48, // mov [rdx+0x48], rax
     ];
 
-    fn no_arguments(bytes: &[u8]) -> Result<BodyCall, String> {
-        decode(
-            bytes,
-            ExecThunkParameters::NoArguments {
-                frame_code_offset: 0x48,
-            },
-        )
-    }
+    const NO_ARGUMENTS: ExecThunkParameters = ExecThunkParameters::NoArguments {
+        frame_code_offset: 0x48,
+    };
 
     #[test]
     fn no_argument_indirect_dispatch_requires_receiver_verification() {
         let bytes = [ADVANCE, &[0xff, 0x50, 0x20, 0xc3]].concat();
-        let call = no_arguments(&bytes).unwrap();
+        let call = decode(&bytes, NO_ARGUMENTS).unwrap();
         assert_eq!(
             call,
             BodyCall::Indirect {
@@ -409,19 +388,17 @@ mod tests {
     #[test_case(ADVANCE; "static return storage")]
     #[test_case(ALTERNATE_ADVANCE; "instance return storage")]
     fn no_arguments_selects_body_before_conditional_cleanup(advance: &[u8]) {
-        let mut bytes = advance.to_vec();
-        call(&mut bytes, 0x1300);
+        let mut bytes = with_body(advance, 0x1300);
         bytes.extend_from_slice(&[0x74, 0x05]); // Skip cleanup, not the native body.
         call(&mut bytes, 0x1400);
         bytes.push(0xc3);
 
-        assert_eq!(no_arguments(&bytes).unwrap().direct(), Ok(0x1300));
+        assert_eq!(decode(&bytes, NO_ARGUMENTS), Ok(BodyCall::Direct(0x1300)));
     }
 
     fn with_body(prefix: &[u8], target: usize) -> Vec<u8> {
         let mut bytes = prefix.to_vec();
         call(&mut bytes, target);
-        bytes.push(0xc3);
         bytes
     }
 
@@ -431,26 +408,20 @@ mod tests {
         assert!(decode(&with_body(ADVANCE, 0x1300), parameters).is_err());
     }
 
-    #[test_case(&[], &[]; "missing frame advancement")]
-    #[test_case(&[0x48, 0x89, 0xca], ADVANCE; "frame register replaced before advancement")]
-    #[test_case(&[0xe8, 0, 0, 0, 0], ADVANCE; "helper called before advancement")]
-    fn no_arguments_requires_valid_frame_advancement(prefix: &[u8], advance: &[u8]) {
-        assert!(no_arguments(&with_body(&[prefix, advance].concat(), 0x1300)).is_err());
+    #[test_case(&[], "No supported"; "missing frame advancement")]
+    #[test_case(&[&[0x48, 0x89, 0xca], ADVANCE], "Unsupported prefix"; "frame register replaced")]
+    #[test_case(&[&[0xe8, 0, 0, 0, 0], ADVANCE], "Unsupported prefix"; "helper before advancement")]
+    #[test_case(&[ADVANCE, &[0x74, 0]], "Branch before"; "branch before body")]
+    fn no_arguments_requires_valid_frame_advancement(prefix: &[&[u8]], diagnostic: &str) {
+        let bytes = with_body(&prefix.concat(), 0x1300);
+        assert!(decode(&bytes, NO_ARGUMENTS).unwrap_err().contains(diagnostic));
     }
 
     #[test_case(0x1100; "unexpected frame step")]
     #[test_case(0x1200; "unexpected explicit step")]
     #[test_case(0x3000; "outside module")]
     fn no_arguments_rejects_invalid_callees(target: usize) {
-        assert!(no_arguments(&with_body(ADVANCE, target)).is_err());
-    }
-
-    #[test]
-    fn no_arguments_rejects_branch_before_body() {
-        let mut bytes = ADVANCE.to_vec();
-        bytes.extend_from_slice(&[0x74, 0]);
-        call(&mut bytes, 0x1300);
-        assert!(no_arguments(&bytes).unwrap_err().contains("Branch before"));
+        assert!(decode(&with_body(ADVANCE, target), NO_ARGUMENTS).is_err());
     }
 
     #[test_case(5, 0xc0; "zero a different counter")]
@@ -461,7 +432,7 @@ mod tests {
     fn no_arguments_rejects_changed_advancement_semantics(offset: usize, replacement: u8) {
         let mut bytes = with_body(ADVANCE, 0x1300);
         bytes[offset] = replacement;
-        assert!(no_arguments(&bytes).is_err());
+        assert!(decode(&bytes, NO_ARGUMENTS).is_err());
     }
 
     #[test_case(&[0xe8, 0, 0], "Invalid instruction"; "truncated call")]
@@ -479,7 +450,7 @@ mod tests {
         assert!(decode(&stepped, ExecThunkParameters::Stepped)
             .unwrap_err()
             .contains(diagnostic));
-        assert!(no_arguments(&no_args).unwrap_err().contains(diagnostic));
+        assert!(decode(&no_args, NO_ARGUMENTS).unwrap_err().contains(diagnostic));
     }
 
     #[test_case(32, |_| {}, Some(-256); "backward jump")]
@@ -499,6 +470,6 @@ mod tests {
 
     #[test]
     fn frame_advance_without_native_body_is_rejected() {
-        assert!(no_arguments(ADVANCE).unwrap_err().contains("No native body"));
+        assert!(decode(ADVANCE, NO_ARGUMENTS).unwrap_err().contains("No native body"));
     }
 }
