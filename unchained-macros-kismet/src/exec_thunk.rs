@@ -285,7 +285,7 @@ fn find_body_call(
 mod tests {
     use super::{find_body_call, BodyCall, ExecThunkParameters, LiveThunkAddress};
 
-    fn decode(bytes: &[u8], parameters: ExecThunkParameters) -> Result<usize, String> {
+    fn decode(bytes: &[u8], parameters: ExecThunkParameters) -> Result<BodyCall, String> {
         find_body_call(
             bytes,
             LiveThunkAddress(0x1000),
@@ -293,8 +293,7 @@ mod tests {
             0x1200,
             0x1000..0x2000,
             parameters,
-        )?
-        .direct()
+        )
     }
 
     fn call(bytes: &mut Vec<u8>, target: usize) {
@@ -319,7 +318,10 @@ mod tests {
 
         bytes.push(0xc3);
 
-        assert_eq!(decode(&bytes, ExecThunkParameters::Stepped), Ok(0x1300));
+        assert_eq!(
+            decode(&bytes, ExecThunkParameters::Stepped),
+            Ok(BodyCall::Direct(0x1300))
+        );
     }
 
     // Synthetic Code += (Code != nullptr), saving the VM result pointer in a nonvolatile register.
@@ -343,7 +345,7 @@ mod tests {
         0x48, 0x89, 0x42, 0x48, // mov [rdx+0x48], rax
     ];
 
-    fn no_arguments(bytes: &[u8]) -> Result<usize, String> {
+    fn no_arguments(bytes: &[u8]) -> Result<BodyCall, String> {
         decode(
             bytes,
             ExecThunkParameters::NoArguments {
@@ -355,17 +357,7 @@ mod tests {
     #[test]
     fn no_argument_indirect_dispatch_requires_receiver_verification() {
         let bytes = [ADVANCE, &[0xff, 0x50, 0x20, 0xc3]].concat();
-        let call = find_body_call(
-            &bytes,
-            LiveThunkAddress(0x1000),
-            0x1100,
-            0x1200,
-            0x1000..0x2000,
-            ExecThunkParameters::NoArguments {
-                frame_code_offset: 0x48,
-            },
-        )
-        .unwrap();
+        let call = no_arguments(&bytes).unwrap();
         assert_eq!(
             call,
             BodyCall::Indirect {
@@ -387,7 +379,7 @@ mod tests {
 
         bytes.push(0xc3);
 
-        assert_eq!(no_arguments(&bytes).unwrap(), 0x1300);
+        assert_eq!(no_arguments(&bytes).unwrap().direct(), Ok(0x1300));
 
         assert!(decode(&bytes, ExecThunkParameters::Stepped).is_err());
 
