@@ -10,7 +10,8 @@ struct RpcArgs {
 pub(super) enum MethodKind {
     Native,
     Dummy,
-    Rpc { validated: bool },
+    ValidatedRpc,
+    UnvalidatedRpc,
 }
 
 impl MethodKind {
@@ -26,8 +27,10 @@ impl MethodKind {
                     ));
                 }
                 let args = RpcArgs::from_meta(&attr.meta)?;
-                Self::Rpc {
-                    validated: args.with_validation.is_some_and(|value| value.value),
+                if args.with_validation.is_some_and(|value| value.value) {
+                    Self::ValidatedRpc
+                } else {
+                    Self::UnvalidatedRpc
                 }
             } else if path.is_ident("dummy") {
                 attr.meta.require_path_only()?;
@@ -43,9 +46,11 @@ impl MethodKind {
             };
             kind = match (kind, next) {
                 (Self::Native, next) => next,
-                (Self::Rpc { .. }, Self::Rpc { .. }) => return Err(Error::new_spanned(attr, "duplicate #[rpc]")),
                 (Self::Dummy, Self::Dummy) => return Err(Error::new_spanned(attr, "duplicate #[dummy]")),
-                _ => return Err(Error::new_spanned(attr, "#[dummy] cannot be combined with #[rpc]")),
+                (Self::Dummy, _) | (_, Self::Dummy) => {
+                    return Err(Error::new_spanned(attr, "#[dummy] cannot be combined with #[rpc]"))
+                }
+                _ => return Err(Error::new_spanned(attr, "duplicate #[rpc]")),
             };
         }
         Ok(kind)

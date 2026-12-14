@@ -125,11 +125,15 @@ struct Bindings<'a> {
 impl Bindings<'_> {
     fn expand_method(&mut self, mut method: ImplItemFn) -> syn::Result<()> {
         let name = method.sig.ident.unraw().to_string();
-        let kind = MethodKind::take(&mut method, &name)?;
-        if matches!(kind, MethodKind::Dummy) {
-            self.emit_exec(&method, &name, &Tokens::new());
-            return exec_bindings::emit_dummy(self, &method, &name);
-        }
+        let rpc_validation = match MethodKind::take(&mut method, &name)? {
+            MethodKind::Native => None,
+            MethodKind::ValidatedRpc => Some(true),
+            MethodKind::UnvalidatedRpc => Some(false),
+            MethodKind::Dummy => {
+                self.emit_exec(&method, &name, &Tokens::new());
+                return exec_bindings::emit_dummy(self, &method, &name);
+            }
+        };
         let owner = self.owner;
         let receiver = method.sig.receiver().map(|receiver| &receiver.kind);
         let instance = receiver.is_some();
@@ -144,7 +148,7 @@ impl Bindings<'_> {
         };
         let resolver = quote!(::unchained_macros_kismet::KismetReflectionResolver);
         let check;
-        let constructor = if let MethodKind::Rpc { validated } = kind {
+        let constructor = if let Some(validated) = rpc_validation {
             if returns_value
                 || !matches!(receiver, Some(syn::ReceiverKind::Typed(_, ty)) if mutable_pointer(ty).is_some())
             {
@@ -275,6 +279,7 @@ mod tests {
             quote!(#[rpc(with_validation = false, with_validation = true)]),
             quote!(#[rpc(unexpected = true)]),
             quote!(#[rpc] #[rpc]),
+            quote!(#[rpc] #[rpc(with_validation = true)]),
             quote!(#[dummy] #[dummy]),
             quote!(#[rpc] #[dummy]),
             quote!(#[dummy] #[rpc]),
