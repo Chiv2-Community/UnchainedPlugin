@@ -169,18 +169,14 @@ mod tests {
     use super::*;
     use crate::{expand, tests::expand_controller};
 
-    #[test]
-    fn unsupported_results_and_mutable_borrows_are_rejected() {
-        for method in [
-            quote!(Call(value: &mut FString) {}),
-            quote!(Call() -> UnsupportedAggregate {}),
-            quote!(Call(&self) {}),
-            quote!(Call() { todo!() }),
-            quote!(Call<T>(value: T) {}),
-        ] {
-            let result = expand_controller(quote!(#[dummy] unsafe fn #method));
-            assert!(result.is_err(), "accepted {method}");
-        }
+    #[test_case::test_case(quote!(Call(value: &mut FString) {}), "immutable call-scoped borrows"; "mutable input")]
+    #[test_case::test_case(quote!(Call() -> UnsupportedAggregate {}), "unsupported exec observation type"; "unsupported result")]
+    #[test_case::test_case(quote!(Call(&self) {}), "omit the `self` parameter"; "receiver")]
+    #[test_case::test_case(quote!(Call() { todo!() }), "empty unsafe"; "nonempty body")]
+    #[test_case::test_case(quote!(Call<T>(value: T) {}), "non-generic"; "generic method")]
+    fn rejects_invalid_exec_declaration(method: Tokens, diagnostic: &str) {
+        let error = expand_controller(quote!(#[dummy] unsafe fn #method)).unwrap_err();
+        assert!(error.to_string().contains(diagnostic), "{error}");
     }
 
     #[test]
