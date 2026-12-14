@@ -7,7 +7,7 @@ use syn::{Ident, ImplItem, ImplItemFn, ItemImpl, LitStr, Type};
 
 mod exec_bindings;
 mod method_attributes;
-use method_attributes::MethodAttributes;
+use method_attributes::MethodKind;
 
 /// Bind native C++ methods by reflected class path through the host's Kismet backend.
 /// Native methods resolve C++ bodies; `#[dummy]` methods observe exec entry only.
@@ -124,9 +124,9 @@ struct Bindings<'a> {
 
 impl Bindings<'_> {
     fn expand_method(&mut self, mut method: ImplItemFn) -> syn::Result<()> {
-        let MethodAttributes { rpc, dummy } = MethodAttributes::take(&mut method)?;
         let name = method.sig.ident.unraw().to_string();
-        if dummy {
+        let kind = MethodKind::take(&mut method, &name)?;
+        if matches!(kind, MethodKind::Dummy) {
             self.emit_exec(&method, &name, &Tokens::new());
             return exec_bindings::emit_dummy(self, &method, &name);
         }
@@ -144,7 +144,7 @@ impl Bindings<'_> {
         };
         let resolver = quote!(::unchained_macros_kismet::KismetReflectionResolver);
         let check;
-        let constructor = if let Some(rpc) = rpc {
+        let constructor = if let MethodKind::Rpc { validated } = kind {
             if returns_value
                 || !matches!(receiver, Some(syn::ReceiverKind::Typed(_, ty)) if mutable_pointer(ty).is_some())
             {
@@ -153,7 +153,6 @@ impl Bindings<'_> {
                     "expected a void instance RPC with self: *mut Self",
                 ));
             }
-            let validated = rpc.with_validation.is_some_and(|value| value.value);
             check = quote!(.with_rpc(#arity, #validated));
             self.emit_binding(
                 method.clone(),
@@ -266,6 +265,33 @@ mod tests {
         assert!(accepts(syn::parse_quote!(*mut Item), syn::parse_quote!(*mut Item)));
         assert!(!accepts(syn::parse_quote!(*mut World), syn::parse_quote!(*mut Item)));
         assert!(!accepts(syn::parse_quote!(&Item), syn::parse_quote!(&Item)));
+    }
+
+    #[test]
+    fn invalid_method_attributes_are_rejected() {
+        for attrs in [
+            quote!(#[rpc(with_validation)]),
+            quote!(#[rpc(with_validation = "true")]),
+            quote!(#[rpc(with_validation = false, with_validation = true)]),
+            quote!(#[rpc(unexpected = true)]),
+            quote!(#[rpc] #[rpc]),
+            quote!(#[dummy] #[dummy]),
+            quote!(#[rpc] #[dummy]),
+            quote!(#[dummy] #[rpc]),
+        ] {
+            assert!(
+                expand_controller(quote!(#attrs unsafe fn Message(self: *mut Self) {})).is_err(),
+                "accepted {attrs}"
+            );
+        }
+    }
+
+    #[test]
+    fn rpc_attribute_rejects_generated_method_names() {
+        for name in [quote!(Message_Implementation), quote!(Message_Validate)] {
+            let error = expand_controller(quote!(#[rpc] unsafe fn #name(self: *mut Self) {})).unwrap_err();
+            assert!(error.to_string().contains("on the root RPC method"));
+        }
     }
 
     #[test]

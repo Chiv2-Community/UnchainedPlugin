@@ -3,39 +3,35 @@ use syn::{Error, ImplItemFn, LitBool};
 
 #[derive(Default, FromMeta)]
 #[darling(from_word = || Ok(Self::default()))]
-pub(super) struct RpcArgs {
-    pub with_validation: Option<LitBool>,
+struct RpcArgs {
+    with_validation: Option<LitBool>,
 }
 
-pub(super) struct MethodAttributes {
-    pub rpc: Option<RpcArgs>,
-    pub dummy: bool,
+pub(super) enum MethodKind {
+    Native,
+    Dummy,
+    Rpc { validated: bool },
 }
 
-impl MethodAttributes {
-    pub fn take(method: &mut ImplItemFn) -> syn::Result<Self> {
-        let mut rpc = None;
-        let mut dummy = false;
+impl MethodKind {
+    pub fn take(method: &mut ImplItemFn, name: &str) -> syn::Result<Self> {
+        let mut kind = Self::Native;
         for attr in std::mem::take(&mut method.attrs) {
             let path = attr.path();
-            if path.is_ident("rpc") {
-                if rpc.is_some() {
-                    return Err(Error::new_spanned(attr, "duplicate #[rpc]"));
-                }
-                let name = method.sig.ident.to_string();
+            let next = if path.is_ident("rpc") {
                 if name.ends_with("_Implementation") || name.ends_with("_Validate") {
                     return Err(Error::new_spanned(
                         attr,
                         "Place #[rpc] on the root RPC method; its receiver methods are generated",
                     ));
                 }
-                rpc = Some(RpcArgs::from_meta(&attr.meta)?);
-            } else if path.is_ident("dummy") {
-                if dummy {
-                    return Err(Error::new_spanned(attr, "duplicate #[dummy]"));
+                let args = RpcArgs::from_meta(&attr.meta)?;
+                Self::Rpc {
+                    validated: args.with_validation.is_some_and(|value| value.value),
                 }
+            } else if path.is_ident("dummy") {
                 attr.meta.require_path_only()?;
-                dummy = true;
+                Self::Dummy
             } else if path.segments.last().is_some_and(|s| s.ident == "bind_resolved_func") {
                 return Err(Error::new_spanned(
                     attr,
@@ -43,45 +39,15 @@ impl MethodAttributes {
                 ));
             } else {
                 method.attrs.push(attr);
-            }
+                continue;
+            };
+            kind = match (kind, next) {
+                (Self::Native, next) => next,
+                (Self::Rpc { .. }, Self::Rpc { .. }) => return Err(Error::new_spanned(attr, "duplicate #[rpc]")),
+                (Self::Dummy, Self::Dummy) => return Err(Error::new_spanned(attr, "duplicate #[dummy]")),
+                _ => return Err(Error::new_spanned(attr, "#[dummy] cannot be combined with #[rpc]")),
+            };
         }
-        if rpc.is_some() && dummy {
-            return Err(Error::new_spanned(
-                &method.sig.ident,
-                "#[dummy] cannot be combined with #[rpc]",
-            ));
-        }
-        Ok(Self { rpc, dummy })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use syn::parse_quote;
-
-    #[test]
-    fn rpc_attribute_rejects_generated_method_names() {
-        for name in ["Message_Implementation", "Message_Validate"] {
-            let name = quote::format_ident!("{name}");
-            let mut method = parse_quote!(#[rpc] unsafe fn #name(self: *mut Self) {});
-            let error = MethodAttributes::take(&mut method)
-                .err()
-                .expect("expected a placement error");
-            assert!(error.to_string().contains("on the root RPC method"));
-        }
-    }
-
-    #[test]
-    fn rpc_options_require_a_single_literal_boolean() {
-        for args in [
-            quote::quote!(with_validation),
-            quote::quote!(with_validation = "true"),
-            quote::quote!(with_validation = false, with_validation = true),
-            quote::quote!(unexpected = true),
-        ] {
-            let attr: syn::Attribute = parse_quote!(#[rpc(#args)]);
-            assert!(RpcArgs::from_meta(&attr.meta).is_err(), "accepted {args}");
-        }
+        Ok(kind)
     }
 }
