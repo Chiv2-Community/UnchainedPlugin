@@ -125,7 +125,7 @@ struct Bindings<'a> {
 
 impl Bindings<'_> {
     fn expand_method(&mut self, mut method: ImplItemFn) -> syn::Result<()> {
-        let MethodAttributes { rpc, dummy } = MethodAttributes::take(&mut method)?;
+        let MethodAttributes { rpc, sender, dummy } = MethodAttributes::take(&mut method)?;
         let name = method.sig.ident.unraw().to_string();
         if dummy {
             self.emit_exec(&method, &name, &Tokens::new());
@@ -144,10 +144,16 @@ impl Bindings<'_> {
             let arity = rpc_arity(&method.sig)?;
             let validated = rpc.with_validation.is_some_and(|value| value.value);
             check = quote!(.with_rpc(#arity, #validated));
-            self.emit_binding(
-                method.clone(),
-                quote!(unsafe { #resolver::rpc_sender(#owner, #member, #arity, #validated) }),
-            );
+            if let Some(binding) = sender {
+                let mut sender = method.clone();
+                sender.attrs.push(binding);
+                self.items.push(ImplItem::Fn(sender));
+            } else {
+                self.emit_binding(
+                    method.clone(),
+                    quote!(unsafe { #resolver::rpc_sender(#owner, #member, #arity, #validated) }),
+                );
+            }
             let root = &method.sig.ident;
             let span = proc_macro2::Span::mixed_site().located_at(root.span());
             method.sig.ident = format_ident!("{}_Implementation", root, span = span);

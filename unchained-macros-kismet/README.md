@@ -117,6 +117,12 @@ Binding checks native instance/network flags, void
 return and argument count. The unsafe declaration supplies the native argument
 types; the generated native methods reuse them verbatim.
 
+For a sender required before engine initialization, combine `#[rpc]` with
+`#[bind_resolved_func(SenderResolver)]`. Only the root method uses that
+resolver and its platform selection. The exec entry, implementation and
+optional validator still use reflection and the Kismet impl's selection.
+Use the same feature and platform coverage for both phases.
+
 Use `#[rpc(with_validation = true)]` for an Unreal `WithValidation` RPC.
 This also generates `Name_Validate` with the native implementation’s arguments
 and a `bool` return. The default is `false`; the setting must match the reflected

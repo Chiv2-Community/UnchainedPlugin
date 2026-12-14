@@ -9,12 +9,14 @@ pub(super) struct RpcArgs {
 
 pub(super) struct MethodAttributes {
     pub rpc: Option<RpcArgs>,
+    pub sender: Option<syn::Attribute>,
     pub dummy: bool,
 }
 
 impl MethodAttributes {
     pub fn take(method: &mut ImplItemFn) -> syn::Result<Self> {
         let mut rpc = None;
+        let mut sender = None;
         let mut dummy = false;
         for attr in std::mem::take(&mut method.attrs) {
             let path = attr.path();
@@ -37,10 +39,10 @@ impl MethodAttributes {
                 attr.meta.require_path_only()?;
                 dummy = true;
             } else if path.segments.last().is_some_and(|s| s.ident == "bind_resolved_func") {
-                return Err(Error::new_spanned(
-                    attr,
-                    "Kismet methods cannot also declare an address binding",
-                ));
+                if sender.is_some() {
+                    return Err(Error::new_spanned(attr, "duplicate RPC sender binding"));
+                }
+                sender = Some(attr);
             } else {
                 method.attrs.push(attr);
             }
@@ -51,7 +53,15 @@ impl MethodAttributes {
                 "#[dummy] cannot be combined with #[rpc]",
             ));
         }
-        Ok(Self { rpc, dummy })
+        if rpc.is_none() {
+            if let Some(attr) = sender {
+                return Err(Error::new_spanned(
+                    attr,
+                    "Kismet methods cannot also declare an address binding without #[rpc]",
+                ));
+            }
+        }
+        Ok(Self { rpc, sender, dummy })
     }
 }
 

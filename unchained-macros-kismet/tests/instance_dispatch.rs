@@ -3,12 +3,20 @@
 #![feature(arbitrary_self_types_pointers)]
 
 use std::cell::Cell;
+use std::num::NonZeroUsize;
+use unchained_macros_core::{initialize_bindings_for, AddressResolver, Resolver};
 use unchained_macros_kismet::{
     kismet_runtime_bindings, ExecEnvironment, FunctionMetadata, KismetContext, LiveThunkAddress, NetworkRole,
     Reflection,
 };
 
 pub type BindingSelector = ();
+
+static EARLY: Resolver<Early> = Resolver {
+    name: "Early",
+    implementation: Early,
+    filter: None,
+};
 
 // Stepped wrappers have unwind records and the same step. Only the order of the
 // receiver call and unrelated cleanup distinguishes the two virtual cases.
@@ -19,10 +27,13 @@ core::arch::global_asm!(
     fixture_step:
         ret
 
-    .macro dispatch
+    .macro dispatch slot=16
         mov rcx, rbx
         mov rax, [rcx]
-        call [rax + 16]
+        call [rax + \slot]
+    .endm
+    .macro receive
+        dispatch 24
     .endm
     .macro cleanup
         mov rcx, [rbx + 8]
@@ -53,6 +64,7 @@ core::arch::global_asm!(
     .endm
     wrapper fixture_direct, ordinary
     wrapper fixture_virtual, dispatch, cleanup
+    wrapper fixture_rpc, receive
     wrapper fixture_wrong_receiver, cleanup, dispatch
     .seh_proc fixture_tail_body
     fixture_tail_body:
@@ -81,11 +93,23 @@ unsafe extern "C" {
     fn fixture_step();
     fn fixture_direct();
     fn fixture_virtual();
+    fn fixture_rpc();
     fn fixture_wrong_receiver();
     fn fixture_tail();
 }
 
 struct Fixture(bool);
+
+struct Early;
+
+impl AddressResolver for Early {
+    type Selector = ();
+    type Context = ();
+
+    unsafe fn resolve(&self, _: &()) -> Result<NonZeroUsize, String> {
+        Ok(NonZeroUsize::new(send as *const () as usize).unwrap())
+    }
+}
 
 struct ReflectionFixture {
     first_dispatch: Cell<bool>,
@@ -96,6 +120,17 @@ impl Fixture {
     unsafe fn ordinary(self: *mut Self, value: u32) -> u32 {}
     unsafe fn dispatched(self: *mut Self, value: u32) -> u32 {}
     unsafe fn tail(self: *mut Self) {}
+    #[rpc]
+    #[bind_resolved_func(Early, &EARLY)]
+    unsafe fn notify(self: *mut Self, value: bool) {}
+}
+
+unsafe extern "C" fn send(this: *mut Fixture, value: bool) {
+    unsafe { (*this).0 = value };
+}
+
+unsafe extern "C" fn receive(this: *mut Fixture, value: bool) {
+    unsafe { (*this).0 = !value };
 }
 
 #[inline(never)]
@@ -112,6 +147,7 @@ unsafe impl Reflection for ReflectionFixture {
         let thunk = match member {
             "ordinary" => fixture_direct,
             "tail" => fixture_tail,
+            "notify" => fixture_rpc,
             "dispatched" if self.first_dispatch.replace(false) => fixture_wrong_receiver,
             "dispatched" => fixture_virtual,
             _ => unreachable!(),
@@ -119,21 +155,41 @@ unsafe impl Reflection for ReflectionFixture {
         Ok(FunctionMetadata {
             is_native: true,
             is_static: false,
-            network: NetworkRole::Local,
+            network: if member == "notify" {
+                NetworkRole::Rpc { with_validation: false }
+            } else {
+                NetworkRole::Local
+            },
             exec_thunk: LiveThunkAddress(thunk as *const () as usize),
-            num_parms: if member == "tail" { 0 } else { 2 },
-            return_value_offset: if member == "tail" { u16::MAX } else { 0 },
+            num_parms: match member {
+                "tail" => 0,
+                "notify" => 1,
+                _ => 2,
+            },
+            return_value_offset: if matches!(member, "tail" | "notify") {
+                u16::MAX
+            } else {
+                0
+            },
         })
     }
 
     unsafe fn default_object_slot(&self, _: &str, slot: usize) -> Result<usize, String> {
-        assert_eq!(slot, 16);
-        Ok(indirect as *const () as usize)
+        match slot {
+            16 => Ok(indirect as *const () as usize),
+            24 => Ok(receive as *const () as usize),
+            _ => unreachable!(),
+        }
     }
 }
 
 #[test]
 fn instance_bindings_select_the_native_body_before_cleanup() {
+    let mut fixture = Fixture(false);
+    let instance = &mut fixture as *mut Fixture;
+    unsafe { initialize_bindings_for::<Early>(&(), ()).unwrap() };
+    unsafe { instance.notify(true) };
+    assert!(fixture.0);
     let module = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None) }.unwrap();
     let step = fixture_step as *const () as usize;
     let environment = ExecEnvironment {
@@ -151,8 +207,8 @@ fn instance_bindings_select_the_native_body_before_cleanup() {
     assert!(error.contains("does not match the primary-vtable call"), "{error}");
 
     unsafe { context.initialize_reflected_bindings(()) }.unwrap();
-    let mut fixture = Fixture(false);
-    let instance = &mut fixture as *mut Fixture;
+    unsafe { instance.notify_Implementation(true) };
+    assert!(!fixture.0);
     unsafe { instance.tail() };
     assert!(fixture.0);
     assert_eq!(unsafe { instance.ordinary(40) }, 41);
