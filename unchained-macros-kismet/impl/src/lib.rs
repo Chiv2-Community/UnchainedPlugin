@@ -135,26 +135,20 @@ impl Bindings<'_> {
                 self.items.push(item);
                 continue;
             };
-            let kind = MethodKind::take(&mut method)?;
-            if !method.attrs.iter().any(is_binding) {
-                roots.push((method, kind));
-                continue;
-            }
-            let name = method.sig.ident.unraw();
-            if matches!(kind, MethodKind::ExecObserver) {
-                return Err(syn::Error::new_spanned(
-                    name,
-                    "#[dummy] cannot also declare an address binding",
-                ));
-            }
-            if !matches!(kind, MethodKind::Native) {
-                // The sender's resolver must not propagate to its siblings.
-                let mut root = method.clone();
-                root.attrs.retain(|attr| !is_binding(attr));
-                roots.push((root, kind));
-            }
-            if self.explicit.insert(name.clone(), method).is_some() {
-                return Err(syn::Error::new_spanned(name, "duplicate explicit binding"));
+            match (MethodKind::take(&mut method)?, method.attrs.iter().any(is_binding)) {
+                (MethodKind::Native, true) => {
+                    let name = method.sig.ident.unraw();
+                    if self.explicit.insert(name.clone(), method).is_some() {
+                        return Err(syn::Error::new_spanned(name, "duplicate explicit binding"));
+                    }
+                }
+                (MethodKind::ExecObserver, true) => {
+                    return Err(syn::Error::new_spanned(
+                        method.sig.ident,
+                        "#[dummy] cannot also declare a binding",
+                    ));
+                }
+                (kind, _) => roots.push((method, kind)),
             }
         }
         for (method, kind) in roots {
@@ -201,10 +195,16 @@ impl Bindings<'_> {
                     ));
                 }
                 check = quote!(.with_rpc(#arity, #has_validator));
-                self.emit_binding(
-                    method.clone(),
-                    quote!(unsafe { #resolver::rpc_sender(#owner, #member, #arity, #has_validator) }),
-                )?;
+                let sender = method.clone();
+                if let Some(index) = method.attrs.iter().position(is_binding) {
+                    method.attrs.remove(index);
+                    self.items.push(ImplItem::Fn(sender));
+                } else {
+                    self.emit_binding(
+                        sender,
+                        quote!(unsafe { #resolver::rpc_sender(#owner, #member, #arity, #has_validator) }),
+                    )?;
+                }
                 let root = &method.sig.ident;
                 let span = proc_macro2::Span::mixed_site().located_at(root.span());
                 method.sig.ident = format_ident!("{}_Implementation", root, span = span);

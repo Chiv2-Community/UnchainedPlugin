@@ -169,10 +169,8 @@ advances `FFrame::Code` and immediately jumps to an unwind-backed native entry.
 Declare ordinary instance methods with `self` alone. Kismet detects direct calls
 and verifies primary-vtable dispatch against the receiver at the native callsite.
 Use `#[rpc]` to generate the RPC sender and receiver bindings.
-For pre-engine hooks, `#[bind_resolved_func(...)]` takes precedence per method.
-Put it on the RPC root for the sender, or declare `execName`, `Name_Implementation`
-or `Name_Validate` explicitly in the same impl. Only the remaining methods use
-reflection. See `ATBLPlayerController::ServerSubmitIdToken` for a sender example.
+For pre-engine hooks, override individual methods with `#[bind_resolved_func(...)]`.
+See `ATBLPlayerController::ServerSubmitIdToken` for an early sender.
 
 Other indirect dispatch, unsupported tail branches, missing unwind metadata,
 inlined bodies, and folded leaf stubs fail closed. There is no fallback to
