@@ -54,15 +54,10 @@ core::arch::global_asm!(
     wrapper fixture_direct, ordinary
     wrapper fixture_virtual, dispatch, cleanup
     wrapper fixture_wrong_receiver, cleanup, dispatch
-    .seh_proc fixture_tail_body
-    fixture_tail_body:
-        push rbx
-        .seh_pushreg rbx
-        .seh_endprologue
-        mov byte ptr [rcx], 1
-        pop rbx
-        ret
-    .seh_endproc
+    .macro mark_called
+        mov byte ptr [rbx], 1
+    .endm
+    wrapper fixture_tail_body, mark_called
     .globl fixture_tail
     fixture_tail:
         mov rax, [rdx + 32]

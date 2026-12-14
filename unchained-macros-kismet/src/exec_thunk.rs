@@ -52,12 +52,6 @@ impl ExecEnvironment {
             return Err("Kismet executable environment contains a null address".into());
         }
 
-        let thunk = function.exec_thunk;
-        if function.num_parms == 0 && !function.is_static {
-            if let Some(target) = unsafe { self.void_tail_target(thunk)? } {
-                return Ok(BodyCall::Direct(target));
-            }
-        }
         let parameters = if arguments == 0 {
             ExecThunkParameters::NoArguments {
                 frame_code_offset: self.frame_code_offset,
@@ -66,27 +60,28 @@ impl ExecEnvironment {
             ExecThunkParameters::Stepped
         };
 
-        unsafe { self.decode_body_call(thunk, parameters) }
+        let thunk = function.exec_thunk;
+        let range = match unsafe { self.unwind_extent(thunk.0)? } {
+            Some(range) => range,
+            None if function.num_parms == 0 && !function.is_static => return unsafe { self.void_tail_target(thunk) },
+            None => return Err("Code has no x64 unwind entry".into()),
+        };
+        unsafe { self.decode_body_call(range, parameters) }
     }
 
     // This leaf has no unwind extent. Bound the entire recognized wrapper before reading it.
-    unsafe fn void_tail_target(self, LiveThunkAddress(start): LiveThunkAddress) -> Result<Option<usize>, String> {
+    unsafe fn void_tail_target(self, LiveThunkAddress(start): LiveThunkAddress) -> Result<BodyCall, String> {
         let end = start.checked_add(26).ok_or("Tail thunk overflow")?;
-        let mut image = 0;
-        if !unsafe { RtlLookupFunctionEntry(start as u64, &mut image, None) }.is_null()
-            || !unsafe { self.executable_range(start, end) }
-        {
-            return Ok(None);
+        if !unsafe { self.executable_range(start, end) } {
+            return Err("Tail thunk is outside executable memory".into());
         }
         let bytes = unsafe { &*(start as *const [u8; 26]) };
-        let Some(delta) = void_tail_displacement(bytes, self.frame_code_offset) else {
-            return Ok(None);
-        };
+        let delta = void_tail_displacement(bytes, self.frame_code_offset).ok_or("Unsupported leaf thunk")?;
         let target = end
             .checked_add_signed(delta as isize)
             .ok_or("Tail destination overflow")?;
         unsafe { self.extent(target)? };
-        Ok(Some(target))
+        Ok(BodyCall::Direct(target))
     }
 
     unsafe fn executable_range(self, address: usize, end: usize) -> bool {
@@ -120,10 +115,14 @@ impl ExecEnvironment {
     }
 
     pub(super) unsafe fn extent(self, address: usize) -> Result<Range<usize>, String> {
+        unsafe { self.unwind_extent(address)? }.ok_or_else(|| "Code has no x64 unwind entry".into())
+    }
+
+    unsafe fn unwind_extent(self, address: usize) -> Result<Option<Range<usize>>, String> {
         let mut image = 0;
 
         let Some(entry) = (unsafe { RtlLookupFunctionEntry(address as u64, &mut image, None).as_ref() }) else {
-            return Err("Code has no x64 unwind entry; leaf/no-op bodies are unsupported".into());
+            return Ok(None);
         };
 
         let start = image
@@ -142,7 +141,7 @@ impl ExecEnvironment {
             return Err("Address is not an executable function entry in the game module".into());
         }
 
-        Ok(start..end)
+        Ok(Some(start..end))
     }
 
     /// Decode the direct call following parameter handling and return its live target address.
@@ -154,14 +153,10 @@ impl ExecEnvironment {
         thunk: LiveThunkAddress,
         parameters: ExecThunkParameters,
     ) -> Result<usize, String> {
-        unsafe { self.decode_body_call(thunk, parameters)? }.direct()
+        unsafe { self.decode_body_call(self.extent(thunk.0)?, parameters)? }.direct()
     }
 
-    unsafe fn decode_body_call(
-        self,
-        thunk: LiveThunkAddress,
-        parameters: ExecThunkParameters,
-    ) -> Result<BodyCall, String> {
+    unsafe fn decode_body_call(self, range: Range<usize>, parameters: ExecThunkParameters) -> Result<BodyCall, String> {
         let mut module = MODULEINFO::default();
 
         unsafe {
@@ -179,8 +174,6 @@ impl ExecEnvironment {
             .checked_add(module.SizeOfImage as usize)
             .ok_or("Module range overflow")?;
 
-        let range = unsafe { self.extent(thunk.0) }?;
-
         if range.end > end {
             return Err("Exec thunk exceeds the game module".into());
         }
@@ -189,7 +182,7 @@ impl ExecEnvironment {
 
         let target = find_body_call(
             bytes,
-            thunk,
+            LiveThunkAddress(range.start),
             self.frame_step,
             self.frame_step_explicit,
             self.module_base..end,
