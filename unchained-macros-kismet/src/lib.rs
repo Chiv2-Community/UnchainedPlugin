@@ -93,6 +93,10 @@ impl LiveThunkAddress {
 }
 
 impl FunctionMetadata {
+    fn returns_value(&self) -> bool {
+        self.return_value_offset != u16::MAX
+    }
+
     fn arguments(&self) -> Result<u8, String> {
         if !self.is_native {
             return Err("Reflected function is not native. Remove its native binding; use ProcessEvent to invoke its UFunction.".into());
@@ -101,7 +105,7 @@ impl FunctionMetadata {
         self.exec_thunk.nonzero()?;
 
         self.num_parms
-            .checked_sub(u8::from(self.return_value_offset != u16::MAX))
+            .checked_sub(u8::from(self.returns_value()))
             .ok_or_else(|| "Invalid reflected parameter count".into())
     }
 }
@@ -147,25 +151,18 @@ impl<S> KismetReflectionResolver<S> {
             }
             return Ok(arguments);
         };
-
-        if sig.is_static != function.is_static {
-            return Err(if self.rpc_validation.is_some() {
-                "Static native method. Remove #[rpc] and the self parameter."
-            } else if function.is_static {
-                "Static native method. Remove the self parameter."
-            } else {
-                "Instance method. Add a self receiver to the declaration."
+        match (sig.is_static, function.is_static) {
+            (false, true) if self.rpc_validation.is_some() => {
+                return Err("Static native method. Remove #[rpc] and the self parameter.".into())
             }
-            .into());
+            (false, true) => return Err("Static native method. Remove the self parameter.".into()),
+            (true, false) => return Err("Instance method. Add a self receiver to the declaration.".into()),
+            _ => {}
         }
-        let returns_value = function.return_value_offset != u16::MAX;
-        if sig.returns_value != returns_value {
-            return Err(if returns_value {
-                "UFunction returns a value. Declare its native return type."
-            } else {
-                "UFunction returns void. Remove the declared return type."
-            }
-            .into());
+        match (sig.returns_value, function.returns_value()) {
+            (true, false) => return Err("UFunction returns void. Remove the declared return type.".into()),
+            (false, true) => return Err("UFunction returns a value. Declare its native return type.".into()),
+            _ => {}
         }
         if !sig.arity.contains(&usize::from(arguments)) {
             return Err(format!(
@@ -176,22 +173,15 @@ impl<S> KismetReflectionResolver<S> {
         let Some(expected_validation) = self.rpc_validation else {
             return Ok(arguments);
         };
-        let with_validation = match function.network {
-            NetworkRole::Local => return Err("Native instance method, not a network RPC. Remove #[rpc].".into()),
-            NetworkRole::InvalidDirection => return Err("Expected exactly one RPC direction. Use #[runtime_bindings] and #[bind_resolved_func] with a resolver for this function.".into()),
-            NetworkRole::Rpc { with_validation } => with_validation,
-        };
-        if expected_validation != with_validation {
-            let attribute = if with_validation {
-                "#[rpc(with_validation = true)]"
-            } else {
-                "#[rpc]"
-            };
-            return Err(format!(
-                "RPC declaration disagrees with FUNC_NetValidate. Use {attribute}."
-            ));
+        match function.network {
+            NetworkRole::Local => Err("Native instance method, not a network RPC. Remove #[rpc].".into()),
+            NetworkRole::InvalidDirection => Err("Expected exactly one RPC direction. Use #[runtime_bindings] and #[bind_resolved_func] with a resolver for this function.".into()),
+            NetworkRole::Rpc { with_validation } if with_validation == expected_validation => Ok(arguments),
+            NetworkRole::Rpc { with_validation } => {
+                let attribute = if with_validation { "#[rpc(with_validation = true)]" } else { "#[rpc]" };
+                Err(format!("RPC declaration disagrees with FUNC_NetValidate. Use {attribute}."))
+            }
         }
-        Ok(arguments)
     }
     pub const fn new(owner: &'static str, member: &'static str) -> Self {
         Self::for_target(owner, member, BindingTarget::Native)

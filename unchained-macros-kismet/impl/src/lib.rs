@@ -94,45 +94,32 @@ fn return_value(output: &syn::ReturnType) -> Option<&Type> {
     }
 }
 
-fn ordinary_signature(sig: &syn::Signature) -> Tokens {
-    let is_static = sig.receiver().is_none();
-    let arity = sig.inputs.len() - usize::from(!is_static);
-    let returns_value = return_value(&sig.output).is_some();
-    let minimum = arity - usize::from(may_have_return_storage(sig));
-    quote!(.with_signature(#is_static, #minimum..=#arity, #returns_value))
+fn mutable_pointer(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::Ptr(p) if matches!(p.mutability, syn::PointerMutability::Mut(_)) => Some(&p.elem),
+        _ => None,
+    }
 }
 
-// A hidden return buffer precedes the reflected arguments and is returned by address.
-fn may_have_return_storage(sig: &syn::Signature) -> bool {
-    let first = sig.inputs.iter().find_map(|arg| match arg {
-        syn::FnArg::Typed(arg) => Some(arg.ty.as_ref()),
-        _ => None,
-    });
+// A hidden return buffer is writable and returned by address.
+fn may_have_return_storage(first: &Type, result: &Type) -> bool {
     let storage = match first {
-        Some(Type::Ptr(p)) if matches!(p.mutability, syn::PointerMutability::Mut(_)) => Some(&p.elem),
-        Some(Type::Reference(r)) if r.mutability.is_some() => Some(&r.elem),
-        _ => None,
+        Type::Reference(r) if r.mutability.is_some() => Some(r.elem.as_ref()),
+        ty => mutable_pointer(ty),
     };
-    match return_value(&sig.output) {
-        Some(Type::Ptr(p)) => storage == Some(&p.elem),
-        Some(Type::Reference(r)) => storage == Some(&r.elem),
+    match result {
+        Type::Ptr(p) => storage == Some(p.elem.as_ref()),
+        Type::Reference(r) => storage == Some(r.elem.as_ref()),
         _ => false,
     }
 }
 
 fn rpc_arity(sig: &syn::Signature) -> syn::Result<usize> {
     // Core checks that `self` points to the implementing type; RPCs specifically require a mutable pointer.
-    let mutable_pointer = match sig.receiver().map(|receiver| &receiver.kind) {
-        Some(syn::ReceiverKind::Typed(_, ty)) => matches!(
-            ty.as_ref(),
-            Type::Ptr(syn::TypePtr {
-                mutability: syn::PointerMutability::Mut(_),
-                ..
-            })
-        ),
-        _ => false,
-    };
-    if !mutable_pointer || return_value(&sig.output).is_some() {
+    let receiver = sig.receiver().map(|receiver| &receiver.kind);
+    if !matches!(receiver, Some(syn::ReceiverKind::Typed(_, ty)) if mutable_pointer(ty).is_some())
+        || return_value(&sig.output).is_some()
+    {
         return Err(syn::Error::new_spanned(
             sig,
             "expected a void instance RPC with self: *mut Self",
@@ -188,7 +175,16 @@ impl Bindings<'_> {
             }
             quote!(unsafe { #resolver::discover_virtual(#owner, #member) })
         } else {
-            check = ordinary_signature(&method.sig);
+            let mut args = method.sig.inputs.iter().skip(usize::from(instance));
+            let arity = args.len();
+            let result = return_value(&method.sig.output);
+            let hidden = match (args.next(), result) {
+                (Some(syn::FnArg::Typed(arg)), Some(ty)) => may_have_return_storage(&arg.ty, ty),
+                _ => false,
+            };
+            let minimum = arity - usize::from(hidden);
+            let returns_value = result.is_some();
+            check = quote!(.with_signature(!#instance, #minimum..=#arity, #returns_value));
             if instance {
                 quote!(#resolver::instance(#owner, #member))
             } else {
@@ -264,18 +260,11 @@ mod tests {
 
     #[test]
     fn return_storage_requires_a_writable_first_argument_matching_the_result() {
-        assert!(may_have_return_storage(
-            &syn::parse_quote!(unsafe fn name(self: *const Self, output: &mut String) -> &mut String)
-        ));
-        assert!(may_have_return_storage(
-            &syn::parse_quote!(unsafe fn load(output: *mut Item, index: u32) -> *mut Item)
-        ));
-        assert!(!may_have_return_storage(
-            &syn::parse_quote!(unsafe fn find(context: *mut World) -> *mut Item)
-        ));
-        assert!(!may_have_return_storage(
-            &syn::parse_quote!(unsafe fn identity(value: &Item) -> &Item)
-        ));
+        let accepts = |arg, result| may_have_return_storage(&arg, &result);
+        assert!(accepts(syn::parse_quote!(&mut Item), syn::parse_quote!(&mut Item)));
+        assert!(accepts(syn::parse_quote!(*mut Item), syn::parse_quote!(*mut Item)));
+        assert!(!accepts(syn::parse_quote!(*mut World), syn::parse_quote!(*mut Item)));
+        assert!(!accepts(syn::parse_quote!(&Item), syn::parse_quote!(&Item)));
     }
 
     #[test]
