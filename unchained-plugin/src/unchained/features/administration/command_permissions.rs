@@ -191,6 +191,7 @@ mod tests {
         command_type: TypeId::of::<()>(),
         sources: &[CommandSource::ServerConsole, CommandSource::ClientConsole],
         rpc: Some(RpcRole::Required("referee")),
+        discord_role: None,
     };
 
     #[test]

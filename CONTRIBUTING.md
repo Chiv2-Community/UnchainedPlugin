@@ -374,6 +374,7 @@ The macro supplies the same declaration to the handler and the native role index
   `console` accepts client and host consoles; `server_console` accepts only the host console.
 - Set `role = "referee"` to require a named role. A role implies RPC. Use `rpc = true` without a role to inherit
   the native server command's role. The host console can execute directly when allowed by `input`.
+- Use `discord_role = "admin"` for a local command like `listmodmaps` that requires a role only on Discord.
 - Player requests for RPC commands require server authorization for that exact handler. Discord uses its configured
   role mapping and cannot inherit a native player's authorization.
 - Register server commands in `unchained-plugin/src/unchained/features/events.rs::initialize_subscribers`.
@@ -413,6 +414,11 @@ commands.register(ExampleLogCommand);
 ```
 
 Invalid arguments, disallowed inputs and missing grants produce `CommandRejectedEvent`.
+Override `async fn on_unauthorized(&self, request: &CommandRequest) -> Option<String>` to customize
+the reply for disallowed inputs or missing grants. `request.actor` identifies the sender.
+Return `Some(message)` to reply in the originating Discord channel, to the player privately, or
+on the console. Return `None` to stay silent. The command remains rejected either way.
+
 Return `Err` for an operation that failed after dispatch. Its message appears in `CommandFailedEvent`
 and may be shown in chat, so omit secrets. `Ok(())` produces `CommandExecutedEvent`.
 

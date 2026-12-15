@@ -6,7 +6,8 @@ use clap::Parser;
 use unchained_sdk::Chivalry2::Engine::{EFindName, FAssetData, FName, IAssetRegistry, TArray};
 
 #[unchained_plugin_proc_macros::game_command(
-    input(console), name = "listmodmaps", about = "Lists mod assets currently known to the Asset Registry under /Game/Mods"
+    input(console, discord), discord_role = "admin", name = "listmodmaps",
+    about = "Lists mod assets under /Game/Mods in the server or local console"
 )]
 #[derive(Parser)]
 pub struct ListModMapsArgs {}
@@ -16,6 +17,11 @@ pub struct ListModMapsCommand;
 #[async_trait]
 impl Command<ListModMapsArgs> for ListModMapsCommand {
     const GROUP: &'static str = "Mod Management";
+
+    async fn on_unauthorized(&self, _: &CommandRequest) -> Option<String> {
+        Some("Use listmodmaps in your console. Discord access requires the admin role.".into())
+    }
+
     async fn execute(&self, _args: ListModMapsArgs, _command: &CommandRequest) -> Result<(), String> {
         const SAMPLE: usize = 20;
         let (maps, others, omitted) = query_game_thread(|| {
