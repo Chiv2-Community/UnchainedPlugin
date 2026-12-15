@@ -61,8 +61,8 @@ pub fn init_event_system() -> UnchainedEventSystem {
     let message_broadcast_event_publisher = Arc::clone(&message_broadcast_event_bus).start();
 
     let command_subscriber = Arc::new(Mutex::new(CommandSubscriber::new(
-        Box::leak(Box::new(message_broadcast_event_publisher.clone())),
-        Box::leak(Box::new(game_event_publisher.clone()))
+        &message_broadcast_event_publisher,
+        &game_event_publisher,
     )));
 
     UnchainedEventSystem {
