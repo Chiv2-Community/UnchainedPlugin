@@ -10,7 +10,7 @@ use crate::unchained::events::models::GameChatMessage;
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::events::models::NativeChat;
 use crate::unchained::events::models::{
-    ActorIdentity, ChatSource, CommandActor, CommandSource,
+    ChatSource, CommandActor, CommandSource,
 };
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::tools::command_parser::parse_command;
@@ -139,13 +139,7 @@ fn player_command_event(sender: &str, message: &str, chat_type: EChatType, playe
     }
     let content = message.strip_prefix('!')?;
     let command = parse_command(content)?;
-    let actor = CommandActor {
-        display_name: sender.into(),
-        identity: ActorIdentity::GamePlayer {
-            player_id,
-            display_name: sender.into(),
-        },
-    };
+    let actor = CommandActor::player(player_id, sender.into());
     Some(GameEvent::CommandRequestEvent(command.into_request(actor, CommandSource::GameChat)))
 }
 
@@ -186,6 +180,7 @@ fn system_message(line: &str) -> Option<(EChatType, Option<&str>, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::unchained::events::models::ActorIdentity;
 
     #[test]
     fn global_player_command_preserves_arguments() {

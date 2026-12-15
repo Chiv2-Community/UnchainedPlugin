@@ -2,8 +2,6 @@ use serenity::all::{RoleId, UserId};
 use crate::unchained::features::discord::DiscordConfig;
 use unchained_sdk::Chivalry2::TBL::{EChatType::EChatType, EFaction::EFaction};
 use strum::{Display, IntoStaticStr};
-use itertools::Itertools;
-use std::fmt;
 
 use super::combat::{CombatActor, DamageSource};
 
@@ -140,19 +138,11 @@ pub struct CommandActor {
     pub display_name: String,
 }
 
-pub struct Args<'a>(pub &'a [String]);
-
-impl fmt::Display for Args<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.0.is_empty() {
-            f.write_str("<none>")
-        } else {
-            write!(f, "{}", self.0.iter().format(" "))
-        }
-    }
-}
-
 impl CommandActor {
+    pub(crate) fn player(player_id: u64, display_name: String) -> Self {
+        Self { identity: ActorIdentity::GamePlayer { player_id }, display_name }
+    }
+
     pub(crate) fn console(is_server: bool) -> (CommandSource, Self) {
         let (source, identity, name) = if is_server {
             (CommandSource::ServerConsole, ActorIdentity::ServerConsole, "Server Console")
@@ -171,12 +161,8 @@ impl CommandActor {
             .map(|(_, role)| role.clone())
             .collect();
         Self {
-            display_name: username.clone(),
-            identity: ActorIdentity::DiscordUser {
-                user_id,
-                display_name: username,
-                roles,
-            },
+            display_name: username,
+            identity: ActorIdentity::DiscordUser { user_id, roles },
         }
     }
 }
@@ -187,13 +173,9 @@ pub enum ActorIdentity {
     AuthorizedRpcPlayer { player_id: u64, command_type: std::any::TypeId },
     ClientConsole,
     ServerConsole,
-    GamePlayer {
-        player_id: u64,
-        display_name: String,
-    },
+    GamePlayer { player_id: u64 },
     DiscordUser {
         user_id: UserId,
-        display_name: String,
         roles: Vec<String>,
     },
 }
@@ -206,8 +188,6 @@ pub struct CommandRequest {
     pub actor: CommandActor,
     pub source: CommandSource,
 }
-
-pub type CommandExecuted = CommandRequest;
 
 #[derive(Debug, Clone)]
 pub struct CommandRejected {
@@ -224,7 +204,7 @@ pub struct CommandFailed {
 #[cfg(feature = "server_registration")]
 use crate::unchained::features::server_browser::server_metadata::ServerStatus;
 
-/// Triggered when a player uses !admin in-game
+/// Triggered by !admin-alert.
 #[derive(Debug, Clone)]
 pub struct AdminAlert {
     pub reporter: String,
@@ -256,7 +236,7 @@ pub enum GameEvent {
     MatchEndEvent(MatchEnd), // Never dispatched
     GameChatMessageEvent(GameChatMessage),
     CommandRequestEvent(CommandRequest),
-    CommandExecutedEvent(CommandExecuted),
+    CommandExecutedEvent(CommandRequest),
     CommandRejectedEvent(CommandRejected),
     CommandFailedEvent(CommandFailed),
     #[cfg(feature = "server_registration")]
@@ -271,15 +251,6 @@ pub enum GameEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test_case::test_case(&[], "<none>"; "no_arguments")]
-    #[test_case::test_case(&[""], ""; "empty_argument")]
-    #[test_case::test_case(&["hello", "🩸"], "hello 🩸"; "unicode_arguments")]
-    #[test_case::test_case(&["hello world", "", "last"], "hello world  last"; "spaces_and_empty_argument")]
-    fn args_display_joins_arguments(args: &[&str], expected: &str) {
-        let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        assert_eq!(Args(&args).to_string(), expected);
-    }
 
     #[test_case::test_case(&[7], &[]; "notification role grants nothing")]
     #[test_case::test_case(&[8], &["admin"]; "admin does not imply moderator")]

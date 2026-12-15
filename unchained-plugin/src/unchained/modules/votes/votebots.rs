@@ -1,5 +1,5 @@
 use crate::unchained::commands::NATIVE_COMMAND_QUEUE;
-use crate::unchained::modules::vote::{VoteType, ErasedVoteType, VoteTypeHandler};
+use crate::unchained::modules::vote::VoteType;
 use clap::Parser;
 
 #[derive(Parser, Clone, Debug)]
@@ -11,9 +11,8 @@ pub struct AddBotsVoteArgs {
 #[derive(Clone)]
 pub struct AddBotsVote;
 impl VoteType<AddBotsVoteArgs> for AddBotsVote {
-    fn title(&self) -> String { "Add Bots".into() }
     fn description(&self) -> String { "Vote to add AI bots to the current game.".into() }
-    fn vote_description(&self, args: AddBotsVoteArgs) -> String {
+    fn vote_description(&self, args: &AddBotsVoteArgs) -> String {
         format!("Vote to add {} AI bots", args.count)
     }
     fn min_yes_vote_ratio(&self) -> f32 { 0.5 }
@@ -21,9 +20,6 @@ impl VoteType<AddBotsVoteArgs> for AddBotsVote {
     fn on_success(&self, args: AddBotsVoteArgs) {
         let mut queue = NATIVE_COMMAND_QUEUE.lock().unwrap();
         queue.push(format!("addplayerbots {}", args.count));
-    }
-    fn clone_box(&self) -> Box<dyn ErasedVoteType> {
-        Box::new(VoteTypeHandler::new(self.clone()))
     }
 }
 
@@ -34,9 +30,8 @@ pub struct NoBotsVoteArgs {}
 #[derive(Clone)]
 pub struct NoBotsVote;
 impl VoteType<NoBotsVoteArgs> for NoBotsVote {
-    fn title(&self) -> String { "Remove Bots".into() }
     fn description(&self) -> String { "Vote to remove all AI bots from the server.".into() }
-    fn vote_description(&self, _args: NoBotsVoteArgs) -> String {
+    fn vote_description(&self, _args: &NoBotsVoteArgs) -> String {
         "Vote to remove all AI bots".to_string()
     }
     fn min_yes_vote_ratio(&self) -> f32 { 0.5 }
@@ -44,8 +39,5 @@ impl VoteType<NoBotsVoteArgs> for NoBotsVote {
     fn on_success(&self, _args: NoBotsVoteArgs) {
         let mut queue = NATIVE_COMMAND_QUEUE.lock().unwrap();
         queue.push("disablespawningbots".into());
-    }
-    fn clone_box(&self) -> Box<dyn ErasedVoteType> {
-        Box::new(VoteTypeHandler::new(self.clone()))
     }
 }
