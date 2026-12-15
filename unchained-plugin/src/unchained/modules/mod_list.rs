@@ -1,4 +1,3 @@
-﻿
 use crate::unchained::commands::Command;
 use crate::unchained::events::models::CommandRequest;
 use crate::unchained::tools::hook_globals::globals;
@@ -16,15 +15,6 @@ pub struct ListModsCommand;
 impl Command<ListModsArgs> for ListModsCommand {
     const GROUP: &'static str = "Mod Management";
     async fn execute(&self, _args: ListModsArgs, _command: &CommandRequest) -> Result<(), String> {
-        query_game_thread(|| {
-            let mm = globals().mod_manager.lock().unwrap().clone().ok_or("Mod manager unavailable")?;
-            if mm.get_available().is_empty() {
-                mm.scan_asset_registry();
-            } else {
-                mm.scan_active_mod_actors()?;
-            }
-            mm.dump_to_console();
-            Ok(())
-        }).await
+        query_game_thread(|| globals().mod_manager.list_mods()).await
     }
 }

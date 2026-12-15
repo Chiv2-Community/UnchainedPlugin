@@ -441,7 +441,7 @@ static AUTO_ALL_ASSETS_STARTED: std::sync::atomic::AtomicBool = std::sync::atomi
 
 /// One-shot auto-registration of maps + marker packages into the Asset Registry,
 /// fired after the mod paks are mounted (from `LoadFrontEndMap`, with a server
-/// `world_init` fallback). Uses the cheap filtered path (blanket all-assets or
+/// `initialize_services` fallback). Uses the cheap filtered path (blanket all-assets or
 /// maps-only commands are still available explicitly). Runs synchronously on the
 /// game thread during init; the internal guard makes the call idempotent.
 pub fn auto_register_all_assets() {

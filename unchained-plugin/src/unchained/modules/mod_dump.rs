@@ -1,4 +1,3 @@
-﻿
 use crate::unchained::commands::Command;
 use crate::unchained::events::models::CommandRequest;
 use crate::unchained::tools::hook_globals::globals;
@@ -19,10 +18,9 @@ pub struct DumpModsCommand;
 impl Command<DumpModsArgs> for DumpModsCommand {
     const GROUP: &'static str = "Mod Management";
     async fn execute(&self, args: DumpModsArgs, _command: &CommandRequest) -> Result<(), String> {
-        let target: &str = args.path.as_deref().unwrap_or("ingame_mod_registry.json");
-        let manager = globals().mod_manager.lock().unwrap().clone().ok_or("Mod manager unavailable")?;
-        manager.serialize_registry(target).map_err(|error| error.to_string())?;
-        sinfo!("Registry saved to \'{}\'", target);
+        let target = args.path.as_deref().unwrap_or("ingame_mod_registry.json");
+        globals().mod_manager.serialize_registry(target).map_err(|error| error.to_string())?;
+        sinfo!("Registry saved to '{target}'");
         Ok(())
     }
 }

@@ -318,10 +318,10 @@ mod tests {
     #[test_case::test_case(CommandSource::Discord; "discord")]
     #[tokio::test]
     async fn console_only_command_rejects_remote_sources(source: CommandSource) {
-        use crate::unchained::modules::mod_list::{ListModsArgs, ListModsCommand};
+        use crate::unchained::modules::mod_list_maps::ListModMapsCommand;
         let (subscriber, _, _) = subscriber();
-        let command = CommandHandler::<ListModsCommand, ListModsArgs>::new(ListModsCommand);
-        let mut request = mock_command_request(mock_actor("Console"), "mod-list", vec![]);
+        let command = CommandHandler::new(ListModMapsCommand);
+        let mut request = mock_command_request(mock_actor("Console"), "listmodmaps", vec![]);
         request.source = source;
         let Err(CommandError::Rejected(reason)) = subscriber.handle_command(&command, &request).await else {
             panic!("expected source rejection");
