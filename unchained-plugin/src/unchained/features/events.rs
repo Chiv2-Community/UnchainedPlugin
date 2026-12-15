@@ -1,24 +1,20 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
-use crate::unchained::events::models::GameEvent;
-use crate::unchained::events::broadcast::BroadcastMessage;
-use crate::unchained::events::bus::{EventBus, EventPublisher};
-use crate::unchained::modules::vote::Voting;
-use crate::unchained::events::broadcast_message::console::ConsoleChatBroadcastSubscriber;
-use crate::unchained::events::broadcast_message::game_chat::InGameChatBroadcastSubscriber;
-use crate::unchained::modules::command::CommandSubscriber;
-use crate::unchained::modules::chat::ChatRelaySubscriber;
-use crate::unchained::modules::event_broadcast::EventBroadcastSubscriber;
-use crate::unchained::modules::stats::StatsTrackerSubscriber;
-use crate::unchained::modules::say::SayCommand;
-use crate::unchained::modules::cmd::CmdCommand;
+use crate::unchained::events::{
+    broadcast::BroadcastMessage,
+    broadcast_message::{console::ConsoleChatBroadcastSubscriber, game_chat::InGameChatBroadcastSubscriber},
+    bus::{EventBus, EventPublisher},
+    models::GameEvent,
+};
+use crate::unchained::modules::{
+    chat::ChatRelaySubscriber, cmd::CmdCommand, command::CommandSubscriber,
+    event_broadcast::EventBroadcastSubscriber, game_info::GameInfoCommand,
+    mod_list_maps::ListModMapsCommand, say::SayCommand, stats::StatsTrackerSubscriber, vote::Voting,
+};
+#[cfg(feature = "mod_management")]
+use crate::unchained::modules::{mod_dump::DumpModsCommand, mod_list::ListModsCommand};
 
-#[cfg(feature = "mod_management")]
-use crate::unchained::modules::mod_dump::DumpModsCommand;
-use crate::unchained::modules::game_info::GameInfoCommand;
-#[cfg(feature = "mod_management")]
-use crate::unchained::modules::mod_list::ListModsCommand;
-use crate::unchained::modules::mod_list_maps::ListModMapsCommand;
+pub static EVENT_SYSTEM: LazyLock<UnchainedEventSystem> = LazyLock::new(init_event_system);
 
 pub struct UnchainedEventSystem {
     pub game_event_bus: Arc<EventBus<GameEvent>>,
@@ -30,13 +26,14 @@ pub struct UnchainedEventSystem {
     pub command_subscriber: CommandSubscriber,
 }
 
-pub static EVENT_SYSTEM: LazyLock<UnchainedEventSystem> = LazyLock::new(init_event_system);
-
 pub fn init_event_system() -> UnchainedEventSystem {
     // Clients never run initialize_subscribers. Install chat logging before the bus starts.
     let game_event_bus = Arc::new(EventBus::with_subscriber(ChatRelaySubscriber));
     let message_broadcast_event_bus = Arc::new(EventBus::new());
-    let game_event_publisher = game_event_bus.start(Some(Duration::from_millis(100)));
+    // Only servers install voting, presence batches and the Discord dashboard.
+    let tick_rate = crate::CLI_ARGS.get().is_none_or(|args| args.is_server())
+        .then_some(Duration::from_millis(100));
+    let game_event_publisher = game_event_bus.start(tick_rate);
     let message_broadcast_event_publisher = message_broadcast_event_bus.start(None);
 
     let command_subscriber = CommandSubscriber::new(

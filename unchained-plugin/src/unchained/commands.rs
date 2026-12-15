@@ -2,7 +2,7 @@
 //! struct, implement [`Command`], and register the handler in `features/events.rs`
 //! or `features/discord.rs`. [`CommandHandler`] exposes it to the
 //! [subscriber](crate::unchained::modules::command::CommandSubscriber) as an [`ErasedCommand`].
-use std::marker::PhantomData;
+use std::{fmt::Write, marker::PhantomData};
 use async_trait::async_trait;
 use itertools::Itertools;
 use crate::unchained::events::models::{ActorIdentity, CommandRequest, RejectionReason};
@@ -69,12 +69,17 @@ impl CommandDeclaration {
     }
 }
 
-pub(crate) fn usage(prefix: &str, cmd: &clap::Command) -> String {
-    let mut usage = format!("{prefix}{}", cmd.get_name());
+pub(crate) fn help_line(prefix: &str, cmd: &clap::Command, tags: &str) -> String {
+    let mut line = format!("{prefix}{}", cmd.get_name());
     for arg in cmd.get_positionals() {
-        usage.push_str(&format!(" <{}>", arg.get_id()));
+        write!(line, " <{}>", arg.get_id()).unwrap();
     }
-    usage
+    line.push_str(" - ");
+    line.push_str(tags);
+    if let Some(about) = cmd.get_about() {
+        write!(line, "{about}").unwrap();
+    }
+    line
 }
 
 #[async_trait]
@@ -121,17 +126,19 @@ where
     fn help(&self, source: CommandSource, show_all: bool) -> String {
         let prefix = if source.is_console() { "" } else { "!" };
         let declaration = self.declaration();
-        let source_tag = if show_all { format!("[{}] ", declaration.source_label()) } else { String::new() };
-        let role = match &declaration.rpc {
-            Some(RpcRole::Required(role)) => format!("[{role}] "),
-            Some(RpcRole::Inherit) => "[native role] ".into(),
-            None if show_all || source == CommandSource::Discord => declaration.discord_role
-                .map(|role| format!("[Discord: {role}] ")).unwrap_or_default(),
-            None => String::new(),
-        };
-        let cmd = Args::command();
-        let description = cmd.get_about().map(|about| about.to_string()).unwrap_or_default();
-        format!("{} - {source_tag}{role}{description}", usage(prefix, &cmd))
+        let mut tags = String::new();
+        if show_all {
+            write!(tags, "[{}] ", declaration.source_label()).unwrap();
+        }
+        match (&declaration.rpc, declaration.discord_role) {
+            (Some(RpcRole::Required(role)), _) => write!(tags, "[{role}] ").unwrap(),
+            (Some(RpcRole::Inherit), _) => tags.push_str("[native role] "),
+            (None, Some(role)) if show_all || source == CommandSource::Discord => {
+                write!(tags, "[Discord: {role}] ").unwrap();
+            }
+            _ => {}
+        }
+        help_line(prefix, &Args::command(), &tags)
     }
 
     async fn on_unauthorized(&self, request: &CommandRequest) -> Option<String> {

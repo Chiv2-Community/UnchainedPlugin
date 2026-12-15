@@ -1,5 +1,5 @@
 use clap::{CommandFactory, Parser};
-use crate::unchained::commands::{queue_native_command, usage};
+use crate::unchained::commands::{help_line, queue_native_command};
 use crate::unchained::events::{bus::EventPublisher, models::GameEvent};
 
 #[derive(Parser, Debug)]
@@ -29,10 +29,7 @@ impl Vote {
     pub(super) fn help() -> String {
         let mut help = String::from("Available Votes:\n");
         for cmd in Self::command().get_subcommands() {
-            help.push_str(&usage("!vote ", cmd));
-            if let Some(about) = cmd.get_about() {
-                help.push_str(&format!(" - {about}"));
-            }
+            help.push_str(&help_line("!vote ", cmd, ""));
             help.push('\n');
         }
         help
