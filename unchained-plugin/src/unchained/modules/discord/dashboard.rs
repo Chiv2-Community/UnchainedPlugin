@@ -4,6 +4,7 @@ use serenity::all::CreateEmbed;
 use crate::unchained::features::discord::outbound::DiscordOutbox;
 use std::sync::Arc;
 use async_trait::async_trait;
+use itertools::Itertools;
 use std::time::{Duration, Instant};
 
 pub struct DashboardSubscriber {
@@ -11,8 +12,7 @@ pub struct DashboardSubscriber {
     max_players: u32,
     current_map: String,
     header: CreateEmbed,
-    last_update: Instant,
-    needs_refresh: bool,
+    next_refresh: Option<Instant>,
     outbox: Arc<DiscordOutbox>,
 }
 
@@ -23,9 +23,8 @@ impl DashboardSubscriber {
             max_players: 0,
             current_map: "Loading...".to_string(),
             header: CreateEmbed::new().title("🛡️ Unchained Server"),
-            last_update: Instant::now(),
+            next_refresh: None,
             outbox,
-            needs_refresh: true,
         }
     }
 }
@@ -47,7 +46,7 @@ impl Subscriber<GameEvent> for DashboardSubscriber {
                 } else {
                     status.active_mods.iter()
                         .map(|m| format!("{} *({})*", m.name, m.version))
-                        .collect::<Vec<_>>().join("\n- ")
+                        .join("\n- ")
                 };
                 self.header = CreateEmbed::new()
                     .title(format!("🛡️ {}", status.name))
@@ -56,11 +55,11 @@ impl Subscriber<GameEvent> for DashboardSubscriber {
             }
             _ => return,
         }
-        self.needs_refresh = true;
+        self.next_refresh = None;
     }
 
     async fn on_tick(&mut self) {
-        if !self.needs_refresh && self.last_update.elapsed() < Duration::from_secs(30) {
+        if self.next_refresh.is_some_and(|deadline| Instant::now() < deadline) {
             return;
         }
 
@@ -69,7 +68,6 @@ impl Subscriber<GameEvent> for DashboardSubscriber {
             .field("Map", &self.current_map, true)
             .field("Players", format!("{}/{}", self.player_count, self.max_players), true));
 
-        self.last_update = Instant::now();
-        self.needs_refresh = false;
+        self.next_refresh = Some(Instant::now() + Duration::from_secs(30));
     }
 }

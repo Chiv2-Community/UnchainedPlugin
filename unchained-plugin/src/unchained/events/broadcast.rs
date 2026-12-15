@@ -1,5 +1,6 @@
 //! Shared messages rendered for the console, game chat and Discord.
 use serenity::builder::{CreateEmbed, CreateEmbedFooter, CreateMessage};
+use itertools::Itertools;
 
 pub use crate::unchained::events::rich_text::RichText;
 
@@ -59,46 +60,38 @@ impl BroadcastMessage {
         self.content.iter().map(render)
             .chain(self.fields.iter().map(|(name, value)| format!("{}: {}", render(name), render(value))))
             .chain(self.footer.iter().map(render))
-            .collect::<Vec<_>>().join("\n")
+            .join("\n")
     }
 }
 
 impl From<&BroadcastMessage> for CreateMessage {
-    fn from(broadcast_message: &BroadcastMessage) -> Self {
+    fn from(broadcast: &BroadcastMessage) -> Self {
         let message = CreateMessage::new();
-        let BroadcastMessage {
-            title,
-            content,
-            fields,
-            footer,
-            color,
-        } = broadcast_message;
-
-        let should_create_embed = title.is_some() || !fields.is_empty() || footer.is_some() || color.is_some();
-
-        if should_create_embed {
-            let mut embed = CreateEmbed::new();
-            if let Some(title) = title {
-                embed = embed.title(title.to_discord());
-            }
-            if let Some(content) = content {
-                embed = embed.description(content.to_discord());
-            }
-            for (name, value) in fields {
-                embed = embed.field(name.to_discord(), value.to_discord(), false);
-            }
-            if let Some(footer) = footer {
-                embed = embed.footer(CreateEmbedFooter::new(footer.to_discord()));
-            }
-            if let Some(color) = color {
-                embed = embed.color(*color);
-            }
-            message.embed(embed)
-        } else if let Some(content) = content {
-            message.content(content.to_discord())
-        } else {
-            message
+        let BroadcastMessage { title, content, fields, footer, color } = broadcast;
+        if title.is_none() && fields.is_empty() && footer.is_none() && color.is_none() {
+            return match content {
+                Some(text) => message.content(text.to_discord()),
+                None => message,
+            };
         }
+
+        let mut embed = CreateEmbed::new();
+        if let Some(title) = title {
+            embed = embed.title(title.to_discord());
+        }
+        if let Some(content) = content {
+            embed = embed.description(content.to_discord());
+        }
+        for (name, value) in fields {
+            embed = embed.field(name.to_discord(), value.to_discord(), false);
+        }
+        if let Some(footer) = footer {
+            embed = embed.footer(CreateEmbedFooter::new(footer.to_discord()));
+        }
+        if let Some(color) = color {
+            embed = embed.color(*color);
+        }
+        message.embed(embed)
     }
 }
 

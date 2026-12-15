@@ -133,17 +133,13 @@ impl DiscordOutbox {
 async fn deliver(http: &Http, id: ChannelId, delivery: Delivery) -> Result<MessageId, ()> {
     let started = Instant::now();
     let send = diagnostics::next_send();
-    let kind = match &delivery {
-        Delivery::Message(_) => "message",
-        Delivery::Dashboard(None, _) => "dashboard_create",
-        Delivery::Dashboard(Some(_), _) => "dashboard_edit",
-    };
-    let route = match &delivery {
-        Delivery::Dashboard(Some(message), _) => Route::ChannelMessage {
-            channel_id: id,
-            message_id: *message,
-        },
-        _ => Route::ChannelMessages { channel_id: id },
+    let messages = Route::ChannelMessages { channel_id: id };
+    let (kind, route) = match &delivery {
+        Delivery::Message(_) => ("message", messages),
+        Delivery::Dashboard(None, _) => ("dashboard_create", messages),
+        Delivery::Dashboard(Some(message), _) => ("dashboard_edit", Route::ChannelMessage {
+            channel_id: id, message_id: *message,
+        }),
     };
     sdebug!(
         "Discord send starting: send={} channel={} kind={}",
@@ -200,12 +196,13 @@ async fn deliver(http: &Http, id: ChannelId, delivery: Delivery) -> Result<Messa
     }
 }
 
-async fn run<F, Fut>(mut rx: ChannelReceiver, mut send: F)
+async fn run<F, Fut>(mut rx: ChannelReceiver, send: F)
 where
     F: FnMut(Delivery) -> Fut,
     Fut: Future<Output = Result<MessageId, ()>> + Send + 'static,
 {
-    let mut requests = JoinSet::new();
+    let worker = rx.worker;
+    let mut requests = Requests { worker, send, tasks: JoinSet::new() };
     let mut dashboard_busy = false;
     let mut batch = Batch::default();
     let mut deadline = Instant::now() + FLUSH_INTERVAL;
@@ -214,8 +211,7 @@ where
     let mut dashboard_pending = false;
     let mut dashboard_open = true;
     let mut message_burst = 0;
-    let worker = rx.worker;
-    let mut first_event = None;
+    let mut first_event = Instant::now();
     sdebug!("Discord worker started: worker={}", worker);
     loop {
         if rx.messages.is_closed()
@@ -226,18 +222,10 @@ where
             && !dashboard_pending
         {
             if !batch.is_empty() {
-                send_batch(
-                    &mut send,
-                    &mut requests,
-                    &mut batch,
-                    worker,
-                    "shutdown",
-                    first_event,
-                    (rx.events.len(), rx.messages.len()),
-                );
+                requests.flush(&rx, &mut batch, first_event, "shutdown");
             }
             // Only shutdown drains requests; normal collection never awaits HTTP.
-            while let Some(result) = requests.join_next().await {
+            while let Some(result) = requests.tasks.join_next().await {
                 if let Err(error) = result {
                     swarn!("Discord request task failed during shutdown: {}", error);
                 }
@@ -247,7 +235,7 @@ where
         }
         tokio::select! {
             biased;
-            Some(result) = requests.join_next(), if !requests.is_empty() => {
+            Some(result) = requests.tasks.join_next(), if !requests.tasks.is_empty() => {
                 match result {
                     Ok((true, result)) => {
                         dashboard_busy = false;
@@ -260,7 +248,7 @@ where
                 }
             }
             _ = tokio::time::sleep_until(deadline), if !batch.is_empty() => {
-                send_batch(&mut send, &mut requests, &mut batch, worker, "inactivity", first_event, (rx.events.len(), rx.messages.len()));
+                requests.flush(&rx, &mut batch, first_event, "inactivity");
                 message_burst = 0;
             }
             changed = rx.dashboard.changed(), if dashboard_open => {
@@ -272,16 +260,14 @@ where
                 let embed = rx.dashboard.borrow_and_update().clone();
                 dashboard_pending = false;
                 if let Some(embed) = embed {
-                    dashboard_busy = dispatch(&mut send, &mut requests, Delivery::Dashboard(dashboard_id, embed), worker);
-                    if !dashboard_busy {
-                        dashboard_pending = true;
-                    }
+                    dashboard_busy = requests.dispatch(Delivery::Dashboard(dashboard_id, embed));
+                    dashboard_pending = !dashboard_busy;
                 }
                 next_dashboard = Instant::now() + DASHBOARD_INTERVAL;
             }
             Some(message) = rx.messages.recv(), if message_burst < MESSAGE_BURST || rx.events.is_empty() => {
                 sdebug!("Discord interactive dequeue: worker={} queue_age={:?} interactive_pending={} events_pending={}", worker, message.published.elapsed(), rx.messages.len(), rx.events.len());
-                dispatch(&mut send, &mut requests, Delivery::Message(message.value), worker);
+                requests.dispatch(Delivery::Message(message.value));
                 message_burst += 1;
             }
             Some(event) = rx.events.recv() => {
@@ -289,81 +275,57 @@ where
                 let entry = EventLogSubscriber::build_embed(&event.value);
                 deadline = Instant::now() + FLUSH_INTERVAL;
                 if !batch.fits(&entry) {
-                    send_batch(&mut send, &mut requests, &mut batch, worker, "character_limit", first_event, (rx.events.len(), rx.messages.len()));
+                    requests.flush(&rx, &mut batch, first_event, "character_limit");
                 }
                 if batch.is_empty() {
-                    first_event = Some(event.published);
+                    first_event = event.published;
                     sdebug!("Discord batch opened: worker={} first_event_queue_age={:?} events_pending={} flush_in={:?}", worker, event.published.elapsed(), rx.events.len(), deadline.saturating_duration_since(Instant::now()));
                 }
                 batch.push(entry);
                 if batch.is_full() {
                     let reason = if batch.characters() >= MAX_CHARACTERS { "character_limit" } else { "embed_limit" };
-                    send_batch(&mut send, &mut requests, &mut batch, worker, reason, first_event, (rx.events.len(), rx.messages.len()));
+                    requests.flush(&rx, &mut batch, first_event, reason);
                 }
             }
         }
     }
 }
 
-fn send_batch<F, Fut>(
-    send: &mut F,
-    requests: &mut JoinSet<(bool, Result<MessageId, ()>)>,
-    batch: &mut Batch,
+struct Requests<F> {
     worker: u64,
-    reason: &str,
-    first: Option<Instant>,
-    queued: (usize, usize),
-) where
-    F: FnMut(Delivery) -> Fut,
-    Fut: Future<Output = Result<MessageId, ()>> + Send + 'static,
-{
-    sdebug!("Discord batch flush: worker={} reason={} embeds={} utf16_units={} oldest_event_age={:?} events_pending={} interactive_pending={}", worker, reason, batch.len(), batch.characters(), first.map(|time| time.elapsed()), queued.0, queued.1);
-    dispatch(
-        send,
-        requests,
-        Delivery::Message(CreateMessage::new().embeds(batch.take())),
-        worker,
-    );
+    send: F,
+    tasks: JoinSet<(bool, Result<MessageId, ()>)>,
 }
 
-fn dispatch<F, Fut>(
-    send: &mut F,
-    requests: &mut JoinSet<(bool, Result<MessageId, ()>)>,
-    delivery: Delivery,
-    worker: u64,
-) -> bool
+impl<F, Fut> Requests<F>
 where
     F: FnMut(Delivery) -> Fut,
     Fut: Future<Output = Result<MessageId, ()>> + Send + 'static,
 {
-    if requests.len() >= MAX_OUTSTANDING {
-        swarn!(
-            "Discord dispatch dropped: worker={} outstanding request limit={}",
-            worker,
-            MAX_OUTSTANDING
-        );
-        return false;
+    fn flush(&mut self, rx: &ChannelReceiver, batch: &mut Batch, first: Instant, reason: &str) {
+        sdebug!("Discord batch flush: worker={} reason={} embeds={} utf16_units={} oldest_event_age={:?} events_pending={} interactive_pending={}",
+            self.worker, reason, batch.len(), batch.characters(), first.elapsed(), rx.events.len(), rx.messages.len());
+        self.dispatch(Delivery::Message(CreateMessage::new().embeds(batch.take())));
     }
-    let dashboard = matches!(&delivery, Delivery::Dashboard(..));
-    let request = send(delivery);
-    requests.spawn(async move {
-        let result = std::panic::AssertUnwindSafe(request).catch_unwind().await;
-        let result = result.unwrap_or_else(|_| {
-            swarn!(
-                "Discord request task panicked: worker={} dashboard={}",
-                worker,
-                dashboard
-            );
-            Err(())
+
+    fn dispatch(&mut self, delivery: Delivery) -> bool {
+        let worker = self.worker;
+        if self.tasks.len() >= MAX_OUTSTANDING {
+            swarn!("Discord dispatch dropped: worker={worker} outstanding request limit={MAX_OUTSTANDING}");
+            return false;
+        }
+        let dashboard = matches!(&delivery, Delivery::Dashboard(..));
+        let request = (self.send)(delivery);
+        self.tasks.spawn(async move {
+            let result = std::panic::AssertUnwindSafe(request).catch_unwind().await.unwrap_or_else(|_| {
+                swarn!("Discord request task panicked: worker={worker} dashboard={dashboard}");
+                Err(())
+            });
+            (dashboard, result)
         });
-        (dashboard, result)
-    });
-    sdebug!(
-        "Discord request dispatched: worker={} outstanding={}",
-        worker,
-        requests.len()
-    );
-    true
+        sdebug!("Discord request dispatched: worker={worker} outstanding={}", self.tasks.len());
+        true
+    }
 }
 
 #[cfg(test)]
@@ -426,10 +388,7 @@ mod tests {
     async fn batches_in_fifo_order_and_flushes_tail_on_close() {
         let (sender, mut received, task) = start();
         for i in 0..23 {
-            sender
-                .events
-                .try_send(Queued::new(event(format!("event-{i}:"))))
-                .unwrap();
+            sender.log(&event(format!("event-{i}:")));
         }
         drop(sender);
         task.await.unwrap();
@@ -454,10 +413,7 @@ mod tests {
     async fn batches_respect_aggregate_character_limit() {
         let (sender, mut received, task) = start();
         for _ in 0..3 {
-            sender
-                .events
-                .try_send(Queued::new(event("🩸".repeat(1700))))
-                .unwrap();
+            sender.log(&event("🩸".repeat(1700)));
         }
         drop(sender);
         task.await.unwrap();
@@ -500,11 +456,11 @@ mod tests {
         let (sender, mut received, task) = start();
         let started = Instant::now();
         for _ in 0..2 {
-            sender.events.try_send(Queued::new(event.clone())).unwrap();
+            sender.log(&event);
         }
         tokio::task::yield_now().await;
         assert!(received.try_recv().is_err());
-        sender.events.try_send(Queued::new(event)).unwrap();
+        sender.log(&event);
         tokio::task::yield_now().await;
         let value = received
             .try_recv()
@@ -531,13 +487,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn partial_batch_flushes_one_second_after_last_arrival() {
         let (sender, mut received, task) = start();
-        sender.events.try_send(Queued::new(event("first"))).unwrap();
+        sender.log(&event("first"));
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(900)).await;
-        sender
-            .events
-            .try_send(Queued::new(event("second")))
-            .unwrap();
+        sender.log(&event("second"));
         tokio::task::yield_now().await;
         assert!(received.try_recv().is_err());
         tokio::time::advance(Duration::from_millis(100)).await;
@@ -566,15 +519,12 @@ mod tests {
     async fn ten_events_flush_immediately_and_next_batch_gets_its_own_idle_timer() {
         let (sender, mut received, task) = start();
         for i in 0..9 {
-            sender
-                .events
-                .try_send(Queued::new(event(format!("{i}:"))))
-                .unwrap();
+            sender.log(&event(format!("{i}:")));
         }
         tokio::task::yield_now().await;
         assert!(received.try_recv().is_err());
         tokio::time::advance(Duration::from_millis(900)).await;
-        sender.events.try_send(Queued::new(event("tenth"))).unwrap();
+        sender.log(&event("tenth"));
         tokio::task::yield_now().await;
         assert_eq!(
             received.try_recv().unwrap()["embeds"]
@@ -585,7 +535,7 @@ mod tests {
         );
         // A long empty interval must not cause the next event to flush early.
         tokio::time::advance(Duration::from_secs(10)).await;
-        sender.events.try_send(Queued::new(event("tail"))).unwrap();
+        sender.log(&event("tail"));
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(999)).await;
         tokio::task::yield_now().await;
@@ -601,10 +551,7 @@ mod tests {
         );
         // A later partial batch also waits a full second after its arrival.
         tokio::time::advance(Duration::from_secs(1)).await;
-        sender
-            .events
-            .try_send(Queued::new(event("next tail")))
-            .unwrap();
+        sender.log(&event("next tail"));
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(999)).await;
         tokio::task::yield_now().await;
@@ -678,19 +625,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn dashboard_coalesces_pending_state_and_reuses_message_id() {
         let (sender, mut received, task) = start();
-        sender
-            .dashboard
-            .send_replace(Some(CreateEmbed::new().title("old")));
-        sender
-            .dashboard
-            .send_replace(Some(CreateEmbed::new().title("latest")));
+        sender.dashboard(CreateEmbed::new().title("old"));
+        sender.dashboard(CreateEmbed::new().title("latest"));
         assert_eq!(
             received.recv().await.unwrap()["dashboard"]["title"],
             "latest"
         );
-        sender
-            .dashboard
-            .send_replace(Some(CreateEmbed::new().title("next")));
+        sender.dashboard(CreateEmbed::new().title("next"));
         tokio::task::yield_now().await;
         assert!(received.try_recv().is_err());
         tokio::time::advance(DASHBOARD_INTERVAL).await;
@@ -714,14 +655,8 @@ mod tests {
             output.send(()).unwrap();
             std::future::ready(Err(()))
         }));
-        sender
-            .messages
-            .try_send(Queued::new(CreateMessage::new().content("first")))
-            .unwrap();
-        sender
-            .messages
-            .try_send(Queued::new(CreateMessage::new().content("second")))
-            .unwrap();
+        sender.send(CreateMessage::new().content("first"));
+        sender.send(CreateMessage::new().content("second"));
         drop(sender);
         task.await.unwrap();
         assert_eq!(received.recv().await, Some(()));
@@ -750,17 +685,10 @@ mod tests {
                 Ok(MessageId::new(99))
             }
         }));
-        sender
-            .dashboard
-            .send_replace(Some(CreateEmbed::new().title("first")));
+        sender.dashboard(CreateEmbed::new().title("first"));
         assert!(received.recv().await.unwrap()["id"].is_null());
-        sender
-            .dashboard
-            .send_replace(Some(CreateEmbed::new().title("latest")));
-        sender
-            .messages
-            .try_send(Queued::new(CreateMessage::new().content("independent")))
-            .unwrap();
+        sender.dashboard(CreateEmbed::new().title("latest"));
+        sender.send(CreateMessage::new().content("independent"));
         assert_eq!(received.recv().await.unwrap()["content"], "independent");
         tokio::time::advance(Duration::from_secs(10)).await;
         tokio::task::yield_now().await;
@@ -796,14 +724,10 @@ mod tests {
             }
         }));
         for i in 0..20 {
-            slow.events
-                .try_send(Queued::new(event(format!("{i}:"))))
-                .unwrap();
+            slow.log(&event(format!("{i}:")));
         }
         tokio::task::yield_now().await;
-        fast.messages
-            .try_send(Queued::new(CreateMessage::new().content("unaffected")))
-            .unwrap();
+        fast.send(CreateMessage::new().content("unaffected"));
         assert_eq!(fast_output.recv().await.unwrap()["content"], "unaffected");
         // The second full batch completes before the first request returns.
         assert_eq!(
@@ -813,11 +737,9 @@ mod tests {
                 .len(),
             10
         );
-        slow.messages
-            .try_send(Queued::new(CreateMessage::new().content("same channel")))
-            .unwrap();
+        slow.send(CreateMessage::new().content("same channel"));
         assert_eq!(received.recv().await.unwrap()["content"], "same channel");
-        slow.events.try_send(Queued::new(event("partial"))).unwrap();
+        slow.log(&event("partial"));
         tokio::task::yield_now().await;
         tokio::time::advance(FLUSH_INTERVAL).await;
         tokio::task::yield_now().await;
