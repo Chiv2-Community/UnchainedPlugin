@@ -7,7 +7,6 @@ use crate::unchained::modules::discord::event_log::{
     batch::{Batch, MAX_CHARACTERS},
     EventLogSubscriber,
 };
-use futures::FutureExt;
 use serenity::all::{ChannelId, CreateEmbed, CreateMessage, EditMessage, Http, MessageId};
 use serenity::http::Route;
 use std::collections::HashMap;
@@ -15,7 +14,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::task::{Id, JoinSet};
 use tokio::time::Instant;
 
 const MESSAGE_CAPACITY: usize = 64;
@@ -141,12 +140,7 @@ async fn deliver(http: &Http, id: ChannelId, delivery: Delivery) -> Result<Messa
             channel_id: id, message_id: *message,
         }),
     };
-    sdebug!(
-        "Discord send starting: send={} channel={} kind={}",
-        send,
-        id,
-        kind
-    );
+    sdebug!("Discord send starting: send={send} channel={id} kind={kind}");
     diagnostics::log_bucket(http, route, send, "before_request");
     let request = async {
         match delivery {
@@ -173,27 +167,11 @@ async fn deliver(http: &Http, id: ChannelId, delivery: Delivery) -> Result<Messa
         }
     }).await;
     diagnostics::log_bucket(http, route, send, "after_request");
-    sdebug!(
-        "Discord {} to channel {} completed in {:?}: send={}",
-        kind,
-        id,
-        started.elapsed(),
-        send
-    );
-    match result {
-        Ok(message) => Ok(message.id),
-        Err(error) => {
-            diagnostics::log_error(send, &error);
-            swarn!(
-                "Discord {} to channel {} failed: send={} {}",
-                kind,
-                id,
-                send,
-                error
-            );
-            Err(())
-        }
-    }
+    sdebug!("Discord {kind} to channel {id} completed in {:?}: send={send}", started.elapsed());
+    result.map(|message| message.id).map_err(|error| {
+        diagnostics::log_error(send, &error);
+        swarn!("Discord {kind} to channel {id} failed: send={send} {error}");
+    })
 }
 
 async fn run<F, Fut>(mut rx: ChannelReceiver, send: F)
@@ -203,7 +181,7 @@ where
 {
     let worker = rx.worker;
     let mut requests = Requests { worker, send, tasks: JoinSet::new() };
-    let mut dashboard_busy = false;
+    let mut dashboard_task = None;
     let mut batch = Batch::default();
     let mut deadline = Instant::now() + FLUSH_INTERVAL;
     let mut dashboard_id = None;
@@ -235,33 +213,35 @@ where
         }
         tokio::select! {
             biased;
-            Some(result) = requests.tasks.join_next(), if !requests.tasks.is_empty() => {
-                match result {
-                    Ok((true, result)) => {
-                        dashboard_busy = false;
-                        if let Ok(id) = result { dashboard_id = Some(id); }
-                    }
-                    Ok((false, _)) => {}
+            Some(result) = requests.tasks.join_next_with_id() => {
+                let (task, result) = match result {
+                    Ok(completed) => completed,
                     Err(error) => {
-                        swarn!("Discord request task failed: worker={} {}; dashboard state may be unavailable", worker, error);
+                        swarn!("Discord request task failed: worker={worker} {error}");
+                        (error.id(), Err(()))
                     }
+                };
+                if dashboard_task == Some(task) {
+                    dashboard_task = None;
+                    if let Ok(id) = result { dashboard_id = Some(id); }
                 }
             }
             _ = tokio::time::sleep_until(deadline), if !batch.is_empty() => {
                 requests.flush(&rx, &mut batch, first_event, "inactivity");
                 message_burst = 0;
             }
-            changed = rx.dashboard.changed(), if dashboard_open => {
-                sdebug!("Discord dashboard state received: worker={} coalesced={} closed={}", worker, dashboard_pending, changed.is_err());
+            // The watch channel retains the latest update until dispatch.
+            changed = rx.dashboard.changed(), if dashboard_open && !dashboard_pending => {
+                sdebug!("Discord dashboard state received: worker={worker} closed={}", changed.is_err());
                 dashboard_open = changed.is_ok();
-                if dashboard_open { dashboard_pending = true; }
+                dashboard_pending = dashboard_open;
             }
-            _ = tokio::time::sleep_until(next_dashboard), if dashboard_pending && !dashboard_busy => {
+            _ = tokio::time::sleep_until(next_dashboard), if dashboard_pending && dashboard_task.is_none() => {
                 let embed = rx.dashboard.borrow_and_update().clone();
                 dashboard_pending = false;
                 if let Some(embed) = embed {
-                    dashboard_busy = requests.dispatch(Delivery::Dashboard(dashboard_id, embed));
-                    dashboard_pending = !dashboard_busy;
+                    dashboard_task = requests.dispatch(Delivery::Dashboard(dashboard_id, embed));
+                    dashboard_pending = dashboard_task.is_none();
                 }
                 next_dashboard = Instant::now() + DASHBOARD_INTERVAL;
             }
@@ -294,7 +274,7 @@ where
 struct Requests<F> {
     worker: u64,
     send: F,
-    tasks: JoinSet<(bool, Result<MessageId, ()>)>,
+    tasks: JoinSet<Result<MessageId, ()>>,
 }
 
 impl<F, Fut> Requests<F>
@@ -308,23 +288,15 @@ where
         self.dispatch(Delivery::Message(CreateMessage::new().embeds(batch.take())));
     }
 
-    fn dispatch(&mut self, delivery: Delivery) -> bool {
+    fn dispatch(&mut self, delivery: Delivery) -> Option<Id> {
         let worker = self.worker;
         if self.tasks.len() >= MAX_OUTSTANDING {
             swarn!("Discord dispatch dropped: worker={worker} outstanding request limit={MAX_OUTSTANDING}");
-            return false;
+            return None;
         }
-        let dashboard = matches!(&delivery, Delivery::Dashboard(..));
-        let request = (self.send)(delivery);
-        self.tasks.spawn(async move {
-            let result = std::panic::AssertUnwindSafe(request).catch_unwind().await.unwrap_or_else(|_| {
-                swarn!("Discord request task panicked: worker={worker} dashboard={dashboard}");
-                Err(())
-            });
-            (dashboard, result)
-        });
+        let task = self.tasks.spawn((self.send)(delivery));
         sdebug!("Discord request dispatched: worker={worker} outstanding={}", self.tasks.len());
-        true
+        Some(task.id())
     }
 }
 
@@ -662,6 +634,29 @@ mod tests {
         assert_eq!(received.recv().await, Some(()));
         assert_eq!(received.recv().await, Some(()));
         assert_eq!(received.recv().await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_dashboard_edit_keeps_the_original_message_for_the_next_update() {
+        let (sender, receiver) = channel();
+        let (output, mut received) = mpsc::unbounded_channel();
+        let mut attempts = 0;
+        let task = tokio::spawn(run(receiver, move |delivery| {
+            let Delivery::Dashboard(id, _) = delivery else { unreachable!() };
+            attempts += 1;
+            let attempt = attempts;
+            output.send(id).unwrap();
+            async move {
+                if attempt == 2 { panic!("simulated transport panic"); }
+                Ok(MessageId::new(99))
+            }
+        }));
+        for expected in [None, Some(MessageId::new(99)), Some(MessageId::new(99))] {
+            sender.dashboard(CreateEmbed::new());
+            assert_eq!(tokio::time::timeout(Duration::from_secs(10), received.recv()).await.unwrap(), Some(expected));
+        }
+        drop(sender);
+        task.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]

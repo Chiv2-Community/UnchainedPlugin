@@ -1,5 +1,5 @@
 use clap::{CommandFactory, Parser};
-use crate::unchained::commands::{help_line, queue_native_command};
+use crate::unchained::commands::{help_parts, queue_native_command};
 use crate::unchained::events::{bus::EventPublisher, models::GameEvent};
 
 #[derive(Parser, Debug)]
@@ -27,12 +27,16 @@ pub(super) enum Vote {
 
 impl Vote {
     pub(super) fn help() -> String {
-        let mut help = String::from("Available Votes:\n");
-        for cmd in Self::command().get_subcommands() {
-            help.push_str(&help_line("!vote ", cmd, ""));
-            help.push('\n');
-        }
-        help
+        use std::{fmt::Write, sync::LazyLock};
+        static HELP: LazyLock<String> = LazyLock::new(|| {
+            let mut help = String::from("Available Votes:\n");
+            for cmd in Vote::command().get_subcommands() {
+                let (usage, about) = help_parts(cmd);
+                writeln!(help, "!vote {usage} - {about}").unwrap();
+            }
+            help
+        });
+        HELP.clone()
     }
 
     /// Minimum turnout and yes fraction, respectively.
