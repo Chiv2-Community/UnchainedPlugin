@@ -102,7 +102,7 @@ impl CommandPermissions {
     fn add_command(&mut self, d: &'static CommandDeclaration) -> Result<(), String> {
         let side = if d.rpc.is_some() { Side::Server } else { Side::Client };
         let name = (d.name)();
-        let entry = self.slot(&name, side);
+        let entry = self.get_required_permission(&name, side);
         if entry.is_some_and(|p| p.declaration.is_some()) {
             return Err(format!("Duplicate {side:?} command: {name}"));
         }
@@ -138,7 +138,7 @@ impl CommandPermissions {
         matched
     }
 
-    fn slot(&mut self, name: &str, side: Side) -> &mut Option<RequiredPermission> {
+    fn get_required_permission(&mut self, name: &str, side: Side) -> &mut Option<RequiredPermission> {
         let words: Vec<_> = name.split_whitespace().collect();
         self.longest_name = self.longest_name.max(words.len());
         let mut key = words.join(" ");
@@ -147,7 +147,7 @@ impl CommandPermissions {
     }
 
     fn add_native(&mut self, name: &str, side: Side, role: Option<&'static str>) {
-        self.slot(name, side).get_or_insert(RequiredPermission {
+        self.get_required_permission(name, side).get_or_insert(RequiredPermission {
             side,
             role,
             declaration: None,
