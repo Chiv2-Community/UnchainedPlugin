@@ -17,7 +17,7 @@ pub struct DumpModsCommand;
 
 #[async_trait]
 impl Command<DumpModsArgs> for DumpModsCommand {
-    fn group(&self) -> String { "Mod Management".into() }
+    const GROUP: &'static str = "Mod Management";
     async fn execute(&self, args: DumpModsArgs, _command: &CommandRequest) {
         let target: &str = args.path.as_deref().unwrap_or("ingame_mod_registry.json");
         let mm_lock = || globals().mod_manager.lock().unwrap();
