@@ -11,6 +11,7 @@ use crate::unchained::events::broadcast::BroadcastMessage;
 use crate::unchained::events::bus::{EventPublisher, Subscriber};
 use crate::unchained::events::models::{CommandRequest, GameEvent};
 use crate::unchained::features::native_chat::send_ingame_message;
+use crate::unchained::runtime_modifications::unchained_integration::game_thread::query_game_thread;
 use super::{command::CommandSubscriber, votes::Vote};
 
 struct ActiveVote {
@@ -71,23 +72,36 @@ impl Voting {
         Ok(())
     }
 
-    async fn close_expired(&self, player_count: fn() -> usize) -> Option<Vote> {
-        let vote = self.active.lock().await.take_if(|vote| Instant::now() >= vote.end_time)?;
-        vote.finish(player_count(), &self.broadcaster)
+    async fn take_expired(&self) -> Option<ActiveVote> {
+        self.active.lock().await.take_if(|vote| Instant::now() >= vote.end_time)
     }
 }
 
 #[async_trait]
 impl Subscriber<GameEvent> for Voting {
     async fn on_tick(&mut self) {
-        if let Some(proposal) = self.close_expired(get_human_player_count).await {
-            let events = self.events.clone();
-            // Allow time to read the result without blocking the event bus.
-            tokio::spawn(async move {
+        let Some(vote) = self.take_expired().await else { return };
+        let events = self.events.clone();
+        let broadcaster = self.broadcaster.clone();
+        // Neither the native query nor the result display delay should stall the bus.
+        tokio::spawn(async move {
+            let players = query_game_thread(|| {
+                let world = crate::globals().world().ok_or("No active world")?;
+                let state = unsafe { (*world).game_state.as_ref() }.ok_or("No game state")?;
+                Ok(state.get_human_player_count())
+            }).await;
+            let players = match players {
+                Ok(players) => players,
+                Err(reason) => {
+                    broadcaster.publish(format!("Vote cancelled: {reason}").into());
+                    return;
+                }
+            };
+            if let Some(proposal) = vote.finish(players, &broadcaster) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 proposal.execute(events).await;
-            });
-        }
+            }
+        });
     }
 }
 
@@ -170,15 +184,6 @@ impl Command<CancelVoteArgs> for Voting {
     }
 }
 
-fn get_human_player_count() -> usize {
-    let Some(world) = crate::globals().world() else {
-        swarn!("globals.world was None; returning 0 and skipping player count scan");
-        return 0;
-    };
-    unsafe { world.as_ref().and_then(|w| w.game_state.as_ref()) }
-        .map_or(0, |state| state.get_human_player_count())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,8 +213,9 @@ mod tests {
         voting.execute(NoArgs {}, &voter).await.unwrap();
         voting.execute(YesArgs {}, &voter).await.unwrap();
         voting.active.lock().await.as_mut().unwrap().end_time = Instant::now();
-        assert!(matches!(voting.close_expired(|| 2).await, Some(Vote::Map { map_name }) if map_name == "Tournament Grounds"));
-        assert!(voting.close_expired(|| 2).await.is_none());
+        let expired = voting.take_expired().await.unwrap();
+        assert!(matches!(expired.finish(2, &voting.broadcaster), Some(Vote::Map { map_name }) if map_name == "Tournament Grounds"));
+        assert!(voting.take_expired().await.is_none());
         let mut result = messages.try_recv().unwrap();
         while let Ok(message) = messages.try_recv() { result = message; }
         assert!(result.to_plain_text().contains("2 Yes, 0 No"));

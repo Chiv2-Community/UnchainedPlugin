@@ -37,21 +37,10 @@ pub(crate) unsafe fn on_post_load_map_detour(
 ) {
     crate::unchained::features::motd::set_match_active(false);
     sdebug!("Triggered");
-    match globals().world() {
-        Some(current) if current != world => {
-            swarn!(
-                "World changed from {:p} to {:p} without ever being unset",
-                current,
-                world
-            );
-            globals().set_world(world);
-        }
-        None => {
-            sdebug!("globals.world was None before update; setting world from post-load hook");
-            globals().set_world(world);
-        }
-        _ => {}
+    if let Some(current) = globals().world().filter(|current| *current != world) {
+        swarn!("World changed from {:p} to {:p} without ever being unset", current, world);
     }
+    globals().set_world(world);
     if let Some(url) = unchained_sdk::Chivalry2::Engine::UWorld::get_current_map_name(world) {
         EVENT_SYSTEM
             .game_event_publisher
@@ -62,4 +51,5 @@ pub(crate) unsafe fn on_post_load_map_detour(
     unsafe {
         this.OnPostLoadMap(world);
     }
+    RuntimeStartup::global().changed.notify_one();
 }

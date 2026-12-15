@@ -31,7 +31,6 @@ default = [
         "dev",
         # "loose_assets",
         "verbose_hooks",
-        "cli_commands",
         "rcon_commands",
         "server_registration",
         "mod_management",
@@ -54,7 +53,6 @@ loose_assets = ["unchained-sdk/loose_assets"] # Load assets in addition to paks
 verbose_hooks = [] # print (some) hook triggers to console
 config_overrides_verbose_hooks = [] # print (config_override) hook triggers to console
 map_profiles = [] # ini-overrides: replace the map-indices layer with map-profiles looked up from unchained.yaml
-cli_commands = [] # process commands from plugin windows
 rcon_commands = [] # process commands from rcon
 server_registration = ["unchained-sdk/server_registration", "a2s", "backon"] # register server with backend
 mod_management = [] # info about mod markers and actors
