@@ -22,6 +22,19 @@ pub struct Kill {
 }
 
 #[derive(Debug, Clone)]
+pub struct MatchEnd {
+    pub winner_team: String,
+    pub final_score: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Attack {
+    pub attacker: String,
+    pub attack_type: String,
+    pub was_parried: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct Damage {
     pub attacker: CombatActor,
     pub victim: CombatActor,
@@ -159,6 +172,7 @@ pub enum GameEvent {
     CrashEvent(Crash),
     KillEvent(Kill),
     MapChangeEvent(String),
+    MatchEndEvent(MatchEnd),
     GameChatMessageEvent(GameChatMessage),
     CommandRequestEvent(CommandRequest),
     CommandExecutedEvent(CommandRequest),
@@ -167,6 +181,7 @@ pub enum GameEvent {
     #[cfg(feature = "server_registration")]
     ServerStatusEvent(ServerStatus),
     AdminAlertEvent(AdminAlert),
+    AttackEvent(Attack),
     DamageEvent(Damage),
     ServerRestartEvent
 }
