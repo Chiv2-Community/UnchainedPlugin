@@ -13,8 +13,6 @@ use std::time::Duration;
 use std::{env, thread};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
-#[cfg(feature="cli_commands")]
-use crate::unchained::features::console_input::spawn_cli_handler;
 #[cfg(feature="rcon_commands")]
 use crate::unchained::features::rcon::handle_rcon;
 #[cfg(feature="server_registration")]
@@ -406,16 +404,8 @@ fn postinit_rustlib() {
                         *mod_manager = Some(Arc::new(ModManager::new()));
                     }
                 }
-                // Clients still expose the client-safe diagnostic commands
-                // (listmodmaps / mod-list) through the plugin console.
-                // Spawn this before spawn_cli_handler so the commands are
-                // registered by the time the console accepts input.
-                crate::unchained::features::tokio_runtime::TOKIO_RUNTIME.spawn(async move {
-                    let _ = crate::unchained::features::events::initialize_client_commands().await;
-                });
-            }
-            spawn_cli_handler();
-            if cli_args().is_server() {
+                TOKIO_RUNTIME.spawn(features::events::initialize_console_commands());
+            } else {
                 world_init();
             }
         });
