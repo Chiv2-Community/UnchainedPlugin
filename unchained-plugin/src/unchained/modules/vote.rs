@@ -1,10 +1,9 @@
 //! Voting commands and the event-bus tick that closes expired polls.
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use clap::Parser;
-use tokio::sync::Mutex;
 use unchained_plugin_proc_macros::game_command;
 use crate::unchained::commands::{Command, CommandResult};
 use crate::unchained::events::broadcast::BroadcastMessage;
@@ -63,24 +62,23 @@ impl Voting {
         commands.register::<_, CancelVoteArgs>(self.clone());
     }
 
-    async fn cast(&self, request: &CommandRequest, yes: bool) -> CommandResult {
+    fn cast(&self, request: &CommandRequest, yes: bool) -> CommandResult {
         let voter = &request.actor.display_name;
-        let mut active = self.active.lock().await;
-        let vote = active.as_mut().ok_or("No active vote")?;
-        vote.ballots.insert(voter.clone(), yes);
+        self.active.lock().unwrap().as_mut().ok_or("No active vote")?
+            .ballots.insert(voter.clone(), yes);
         self.broadcaster.publish(format!("{voter} voted {}", if yes { "YES" } else { "NO" }).into());
         Ok(())
     }
 
-    async fn take_expired(&self) -> Option<ActiveVote> {
-        self.active.lock().await.take_if(|vote| Instant::now() >= vote.end_time)
+    fn take_expired(&self) -> Option<ActiveVote> {
+        self.active.lock().unwrap().take_if(|vote| Instant::now() >= vote.end_time)
     }
 }
 
 #[async_trait]
 impl Subscriber<GameEvent> for Voting {
     async fn on_tick(&mut self) {
-        let Some(vote) = self.take_expired().await else { return };
+        let Some(vote) = self.take_expired() else { return };
         let events = self.events.clone();
         let broadcaster = self.broadcaster.clone();
         // Neither the native query nor the result display delay should stall the bus.
@@ -123,7 +121,7 @@ impl Command<VoteArgs> for Voting {
             send_ingame_message(Vote::help(), None);
             return Ok(());
         }
-        let mut active = self.active.lock().await;
+        let mut active = self.active.lock().unwrap();
         if active.is_some() {
             return Err("Cannot Start Vote: A vote is already in progress.".into());
         }
@@ -152,7 +150,7 @@ impl Command<YesArgs> for Voting {
     const GROUP: &'static str = "Voting";
 
     async fn execute(&self, _: YesArgs, command: &CommandRequest) -> CommandResult {
-        self.cast(command, true).await
+        self.cast(command, true)
     }
 }
 
@@ -165,7 +163,7 @@ impl Command<NoArgs> for Voting {
     const GROUP: &'static str = "Voting";
 
     async fn execute(&self, _: NoArgs, command: &CommandRequest) -> CommandResult {
-        self.cast(command, false).await
+        self.cast(command, false)
     }
 }
 
@@ -178,7 +176,7 @@ impl Command<CancelVoteArgs> for Voting {
     const GROUP: &'static str = "Voting";
 
     async fn execute(&self, _: CancelVoteArgs, command: &CommandRequest) -> CommandResult {
-        self.active.lock().await.take().ok_or("No active vote")?;
+        self.active.lock().unwrap().take().ok_or("No active vote")?;
         sinfo!("Vote cancelled by {}", command.actor.display_name);
         Ok(())
     }
@@ -212,10 +210,10 @@ mod tests {
         let voter = mock_command_request(mock_actor("Player"), "no", vec![]);
         voting.execute(NoArgs {}, &voter).await.unwrap();
         voting.execute(YesArgs {}, &voter).await.unwrap();
-        voting.active.lock().await.as_mut().unwrap().end_time = Instant::now();
-        let expired = voting.take_expired().await.unwrap();
+        voting.active.lock().unwrap().as_mut().unwrap().end_time = Instant::now();
+        let expired = voting.take_expired().unwrap();
         assert!(matches!(expired.finish(2, &voting.broadcaster), Some(Vote::Map { map_name }) if map_name == "Tournament Grounds"));
-        assert!(voting.take_expired().await.is_none());
+        assert!(voting.take_expired().is_none());
         let mut result = messages.try_recv().unwrap();
         while let Ok(message) = messages.try_recv() { result = message; }
         assert!(result.to_plain_text().contains("2 Yes, 0 No"));
@@ -227,7 +225,7 @@ mod tests {
     async fn expired_votes_report_failure(players: usize, yes: usize, no: usize, reason: &str) {
         let (voting, mut messages) = setup();
         start(&voting, "Target").await.unwrap();
-        let mut vote = voting.active.lock().await.take().unwrap();
+        let mut vote = voting.active.lock().unwrap().take().unwrap();
         vote.ballots = (0..yes + no).map(|i| (i.to_string(), i < yes)).collect();
         assert!(vote.finish(players, &voting.broadcaster).is_none());
         messages.try_recv().unwrap();
@@ -243,13 +241,13 @@ mod tests {
         start(&voting, "Target").await.unwrap();
         let mut req = mock_command_request(mock_actor("Player"), "cancel", vec![]);
         commands.on_event(&GameEvent::CommandRequestEvent(req.clone())).await;
-        assert!(voting.active.lock().await.is_some());
+        assert!(voting.active.lock().unwrap().is_some());
         req.actor.identity = ActorIdentity::AuthorizedRpcPlayer {
             player_id: 123,
             command_type: std::any::TypeId::of::<CancelVoteArgs>(),
         };
         commands.on_event(&GameEvent::CommandRequestEvent(req)).await;
-        assert!(voting.active.lock().await.is_none());
+        assert!(voting.active.lock().unwrap().is_none());
     }
 
     #[tokio::test]
@@ -261,7 +259,7 @@ mod tests {
         for (name, reason) in [("invalid", "!vote help"), ("map", "Invalid arguments")] {
             let args = VoteArgs { vote_name: Some(name.into()), args: vec![] };
             assert!(voting.execute(args, &request).await.unwrap_err().contains(reason));
-            assert!(voting.active.lock().await.is_none());
+            assert!(voting.active.lock().unwrap().is_none());
         }
     }
 }

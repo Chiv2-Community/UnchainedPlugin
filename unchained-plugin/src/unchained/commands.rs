@@ -4,7 +4,7 @@
 //! [subscriber](crate::unchained::modules::command::CommandSubscriber) as an [`ErasedCommand`].
 use std::marker::PhantomData;
 use async_trait::async_trait;
-use crate::unchained::events::models::{CommandRequest, RejectionReason};
+use crate::unchained::events::models::{ActorIdentity, CommandRequest, RejectionReason};
 
 pub use crate::unchained::runtime_modifications::unchained_integration::game_thread::queue_native_command;
 
@@ -20,6 +20,38 @@ pub enum CommandError {
 }
 
 impl CommandDeclaration {
+    pub(crate) fn has_grant(&self, request: &CommandRequest) -> bool {
+        match (request.source, &request.actor.identity) {
+            (CommandSource::Discord, ActorIdentity::DiscordUser { roles, .. }) => {
+                let required = match self.rpc {
+                    Some(RpcRole::Inherit) => return false,
+                    Some(RpcRole::Required(role)) => Some(role),
+                    None => self.discord_role,
+                };
+                required.is_none_or(|role| roles.iter().any(|r| r == role))
+            }
+            (CommandSource::Discord, _) => false,
+            (_, ActorIdentity::AuthorizedRpcPlayer { command_type, .. }) => {
+                self.rpc.is_some() && self.command_type == *command_type
+            }
+            (CommandSource::ServerConsole, ActorIdentity::ServerConsole) => true,
+            _ => self.rpc.is_none(),
+        }
+    }
+
+    fn authorize(&self, request: &CommandRequest) -> Result<(), RejectionReason> {
+        if !self.has_grant(request) {
+            return Err(RejectionReason::Unauthorized("Missing command grant".into()));
+        }
+        if !self.sources.contains(&request.source) {
+            let allowed = self.sources.iter().map(ToString::to_string).collect::<Vec<_>>().join(" or ");
+            return Err(RejectionReason::Unauthorized(format!(
+                "Command '{}' must be executed from {}, but request source was {}", request.name, allowed, request.source
+            )));
+        }
+        Ok(())
+    }
+
     fn source_label(&self) -> String {
         if self.sources == CommandSource::ALL {
             return "Global".into();
@@ -105,6 +137,7 @@ where
     }
 
     async fn execute(&self, command: &CommandRequest) -> Result<(), CommandError> {
+        self.declaration().authorize(command).map_err(CommandError::Rejected)?;
         let args = std::iter::once(&command.name).chain(&command.args);
         let parsed = Args::try_parse_from(args)
             .map_err(|error| CommandError::Rejected(RejectionReason::InvalidInput(error.to_string())))?;

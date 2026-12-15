@@ -121,6 +121,13 @@ pub struct CommandRequest {
     pub source: CommandSource,
 }
 
+impl CommandRequest {
+    pub(crate) fn rejected(self, reason: RejectionReason) -> GameEvent {
+        swarn!("Command '{}' rejected: {reason}", self.name);
+        GameEvent::CommandRejectedEvent(CommandRejected { request: self, rejection_reason: reason })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CommandRejected {
     pub request: CommandRequest,
