@@ -4,6 +4,7 @@ use quote::quote;
 use syn::{parse_quote, ItemStruct, LitBool, LitStr};
 
 #[derive(FromMeta)]
+#[darling(and_then = Self::validate)]
 struct GameCommand {
     input: Inputs,
     rpc: Option<LitBool>,
@@ -43,19 +44,12 @@ pub fn game_command(args: proc_macro::TokenStream, item: proc_macro::TokenStream
 fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> {
     let mut item: ItemStruct = syn::parse2(item)?;
     let command = GameCommand::from_list(&NestedMeta::parse_meta_list(args)?)?;
-    let rpc_role = match (command.rpc.map(|flag| flag.value), command.role) {
-        (Some(false), Some(role)) => {
-            return Err(Error::custom("Role-based command restrictions are only valid for RPCs").with_span(&role));
+    let rpc_role = match command.role {
+        Some(role) => quote!(Some(crate::unchained::commands::RpcRole::Required(#role))),
+        None if command.rpc.is_some_and(|flag| flag.value) => {
+            quote!(Some(crate::unchained::commands::RpcRole::Inherit))
         }
-        (_, Some(role)) => {
-            let name = role.value();
-            if name.trim().is_empty() || name.contains('\0') {
-                return Err(Error::custom("expected a nonempty role without NUL characters").with_span(&role));
-            }
-            quote!(Some(crate::unchained::commands::RpcRole::Required(#role)))
-        }
-        (Some(true), None) => quote!(Some(crate::unchained::commands::RpcRole::Inherit)),
-        (_, None) => quote!(None),
+        None => quote!(None),
     };
     let ClapOptions(clap) = command.clap;
     if !clap.is_empty() {
@@ -86,6 +80,21 @@ fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> 
     })
 }
 
+impl GameCommand {
+    fn validate(self) -> darling::Result<Self> {
+        if let Some(role) = &self.role {
+            if self.rpc.as_ref().is_some_and(|flag| !flag.value) {
+                return Err(Error::custom("Role-based command restrictions are only valid for RPCs").with_span(role));
+            }
+            let name = role.value();
+            if name.trim().is_empty() || name.contains('\0') {
+                return Err(Error::custom("expected a nonempty role without NUL characters").with_span(role));
+            }
+        }
+        Ok(self)
+    }
+}
+
 impl Inputs {
     fn validate(self) -> darling::Result<Self> {
         let named = [self.console, self.server_console, self.chat, self.discord];
@@ -110,11 +119,10 @@ mod tests {
     #[test_case(quote!(input(chat = false)); "input must be a flag")]
     #[test_case(quote!(input(any), rpc = true, rpc = false); "conflicting rpc flags")]
     #[test_case(quote!(input(any), rpc = false, role = "admin"); "local role")]
+    #[test_case(quote!(input(any), role = "  "); "blank role")]
     #[test_case(quote!(input(any), role = "admin\0"); "nul in role")]
     fn rejects_invalid_declaration(args: TokenStream) {
-        let item = quote!(
-            struct Args;
-        );
-        assert!(expand(args, item).is_err());
+        let items = NestedMeta::parse_meta_list(args).unwrap();
+        assert!(GameCommand::from_list(&items).is_err());
     }
 }
