@@ -26,21 +26,27 @@ mod unchained {
     }
 }
 
-#[game_command(input = [chat, console], role = "moderator", name = "lookup", alias = "find", alias = "search")]
+#[game_command(
+    input(chat, console),
+    role = "moderator",
+    name = "lookup",
+    alias = "find",
+    alias = "search"
+)]
 #[derive(Parser)]
 struct Lookup {
     player: String,
 }
 
-#[game_command(input = [discord, chat], rpc = true)]
+#[game_command(input(discord, chat), rpc = true)]
 #[derive(Parser)]
 struct ChatAndDiscord {}
 
-#[game_command(input = [server_console], rpc = false)]
+#[game_command(input(server_console), rpc = false)]
 #[derive(Parser)]
 struct HostOnly {}
 
-#[game_command(input = any)]
+#[game_command(input(any))]
 #[derive(Parser)]
 struct Anywhere {}
 

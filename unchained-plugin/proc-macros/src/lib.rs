@@ -1,11 +1,10 @@
-use darling::{ast::NestedMeta, Error, FromMeta};
+use darling::{ast::NestedMeta, util::Flag, Error, FromMeta};
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{parse_quote, Expr, ItemStruct, LitBool, LitStr, Meta};
+use syn::{parse_quote, ItemStruct, LitBool, LitStr};
 
 #[derive(FromMeta)]
 struct GameCommand {
-    #[darling(with = "parse_inputs")]
     input: Inputs,
     rpc: Option<LitBool>,
     role: Option<LitStr>,
@@ -13,13 +12,14 @@ struct GameCommand {
     clap: ClapOptions,
 }
 
-#[derive(Default, FromMeta)]
-#[darling(default)]
+#[derive(FromMeta)]
+#[darling(and_then = Self::validate)]
 struct Inputs {
-    console: bool,
-    server_console: bool,
-    chat: bool,
-    discord: bool,
+    any: Flag,
+    console: Flag,
+    server_console: Flag,
+    chat: Flag,
+    discord: Flag,
 }
 
 struct ClapOptions(TokenStream);
@@ -30,7 +30,8 @@ impl FromMeta for ClapOptions {
     }
 }
 
-/// Expose a Clap argument struct to `input = any` or a list of `chat`, `console`, `server_console`, and `discord`.
+/// Use `input(any)` or list sources, e.g. `input(chat, console)`.
+/// `console` includes `server_console`. `discord` is also available.
 /// Place before `derive(Parser)`.
 #[proc_macro_attribute]
 pub fn game_command(args: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc_macro::TokenStream {
@@ -60,13 +61,12 @@ fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> 
     if !clap.is_empty() {
         item.attrs.push(parse_quote!(#[command(#clap)]));
     }
-    let Inputs {
-        console,
-        server_console,
-        chat,
-        discord,
-    } = command.input;
-    let server_console = console || server_console;
+    let input = command.input;
+    let any = input.any.is_present();
+    let console = any || input.console.is_present();
+    let server_console = console || input.server_console.is_present();
+    let chat = any || input.chat.is_present();
+    let discord = any || input.discord.is_present();
     let args = &item.ident;
     Ok(quote! {
         #item
@@ -86,24 +86,15 @@ fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> 
     })
 }
 
-fn parse_inputs(meta: &Meta) -> darling::Result<Inputs> {
-    let value = &meta.require_name_value()?.value;
-    let array = match value {
-        Expr::Path(path) if path.path.is_ident("any") => &parse_quote!([console, chat, discord]),
-        Expr::Array(array) if array.elems.is_empty() => {
-            return Err(Error::custom("input list cannot be empty").with_span(array))
+impl Inputs {
+    fn validate(self) -> darling::Result<Self> {
+        let named = [self.console, self.server_console, self.chat, self.discord];
+        match (self.any.is_present(), named.iter().any(Flag::is_present)) {
+            (false, false) => Err(Error::custom("input list cannot be empty")),
+            (true, true) => Err(Error::custom("any cannot be combined with named inputs")),
+            _ => Ok(self),
         }
-        Expr::Array(array) => array,
-        _ => return Err(Error::custom("expected input = any or an input list").with_span(value)),
-    };
-    let mut inputs = Vec::new();
-    for expr in &array.elems {
-        let Expr::Path(path) = expr else {
-            return Err(Error::custom("expected a command input name").with_span(expr));
-        };
-        inputs.push(NestedMeta::Meta(Meta::Path(path.path.clone())));
     }
-    Inputs::from_list(&inputs)
 }
 
 #[cfg(test)]
@@ -112,12 +103,14 @@ mod tests {
     use test_case::test_case;
 
     #[test_case(quote!(name = "test"); "missing input")]
-    #[test_case(quote!(input = [chat, chat]); "duplicate source")]
-    #[test_case(quote!(input = [unknown]); "unknown source")]
-    #[test_case(quote!(input = []); "empty input")]
-    #[test_case(quote!(input = any, rpc = true, rpc = false); "conflicting rpc flags")]
-    #[test_case(quote!(input = any, rpc = false, role = "admin"); "local role")]
-    #[test_case(quote!(input = any, role = "admin\0"); "nul in role")]
+    #[test_case(quote!(input(chat, chat)); "duplicate source")]
+    #[test_case(quote!(input(unknown)); "unknown source")]
+    #[test_case(quote!(input()); "empty input")]
+    #[test_case(quote!(input(any, chat)); "mixed wildcard")]
+    #[test_case(quote!(input(chat = false)); "input must be a flag")]
+    #[test_case(quote!(input(any), rpc = true, rpc = false); "conflicting rpc flags")]
+    #[test_case(quote!(input(any), rpc = false, role = "admin"); "local role")]
+    #[test_case(quote!(input(any), role = "admin\0"); "nul in role")]
     fn rejects_invalid_declaration(args: TokenStream) {
         let item = quote!(
             struct Args;
