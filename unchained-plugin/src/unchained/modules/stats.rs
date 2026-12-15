@@ -55,8 +55,7 @@ impl StatsTrackerState {
         message.push('\n');
 
         for (i, (name, kills)) in entries.iter().take(5).enumerate() {
-            let display_name = if name.len() > 18 { &name[..18] } else { name };
-            message.push_str(&format!("{:<4} {:<20} {:<10}\n", i + 1, display_name, kills));
+            message.push_str(&format!("{:<4} {:<20.18} {:<10}\n", i + 1, name, kills));
         }
 
         crate::rich_text!("🏆 **All-Time Top 5 Killers** 🏆\n{}", message)
@@ -69,8 +68,34 @@ pub struct StatsTrackerSubscriber {
 }
 
 impl StatsTrackerSubscriber {
+    pub(crate) fn register_commands(&self, commands: &crate::unchained::modules::command::CommandSubscriber) {
+        commands.register(TopCommand::new(self.state.clone(), self.broadcaster));
+        commands.register(MyStatsCommand::new(self.state.clone(), self.broadcaster));
+    }
+
     pub fn new(state: Arc<Mutex<StatsTrackerState>>, broadcaster: &'static EventPublisher<BroadcastMessage>) -> Self {
         Self { state, broadcaster }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn stats_commands_read_live_tracker_state() {
+    use crate::unchained::modules::command::CommandSubscriber;
+    use crate::unchained::test_utils::{mock_actor, mock_command_request, mock_game_event_publisher};
+    let (tx, mut messages) = tokio::sync::mpsc::unbounded_channel();
+    let broadcast = Box::leak(Box::new(EventPublisher::new(tx)));
+    let (publisher, _) = mock_game_event_publisher();
+    let mut commands = CommandSubscriber::new(broadcast, publisher);
+    let tracker = StatsTrackerSubscriber::new(Arc::new(Mutex::new(StatsTrackerState::new(""))), broadcast);
+    tracker.register_commands(&commands);
+    let player = "12345678901234567😀";
+    tracker.state.lock().await.global_stats.total_kills.insert(player.into(), 42);
+    for name in ["top", "mystats"] {
+        let req = mock_command_request(mock_actor(player), name, vec![]);
+        commands.on_event(&GameEvent::CommandRequestEvent(req)).await;
+        let text = messages.try_recv().unwrap().to_plain_text();
+        assert!(text.contains(player) && text.contains("42"), "{text}");
     }
 }
 
@@ -108,8 +133,8 @@ impl Subscriber<GameEvent> for StatsTrackerSubscriber {
     async fn on_tick(&mut self) {}
 }
 
+#[unchained_plugin_proc_macros::game_command(input(any), name = "top", about = "Show the top 5 killers")]
 #[derive(Parser, Clone)]
-#[command(name = "top", about = "Show the top 5 killers")]
 pub struct TopArgs {}
 
 pub struct TopCommand {
@@ -125,14 +150,15 @@ impl TopCommand {
 
 #[async_trait]
 impl Command<TopArgs> for TopCommand {
-    async fn execute(&self, _args: TopArgs, _command: &CommandRequest) {
+    async fn execute(&self, _args: TopArgs, _command: &CommandRequest) -> Result<(), String> {
         let state = self.state.lock().await;
         self.broadcaster.publish(BroadcastMessage::from(state.get_top_5_leaderboard()));
+        Ok(())
     }
 }
 
+#[unchained_plugin_proc_macros::game_command(input(any), name = "mystats", about = "Show your total kills")]
 #[derive(Parser, Clone)]
-#[command(name = "mystats", about = "Show your total kills")]
 pub struct MyStatsArgs {}
 
 pub struct MyStatsCommand {
@@ -148,11 +174,12 @@ impl MyStatsCommand {
 
 #[async_trait]
 impl Command<MyStatsArgs> for MyStatsCommand {
-    async fn execute(&self, _args: MyStatsArgs, command: &CommandRequest) {
+    async fn execute(&self, _args: MyStatsArgs, command: &CommandRequest) -> Result<(), String> {
         let state = self.state.lock().await;
         let total = state.global_stats.total_kills.get(&command.actor.display_name).unwrap_or(&0);
         self.broadcaster.publish(BroadcastMessage::from(crate::rich_text!(
             "📊 **{}**, you have **{}** total kills.", command.actor.display_name, total
         )));
+        Ok(())
     }
 }

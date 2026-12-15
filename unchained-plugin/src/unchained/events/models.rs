@@ -215,6 +215,12 @@ pub struct CommandRejected {
     pub rejection_reason: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct CommandFailed {
+    pub request: CommandRequest,
+    pub error: String,
+}
+
 #[cfg(feature = "server_registration")]
 use crate::unchained::features::server_browser::server_metadata::ServerStatus;
 
@@ -252,6 +258,7 @@ pub enum GameEvent {
     CommandRequestEvent(CommandRequest),
     CommandExecutedEvent(CommandExecuted),
     CommandRejectedEvent(CommandRejected),
+    CommandFailedEvent(CommandFailed),
     #[cfg(feature = "server_registration")]
     ServerStatusEvent(ServerStatus),
     AdminAlertEvent(AdminAlert),

@@ -6,6 +6,7 @@ use std::{
 #[cfg(feature="rcon_commands")]
 pub fn handle_rcon() {
     use crate::unchained::tools::hook_globals::cli_args;
+    use super::console_input::{submit_console_line, ConsoleInput};
 
     let port = match cli_args().rcon_port {
         Some(p) => p,
@@ -27,58 +28,11 @@ pub fn handle_rcon() {
                         if line.is_empty() { continue; }
 
                         swarn!("RCON Received: {}", line);
-                        if cli_args().is_server() {
-                            if let Some(command) = console_say_request(line) {
-                                crate::unchained::features::events::EVENT_SYSTEM.game_event_publisher.publish(
-                                    crate::unchained::events::models::GameEvent::CommandRequestEvent(command));
-                                continue;
-                            }
-                        }
-
-                        crate::unchained::commands::NATIVE_COMMAND_QUEUE.lock().unwrap().push(line.to_owned());
+                        submit_console_line(line, ConsoleInput::Rcon);
                     }
                 });
             }
             Err(e) => serror!("RCON Connection failed: {e}"),
         }
-    }
-}
-
-#[cfg(feature="rcon_commands")]
-fn console_say_request(line: &str) -> Option<crate::unchained::events::models::CommandRequest> {
-    use crate::unchained::events::models::CommandActor;
-    let command = crate::unchained::tools::command_parser::parse_command(line)?;
-    if command.name != "say" { return None; }
-    let (source, actor) = CommandActor::console(true);
-    Some(command.into_request(actor, source))
-}
-
-#[cfg(all(test, feature="rcon_commands"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rcon_say_uses_the_console_command_path() {
-        let command = console_say_request("Say \"hello world\"").unwrap();
-        assert_eq!(command.name, "say");
-        assert_eq!(command.args, ["hello world"]);
-        assert_eq!(command.raw_args, "\"hello world\"");
-        assert_eq!(command.source, crate::unchained::events::models::CommandSource::ServerConsole);
-    }
-
-    #[test_case::test_case("teamsay hello"; "team_chat")]
-    #[test_case::test_case("!say hello"; "chat_command_prefix")]
-    #[test_case::test_case("cmd quit"; "other_command")]
-    #[test_case::test_case("say;quit"; "command_separator")]
-    #[test_case::test_case("say \"unterminated"; "unclosed_quote")]
-    fn rcon_say_rejects_other_commands_and_malformed_input(line: &str) {
-        assert!(console_say_request(line).is_none());
-    }
-
-    #[test]
-    fn rcon_say_keeps_command_looking_text_as_message_arguments() {
-        let command = console_say_request("say \"!cmd quit\"").unwrap();
-        assert_eq!(command.name, "say");
-        assert_eq!(command.args, ["!cmd quit"]);
     }
 }

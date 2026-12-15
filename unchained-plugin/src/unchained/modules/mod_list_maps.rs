@@ -15,15 +15,10 @@ pub struct ListModMapsCommand;
 #[async_trait]
 impl Command<ListModMapsArgs> for ListModMapsCommand {
     const GROUP: &'static str = "Mod Management";
-    async fn execute(&self, _args: ListModMapsArgs, _command: &CommandRequest) {
-        // Await the game-thread result with a tokio oneshot instead of a blocking
-        // mpsc recv: execute() runs on a tokio worker, and a blocking recv() pins
-        // that worker (an anti-pattern on a tokio runtime).
-        let (tx, rx) = tokio::sync::oneshot::channel();
+    async fn execute(&self, _args: ListModMapsArgs, _command: &CommandRequest) -> Result<(), String> {
+        use crate::unchained::runtime_modifications::unchained_integration::game_thread::query_game_thread;
         sinfo!("Querying the Asset Registry for /Game/Mods on the game thread");
-
-        use crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread;
-        run_on_game_thread(move || {
+        let (maps, others) = query_game_thread(|| {
             let assets = unsafe {
                 use unchained_sdk::Chivalry2::Engine::{EFindName, FAssetData, FName, IAssetRegistry, TArray};
                 IAssetRegistry::asset_registry_interface().and_then(|registry| {
@@ -39,58 +34,23 @@ impl Command<ListModMapsArgs> for ListModMapsCommand {
                         Err("GetAssetsByPath returned false for /Game/Mods".to_string())
                     }
                 })
-            };
-            let outcome = match assets {
-                Ok(assets) => {
-                    let mut lines: Vec<String> = Vec::new();
-                    let mut map_count = 0usize;
-                    for asset in assets.as_slice() {
-                        if asset.ObjectPath.comparison_index.value == 0 {
-                            continue;
-                        }
-                        let is_map = asset.AssetClass.to_string() == "World";
-                        if is_map {
-                            map_count += 1;
-                        }
-                        lines.push(format!(
-                            "[{}] {}",
-                            if is_map { "map" } else { "asset" },
-                            asset.ObjectPath
-                        ));
-                    }
-                    (
-                        Ok(format!(
-                            "{} registered asset(s) under /Game/Mods, {} of them map(s)",
-                            lines.len(),
-                            map_count
-                        )),
-                        lines,
-                    )
-                }
-                Err(e) => (Err(e), Vec::new()),
-            };
-            let _ = tx.send(outcome);
-        });
-
-        match rx.await {
-            Ok((Ok(summary), lines)) => {
-                sinfo!("{}", summary);
-                for line in lines.iter().filter(|l| l.starts_with("[map]")) {
-                    sinfo!("{}", line);
-                }
-                const SAMPLE: usize = 20;
-                let other_count = lines.iter().filter(|l| l.starts_with("[asset]")).count();
-                for line in lines.iter().filter(|l| l.starts_with("[asset]")).take(SAMPLE) {
-                    sinfo!("{}", line);
-                }
-                if other_count > SAMPLE {
-                    sinfo!("... and {} more non-map asset(s)", other_count - SAMPLE);
-                }
+            }?;
+            let mut maps = Vec::new();
+            let mut others = Vec::new();
+            for asset in assets.as_slice() {
+                if asset.ObjectPath.comparison_index.value == 0 { continue; }
+                let list = if asset.AssetClass.to_string() == "World" { &mut maps } else { &mut others };
+                list.push(asset.ObjectPath.to_string());
             }
-            Ok((Err(e), _)) => {
-                serror!("Asset Registry query failed: {}", e);
-            }
-            Err(_) => serror!("Game thread job channel dropped before a result arrived"),
+            Ok((maps, others))
+        }).await?;
+        sinfo!("{} registered asset(s) under /Game/Mods, {} of them map(s)", maps.len() + others.len(), maps.len());
+        for map in maps { sinfo!("[map] {map}"); }
+        const SAMPLE: usize = 20;
+        for asset in others.iter().take(SAMPLE) { sinfo!("[asset] {asset}"); }
+        if others.len() > SAMPLE {
+            sinfo!("... and {} more non-map asset(s)", others.len() - SAMPLE);
         }
+        Ok(())
     }
 }

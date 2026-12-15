@@ -61,6 +61,16 @@ pub fn run_on_game_thread<F: FnOnce() + Send + 'static>(job: F) {
     JOB_QUEUE.lock().unwrap().push(Box::new(job));
 }
 
+pub(crate) async fn query_game_thread<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    run_on_game_thread(move || {
+        let _ = tx.send(job());
+    });
+    rx.await.map_err(|_| "Game thread job dropped before returning a result")?
+}
+
 pub fn in_game_thread_job() -> bool {
     IN_TICK.with(|flag| flag.get())
 }

@@ -17,11 +17,10 @@ pub struct RefreshAuthKeys;
 
 #[async_trait]
 impl Command<RefreshAuthKeysArgs> for RefreshAuthKeys {
-    async fn execute(&self, _: RefreshAuthKeysArgs, _: &CommandRequest) {
-        match keys::refresh().await {
-            Ok(count) => sinfo!("Refreshed admission signing keys ({count} keys)"),
-            Err(_) => swarn!("Could not refresh signing keys from the configured admission issuer"),
-        }
+    async fn execute(&self, _: RefreshAuthKeysArgs, _: &CommandRequest) -> Result<(), String> {
+        let count = keys::refresh().await.map_err(|_| "Could not refresh signing keys from the configured admission issuer")?;
+        sinfo!("Refreshed admission signing keys ({count} keys)");
+        Ok(())
     }
 }
 
@@ -32,7 +31,7 @@ fn refresh_requires_the_admin_console_and_accepts_no_issuer_override() {
     use crate::unchained::events::models::CommandSource;
     let handler = CommandHandler::new(RefreshAuthKeys);
     assert!(handler.sources().allowed().eq([CommandSource::ServerConsole]));
-    assert_eq!(handler.declaration().unwrap().rpc, Some(RpcRole::Required("admin")));
+    assert_eq!(handler.declaration().rpc, Some(RpcRole::Required("admin")));
     assert!(RefreshAuthKeysArgs::try_parse_from(["refresh-auth-keys"]).is_ok());
     assert!(RefreshAuthKeysArgs::try_parse_from(["refresh-auth-keys", "https://other.example"]).is_err());
 }

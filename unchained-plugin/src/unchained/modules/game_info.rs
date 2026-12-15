@@ -17,9 +17,9 @@ pub struct GameInfoCommand;
 
 #[async_trait]
 impl Command<GameInfoArgs> for GameInfoCommand {
-    async fn execute(&self, _args: GameInfoArgs, _command: &CommandRequest) {
-        use crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread;
-        run_on_game_thread(move || {
+    async fn execute(&self, _args: GameInfoArgs, _command: &CommandRequest) -> Result<(), String> {
+        use crate::unchained::runtime_modifications::unchained_integration::game_thread::query_game_thread;
+        query_game_thread(|| {
             if let Some(world) = crate::globals().world() {
                 let game_ptr = unsafe { UTBLSystemLibrary::GetTBLGameMode(world.as_uobject()) };
 
@@ -64,15 +64,14 @@ impl Command<GameInfoArgs> for GameInfoCommand {
                             );
                         }
                     },
-                    (g, gs) => {
-                        if g.is_none() { serror!("GameMode was null"); }
-                        if gs.is_none() { serror!("GameState was null"); }
-                    }
+                    (None, _) => return Err("GameMode was null".into()),
+                    (_, None) => return Err("GameState was null".into()),
                 }
             } else {
-                swarn!("globals.world was None; skipping game info collection");
+                return Err("No active world".into());
             }
-        });
+            Ok(())
+        }).await
     }
 }
 

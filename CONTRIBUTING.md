@@ -365,7 +365,8 @@ Test replacement behavior, not native signatures, layouts, or registrations.
 
 ## Creating commands
 
-Implement `Command<Args>` and register it with the command subscriber.
+Declare arguments with `#[game_command]`, implement `Command<Args>`, and register the handler.
+The macro supplies the same declaration to the handler and the native role index.
 
 - Add the implementation under `unchained-plugin/src/unchained/modules/`; declare it in `unchained-plugin/src/unchained/modules/mod.rs`.
 - Derive `clap::Parser` for arguments; it also supplies `CommandFactory`.
@@ -398,17 +399,22 @@ pub struct ExampleLogCommand;
 
 #[async_trait]
 impl Command<ExampleLogArgs> for ExampleLogCommand {
-    async fn execute(&self, args: ExampleLogArgs, _request: &CommandRequest) {
+    async fn execute(&self, args: ExampleLogArgs, _request: &CommandRequest) -> Result<(), String> {
         sinfo!("{}", args.message);
+        Ok(())
     }
 }
 ```
 
-Registration inside `initialize_subscribers`, while its subscriber lock is held:
+Registration inside `initialize_subscribers`:
 
 ```rust
-command_subscriber.register(ExampleLogCommand);
+commands.register(ExampleLogCommand);
 ```
+
+Invalid arguments, disallowed inputs and missing grants produce `CommandRejectedEvent`.
+Return `Err` for an operation that failed after dispatch. Its message appears in `CommandFailedEvent`
+and may be shown in chat, so omit secrets. `Ok(())` produces `CommandExecutedEvent`.
 
 ## Creating vote types
 
