@@ -18,8 +18,7 @@ pub enum ConsoleRoute {
     Command(Command),
 }
 
-/// Clients pass unknown or malformed lines verbatim to the engine. Servers
-/// route unknown commands through `cmd` and ignore malformed input.
+/// Both consoles forward unknown commands to the engine. Only clients forward malformed input.
 pub fn route_console_line(line: &str, is_server: bool, is_plugin_command: impl Fn(&str) -> bool) -> ConsoleRoute {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
@@ -29,10 +28,6 @@ pub fn route_console_line(line: &str, is_server: bool, is_plugin_command: impl F
     match parse_command(line) {
         Some(command) if command.name == "help" || is_plugin_command(&command.name) => {
             ConsoleRoute::Command(command)
-        }
-        Some(Command { name, mut args, .. }) if is_server => {
-            args.insert(0, name);
-            ConsoleRoute::Command(Command { name: "cmd".into(), args, raw_args: line.into() })
         }
         None if is_server => ConsoleRoute::Ignore,
         _ => ConsoleRoute::Native(line.into()),
@@ -107,7 +102,6 @@ mod tests {
                 ConsoleRoute::Native(line.trim().to_string())
             );
         }
-        // Servers never forwarded these lines; that is unchanged.
         assert_eq!(route_console_line("say it's me", true, known), ConsoleRoute::Ignore);
     }
 
@@ -129,13 +123,9 @@ mod tests {
             route_console_line("HELP mod-list", true, known),
             command("help", &["mod-list"], "mod-list")
         );
-        assert_eq!(
-            route_console_line("stat fps\n", false, known),
-            ConsoleRoute::Native("stat fps".to_string())
-        );
-        assert_eq!(
-            route_console_line("stat fps", true, known),
-            command("cmd", &["stat", "fps"], "stat fps")
-        );
+        let native = r#"Open  "Some Map" -Flag"#;
+        for is_server in [false, true] {
+            assert_eq!(route_console_line(native, is_server, known), ConsoleRoute::Native(native.into()));
+        }
     }
 }
