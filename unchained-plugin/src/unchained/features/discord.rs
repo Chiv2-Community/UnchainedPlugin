@@ -110,7 +110,7 @@ async fn register_discord_subscribers(config: &DiscordConfig, http: Arc<serenity
     if let Some(channel) = config.general_chat_channel_id {
         let chat = DiscordChat(outbox(channel));
         game.subscribe(chat.clone()).await;
-        messages.subscribe(chat.clone()).await;
+        messages.subscribe(chat).await;
     } else {
         swarn!("Discord chat relay disabled: no general chat channel configured.");
     }
@@ -163,14 +163,7 @@ impl DiscordHandler for DiscordConfig {
     }
 
     async fn message(&self, _ctx: Context, msg: Message) {
-        if msg.author.bot {
-            return;
-        }
-
-        let is_known_channel = self.general_chat_channel_id == Some(msg.channel_id)
-            || self.admin_notification_channel_id == Some(msg.channel_id);
-
-        if !is_known_channel {
+        if msg.author.bot || EVENT_SYSTEM.command_subscriber.discord_channel(msg.channel_id.get()).is_none() {
             return;
         }
 

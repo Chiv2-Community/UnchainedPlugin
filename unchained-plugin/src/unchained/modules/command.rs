@@ -1,5 +1,5 @@
 //! Dispatch [commands](crate::unchained::commands) and publish their outcomes on the game event bus.
-use crate::unchained::commands::{Command, CommandArgs, CommandDeclaration, CommandError, CommandHandler, ErasedCommand, RpcRole};
+use crate::unchained::commands::{Command, CommandArgs, CommandDeclaration, CommandError, CommandHandler, ErasedCommand};
 use crate::unchained::events::broadcast::BroadcastMessage;
 use crate::unchained::events::bus::{EventPublisher, Subscriber};
 use crate::unchained::events::models::{
@@ -7,7 +7,7 @@ use crate::unchained::events::models::{
 };
 use async_trait::async_trait;
 use std::sync::{Arc, OnceLock, RwLock};
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 use crate::unchained::events::broadcast_message::discord::DiscordChat;
 
 type Handlers = BTreeMap<String, Arc<dyn ErasedCommand>>;
@@ -38,9 +38,12 @@ impl CommandSubscriber {
         let _ = self.discord.set(channels);
     }
 
-    fn discord_channel(&self, req: &CommandRequest) -> Option<&DiscordChat> {
-        let ActorIdentity::DiscordUser { channel_id, .. } = req.actor.identity else { return None };
+    pub(crate) fn discord_channel(&self, channel_id: u64) -> Option<&DiscordChat> {
         self.discord.get()?.get(&channel_id)
+    }
+
+    fn handler(&self, name: &str) -> Option<Arc<dyn ErasedCommand>> {
+        self.commands.read().unwrap().get(name).cloned()
     }
 
     pub(crate) fn declaration(&self, name: &str) -> Option<&'static CommandDeclaration> {
@@ -54,11 +57,10 @@ impl CommandSubscriber {
     {
         let name = (Args::DECLARATION.name)().to_lowercase();
         let mut commands = self.commands.write().unwrap();
-        if commands.contains_key(&name) {
-            serror!("Duplicate command registration: {name}");
-            return;
+        match commands.entry(name) {
+            Entry::Vacant(slot) => { slot.insert(Arc::new(CommandHandler::new(command))); }
+            Entry::Occupied(slot) => serror!("Duplicate command registration: {}", slot.key()),
         }
-        commands.insert(name, Arc::new(CommandHandler::new(command)));
     }
 
     fn help(&self, source: CommandSource, show_all: bool) -> Option<BroadcastMessage> {
@@ -83,7 +85,8 @@ impl CommandSubscriber {
         let Some(help) = self.help(req.source, req.args.iter().any(|arg| arg == "--all")) else { return };
         match req.source {
             CommandSource::Discord => {
-                if let Some(chat) = self.discord_channel(req) {
+                let ActorIdentity::DiscordUser { channel_id, .. } = req.actor.identity else { return };
+                if let Some(chat) = self.discord_channel(channel_id) {
                     chat.send((&help).into());
                 }
             }
@@ -93,12 +96,11 @@ impl CommandSubscriber {
     }
 
     async fn respond_to_denial(&self, req: &CommandRequest) {
-        let handler = self.commands.read().unwrap().get(&req.name).cloned();
-        let Some(handler) = handler else { return };
+        let Some(handler) = self.handler(&req.name) else { return };
         let Some(reply) = handler.on_unauthorized(req).await else { return };
         match &req.actor.identity {
-            ActorIdentity::DiscordUser { .. } => {
-                if let Some(chat) = self.discord_channel(req) {
+            ActorIdentity::DiscordUser { channel_id, .. } => {
+                if let Some(chat) = self.discord_channel(*channel_id) {
                     let message = BroadcastMessage::from(crate::rich_text!("**{}**: {}", req.actor.display_name, reply));
                     chat.send((&message).into());
                 }
@@ -110,68 +112,22 @@ impl CommandSubscriber {
         }
     }
 
-    async fn handle_command(
-        &self,
-        command: &dyn ErasedCommand,
-        req: &CommandRequest,
-    ) -> Result<(), CommandError> {
-        let declaration = command.declaration();
-        if !authorized_dispatch(declaration, req) {
-            return Err(CommandError::Rejected(RejectionReason::Unauthorized("Missing command grant".into())));
-        }
-
-        let sources = declaration.sources;
-        if !sources.contains(&req.source) {
-            let allowed = sources.iter().map(|source| source.to_string()).collect::<Vec<_>>().join(" or ");
-            let rejection_reason = format!("Command '{}' must be executed from {}, but request source was {}", req.name, allowed, req.source);
-            return Err(CommandError::Rejected(RejectionReason::Unauthorized(rejection_reason)));
-        }
-
-        command.execute(req).await?;
-        if !req.source.is_console() {
-            sinfo!(
-                "User '{}' executed command '{} {}'",
-                req.actor.display_name,
-                req.name,
-                req.raw_args
-            );
-        }
-
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl Subscriber<GameEvent> for CommandSubscriber {
-    async fn on_event(&mut self, event: &GameEvent) {
-        let req = match event {
-            GameEvent::CommandRejectedEvent(CommandRejected {
-                request, rejection_reason: RejectionReason::Unauthorized(_),
-            }) => return self.respond_to_denial(request).await,
-            GameEvent::CommandRequestEvent(req) => req,
-            _ => return,
-        };
-        if req.name == "help" {
-            self.send_help(req);
-            return;
-        }
-
-        let handler = self.commands.read().unwrap().get(&req.name).cloned();
-        let result = if let Some(command) = handler {
-            self.handle_command(command.as_ref(), req).await
-        } else {
+    async fn dispatch(&self, req: &CommandRequest) -> GameEvent {
+        let Some(handler) = self.handler(&req.name) else {
             self.broadcaster.publish(format!(
                 "User '{}' attempted to execute non-existent command '{}'.",
                 req.actor.display_name, req.name
             ).into());
-            Err(CommandError::Rejected(RejectionReason::InvalidInput(format!("Command '{}' does not exist", req.name))))
+            return req.clone().rejected(RejectionReason::InvalidInput(format!("Command '{}' does not exist", req.name)));
         };
-        self.game_event_publisher.publish(match result {
-            Ok(()) => GameEvent::CommandExecutedEvent(req.clone()),
-            Err(CommandError::Rejected(rejection_reason)) => {
-                swarn!("Command '{}' rejected: {}", req.name, rejection_reason);
-                GameEvent::CommandRejectedEvent(CommandRejected { request: req.clone(), rejection_reason })
+        match handler.execute(req).await {
+            Ok(()) => {
+                if !req.source.is_console() {
+                    sinfo!("User '{}' executed command '{} {}'", req.actor.display_name, req.name, req.raw_args);
+                }
+                GameEvent::CommandExecutedEvent(req.clone())
             }
+            Err(CommandError::Rejected(reason)) => req.clone().rejected(reason),
             Err(CommandError::Failed(error)) => {
                 serror!("Command '{}' failed: {}", req.name, error);
                 if req.source == CommandSource::GameChat {
@@ -179,32 +135,29 @@ impl Subscriber<GameEvent> for CommandSubscriber {
                 }
                 GameEvent::CommandFailedEvent(CommandFailed { request: req.clone(), error })
             }
-        });
+        }
     }
 }
 
-fn authorized_dispatch(d: &CommandDeclaration, req: &CommandRequest) -> bool {
-    if req.source == CommandSource::Discord {
-        let ActorIdentity::DiscordUser { roles, .. } = &req.actor.identity else { return false };
-        let required = match d.rpc {
-            Some(RpcRole::Inherit) => return false,
-            Some(RpcRole::Required(role)) => Some(role),
-            None => d.discord_role,
-        };
-        return required.is_none_or(|role| roles.iter().any(|r| r == role));
+#[async_trait]
+impl Subscriber<GameEvent> for CommandSubscriber {
+    async fn on_event(&mut self, event: &GameEvent) {
+        match event {
+            GameEvent::CommandRejectedEvent(CommandRejected {
+                request, rejection_reason: RejectionReason::Unauthorized(_),
+            }) => self.respond_to_denial(request).await,
+            GameEvent::CommandRequestEvent(req) if req.name == "help" => self.send_help(req),
+            GameEvent::CommandRequestEvent(req) => self.game_event_publisher.publish(self.dispatch(req).await),
+            _ => {}
+        }
     }
-    if let ActorIdentity::AuthorizedRpcPlayer { command_type, .. } = &req.actor.identity {
-        return d.rpc.is_some() && d.command_type == *command_type;
-    }
-    d.rpc.is_none() || matches!((&req.source, &req.actor.identity),
-        (CommandSource::ServerConsole, ActorIdentity::ServerConsole))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::Parser;
-    use crate::unchained::commands::CommandResult;
+    use crate::unchained::commands::{CommandResult, RpcRole};
     use crate::unchained::test_utils::{
         mock_actor, mock_command_request, TestArgs, TestCommand,
     };
@@ -291,16 +244,15 @@ mod tests {
 
         let executed = Arc::new(AtomicBool::new(false));
         let handler = CommandHandler::new(RpcTest(executed.clone()));
-        let (subscriber, _, _) = subscriber();
         let mut req = mock_command_request(mock_actor("Player"), "rpc-test", vec!["two words".into()]);
         req.source = CommandSource::ClientConsole;
-        assert!(subscriber.handle_command(&handler, &req).await.is_err());
+        assert!(handler.execute(&req).await.is_err());
         req.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id: 10, command_type: TypeId::of::<TestArgs>() };
-        assert!(subscriber.handle_command(&handler, &req).await.is_err());
+        assert!(handler.execute(&req).await.is_err());
         assert!(!executed.load(Ordering::SeqCst));
         req.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id: 10, command_type: TypeId::of::<RpcArgs>() };
         assert!(handler.help(req.source, false).contains("[referee]"));
-        subscriber.handle_command(&handler, &req).await.unwrap();
+        handler.execute(&req).await.unwrap();
         assert!(executed.load(Ordering::SeqCst));
     }
 
@@ -336,21 +288,20 @@ mod tests {
             roles,
         };
         req.actor.identity = discord(vec!["moderator".into()]);
-        assert!(!authorized_dispatch(handler.declaration(), &req));
+        assert!(!handler.declaration().has_grant(&req));
         req.actor.identity = discord(vec!["admin".into()]);
         let declaration = handler.declaration();
-        assert!(authorized_dispatch(declaration, &req));
+        assert!(declaration.has_grant(&req));
         let inherited = CommandDeclaration { rpc: Some(RpcRole::Inherit), ..*declaration };
-        assert!(!authorized_dispatch(&inherited, &req));
+        assert!(!inherited.has_grant(&req));
     }
 
     #[tokio::test]
     async fn listmodmaps_stays_local_on_consoles_and_requires_discord_admin() {
         use crate::unchained::modules::mod_list_maps::ListModMapsCommand;
-        let (subscriber, _, _) = subscriber();
         let command = CommandHandler::new(ListModMapsCommand);
         let mut request = mock_command_request(mock_actor("Console"), "listmodmaps", vec![]);
-        let Err(CommandError::Rejected(RejectionReason::Unauthorized(reason))) = subscriber.handle_command(&command, &request).await else {
+        let Err(CommandError::Rejected(RejectionReason::Unauthorized(reason))) = command.execute(&request).await else {
             panic!("expected source rejection");
         };
         assert!(reason.contains("must be executed from ServerConsole"));
@@ -360,12 +311,12 @@ mod tests {
         for server in [false, true] {
             (request.source, request.actor) = crate::unchained::events::models::CommandActor::console(server);
             assert!(declaration.sources.contains(&request.source));
-            assert!(authorized_dispatch(declaration, &request));
+            assert!(declaration.has_grant(&request));
         }
         request.source = CommandSource::Discord;
         for role in ["moderator", "admin"] {
             request.actor.identity = ActorIdentity::DiscordUser { user_id: 1, channel_id: 2, roles: vec![role.into()] };
-            assert_eq!(authorized_dispatch(declaration, &request), role == "admin");
+            assert_eq!(declaration.has_grant(&request), role == "admin");
         }
     }
 

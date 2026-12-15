@@ -19,14 +19,30 @@ use std::path::{Path, PathBuf};
 
 use aes::cipher::KeyInit;
 use anyhow::{Context, Result};
+use unchained_sdk::Chivalry2::Engine::{EFindName, FAssetData, FName, IAssetRegistry, TArray};
+
+pub(super) const MOD_MARKER_V1_CLASS: &str = "DA_ModMarker_C";
+pub(super) const MOD_MARKER_V2_CLASS: &str = "DA_ModMarker_V2_C";
 
 /// Segment that marks a physical content root; everything after the first
 /// `.../Content/` maps to `/Game/...` (standard UE mount-point convention).
 const CONTENT_SEGMENT: &str = "/Content/";
 
-/// Characters rejected in long package names; mirrors the FPackageName rules
-/// already mirrored in `features::mod_management` (`UE_INVALID_LONG_PACKAGE_CHARS`).
-const INVALID_PACKAGE_CHARS: &str = "\\:*?\"<>|' ,.&!~\n\r\t@#;";
+/// Shared by map discovery and the package portion of mod class paths.
+pub(super) fn valid_package_path(path: &str) -> bool {
+    const INVALID: &str = "\\:*?\"<>|' ,.&!~\n\r\t@#;\0";
+    path.starts_with('/') && !path.ends_with('/') && !path.contains("//")
+        && !path.contains(|c: char| INVALID.contains(c))
+}
+
+fn is_mod_pak(path: &Path) -> bool {
+    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pak")) { return false; }
+    if path.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().starts_with("pakchunk")) {
+        sdebug!("Skipping game pak {}", path.display());
+        return false;
+    }
+    true
+}
 
 /// Source of mod pak files to scan.
 #[derive(Debug, Clone)]
@@ -46,22 +62,9 @@ fn list_pak_files(dir: &Path) -> Result<Vec<PathBuf>> {
     for entry in entries {
         let entry = entry.with_context(|| format!("failed to iterate {}", dir.display()))?;
         let path = entry.path();
-        if !path.is_file() {
-            continue;
+        if path.is_file() && is_mod_pak(&path) {
+            paks.push(path);
         }
-        let is_pak = path
-            .extension()
-            .map(|e| e.eq_ignore_ascii_case("pak"))
-            .unwrap_or(false);
-        if !is_pak {
-            continue;
-        }
-        let file_name = entry.file_name().to_string_lossy().to_lowercase();
-        if file_name.starts_with("pakchunk") {
-            sdebug!( "Skipping game pak {}", path.display());
-            continue;
-        }
-        paks.push(path);
     }
     paks.sort();
     Ok(paks)
@@ -73,27 +76,11 @@ fn list_pak_files(dir: &Path) -> Result<Vec<PathBuf>> {
 /// characters, and for anything that is not a `.umap`.
 fn physical_path_to_package_path(full_path: &str) -> Option<String> {
     let normalized = full_path.replace('\\', "/");
-    let content_start = normalized.find(CONTENT_SEGMENT)? + CONTENT_SEGMENT.len();
-    let remainder = normalized.get(content_start..)?;
-    let stem = strip_umap(remainder)?;
-    let package_path = format!("/Game/{}", stem);
-    if !package_path.contains("//")
-        && !package_path.contains('\0')
-        && !package_path.ends_with('/')
-        && !package_path.chars().any(|c| INVALID_PACKAGE_CHARS.contains(c))
-    {
-        Some(package_path)
-    } else {
-        None
-    }
-}
-
-/// Case-insensitive `.umap` suffix check + strip.
-fn strip_umap(name: &str) -> Option<&str> {
-    match name.get(name.len().saturating_sub(5)..) {
-        Some(tail) if tail.eq_ignore_ascii_case(".umap") => Some(&name[..name.len() - 5]),
-        _ => None,
-    }
+    let (_, relative) = normalized.split_once(CONTENT_SEGMENT)?;
+    let (stem, extension) = relative.rsplit_once('.')?;
+    if !extension.eq_ignore_ascii_case("umap") { return None; }
+    let package = format!("/Game/{stem}");
+    valid_package_path(&package).then_some(package)
 }
 
 /// Decodes an AES-256 key given as base64 or hex (optionally `0x`-prefixed),
@@ -128,11 +115,12 @@ fn decode_aes_key(key: &str) -> Result<aes::Aes256> {
 /// Splits package file paths into registration batches of `chunk_size` files
 /// (`--mod-map-batch`, default 128), one engine call each. Pure logic.
 pub fn registration_batches(file_paths: &[String], chunk_size: usize) -> Vec<Vec<String>> {
+    batches(file_paths, chunk_size).map(<[String]>::to_vec).collect()
+}
+
+fn batches<T>(assets: &[T], chunk_size: usize) -> std::slice::Chunks<'_, T> {
     // `chunks` panics on 0 (`--mod-map-batch 0`); treat it as 1.
-    file_paths
-        .chunks(chunk_size.max(1))
-        .map(<[String]>::to_vec)
-        .collect()
+    assets.chunks(chunk_size.max(1))
 }
 
 /// One discovered asset file: the physical-relative pak path (mount_point +
@@ -439,11 +427,8 @@ pub fn scan_filtered_assets(source: MapSource, aes_key: Option<String>) -> Resul
 
 static AUTO_ALL_ASSETS_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// One-shot auto-registration of maps + marker packages into the Asset Registry,
-/// fired after the mod paks are mounted (from `LoadFrontEndMap`, with a server
-/// `initialize_services` fallback). Uses the cheap filtered path (blanket all-assets or
-/// maps-only commands are still available explicitly). Runs synchronously on the
-/// game thread during init; the internal guard makes the call idempotent.
+/// Register maps and markers once on the game thread, from `LoadFrontEndMap`
+/// or the dedicated server startup fallback.
 pub fn auto_register_all_assets() {
     use std::sync::atomic::Ordering;
     if AUTO_ALL_ASSETS_STARTED.swap(true, Ordering::SeqCst) {
@@ -459,32 +444,32 @@ pub fn auto_register_all_assets() {
     });
 }
 
+/// Game thread only. A failed query means no markers of this class are installed.
+unsafe fn marker_assets(class_name: &str) -> Option<TArray<FAssetData>> {
+    let registry = IAssetRegistry::asset_registry_interface().ok()?;
+    let mut assets = TArray::default();
+    let class = FName::with_type(class_name, EFindName::Find);
+    registry.GetAssetsByClass(class, &mut assets, true).then_some(assets)
+}
+
+pub(super) unsafe fn marker_object_paths(class_name: &str) -> Vec<String> {
+    let Some(assets) = marker_assets(class_name) else { return Vec::new() };
+    assets.as_slice().iter()
+        .filter(|asset| asset.ObjectPath.comparison_index.value != 0)
+        .map(|asset| asset.ObjectPath.to_string())
+        .collect()
+}
+
 /// Logs how many marker assets the Asset Registry holds after registration,
 /// per marker class. This covers both ways in: the header scan and a pak's
 /// merged `ModAssetRegistry.bin` (which the header scan never looks at).
 ///
 /// MUST run on the game thread.
 fn log_registered_markers() {
-    let counts: Vec<String> = ["DA_ModMarker_C", "DA_ModMarker_V2_C", "DA_MapInfo_C", "DA_MapMarker_V2_C"]
+    let counts: Vec<String> = [MOD_MARKER_V1_CLASS, MOD_MARKER_V2_CLASS, "DA_MapInfo_C", super::map_markers::MAP_MARKER_V2_CLASS]
         .iter()
         .map(|class_name| {
-            // A failed query means the registry has no asset of that class.
-            let count = unsafe {
-                use unchained_sdk::Chivalry2::Engine::{EFindName, FAssetData, FName, IAssetRegistry, TArray};
-                IAssetRegistry::asset_registry_interface().map(|registry| {
-                    let mut assets = TArray::<FAssetData>::default();
-                    if registry.GetAssetsByClass(
-                        FName::with_type(class_name, EFindName::Find),
-                        &mut assets,
-                        true,
-                    ) {
-                        assets.len()
-                    } else {
-                        0
-                    }
-                })
-            }
-                .unwrap_or(0);
+            let count = unsafe { marker_assets(class_name) }.map_or(0, |assets| assets.len());
             format!("{count} {class_name}")
         })
         .collect();
@@ -537,19 +522,16 @@ pub fn register_filtered_assets_sync() {
     };
     let marker_elapsed = marker_started.elapsed();
 
-    let file_paths: Vec<String> = scan.assets.iter().map(|a| a.file_path.clone()).collect();
-
     // Registration step — every batch back-to-back on the game thread.
     let ar_started = std::time::Instant::now();
     let chunk = crate::cli_args().mod_map_batch;
-    let mut registered = 0usize;
-    for (i, batch) in registration_batches(&file_paths, chunk).iter().enumerate() {
+    for (i, batch) in batches(&scan.assets, chunk).enumerate() {
         let outcome = unsafe {
-            use unchained_sdk::Chivalry2::Engine::{FString, IAssetRegistry, TArray};
+            use unchained_sdk::Chivalry2::Engine::FString;
             IAssetRegistry::asset_registry_interface().map(|registry| {
                 let mut files = TArray::<FString>::default();
-                for file in batch {
-                    files.push(FString::from(file.as_str()));
+                for asset in batch {
+                    files.push(FString::from(asset.file_path.as_str()));
                 }
                 registry.ScanFilesSynchronous(&files, false);
             })
@@ -558,27 +540,16 @@ pub fn register_filtered_assets_sync() {
             serror!("Synchronous filtered batch {} failed: {}", i, e);
             return;
         }
-        registered += batch.len();
     }
     let ar_elapsed = ar_started.elapsed();
 
     sdebug!( "[modmaps] registered {} package(s): {} map(s), {} DA_ModMarker, {} DA_ModMarker_V2, {} DA_MapInfo, {} DA_MapMarker_V2 (from {} .uasset across {} pak(s), {} thread(s))",
-        registered, scan.counts.maps, scan.counts.mod_markers, scan.counts.mod_markers_v2,
+        scan.assets.len(), scan.counts.maps, scan.counts.mod_markers, scan.counts.mod_markers_v2,
         scan.counts.map_infos, scan.counts.map_markers,
         scan.stats.total_uasset, scan.stats.total_paks, scan.stats.threads);
     sdebug!( "[modmaps] profiler: marker-detection ({}) {:?} | AR registration {:?} | total {:?}",
         scan.stats.threads, marker_elapsed, ar_elapsed, started.elapsed());
 
-    // List the loaded maps so the main-menu package set is easy to verify.
-    // let maps: Vec<&DiscoveredAsset> = scan
-    //     .assets
-    //     .iter()
-    //     .filter(|a| a.file_path.to_lowercase().ends_with(".umap"))
-    //     .collect();
-    // sdebug!( "Loaded {} map(s):", maps.len());
-    // for m in &maps {
-    //     sdebug!( "  {}", m.package_path.as_deref().unwrap_or(&m.file_path));
-    // }
 }
 
 /// The game's `Content/Paks` directory, derived from the running executable
@@ -600,12 +571,7 @@ fn filter_mounted_paks(mounted: &[String]) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = mounted
         .iter()
         .map(PathBuf::from)
-        .filter(|p| {
-            p.extension().map(|e| e.eq_ignore_ascii_case("pak")).unwrap_or(false)
-                && !p.file_name()
-                    .map(|n| n.to_string_lossy().to_lowercase().starts_with("pakchunk"))
-                    .unwrap_or(false)
-        })
+        .filter(|path| is_mod_pak(path))
         .collect();
     paths.sort();
     paths.dedup();
@@ -631,10 +597,6 @@ fn discovery_pak_paths() -> Vec<PathBuf> {
         sdebug!("[modmaps] pak discovery: {} mounted, all game (pakchunk) — falling back to Content/Paks scan", mounted.len());
         return fallback();
     }
-    // sdebug!("[modmaps] pak discovery: using Mount — {} mod pak(s) loaded:", paths.len());
-    // for p in &paths {
-    //     sdebug!("[modmaps]   {}", p.display());
-    // }
     paths
 }
 

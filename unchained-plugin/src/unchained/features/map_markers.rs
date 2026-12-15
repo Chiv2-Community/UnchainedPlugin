@@ -136,27 +136,7 @@ pub fn map_marker_cache() -> &'static MapMarkerCache {
 /// # Safety
 /// Must run on the game thread, after mod assets were registered.
 pub unsafe fn scan_map_markers() -> usize {
-    // A failed query means no map marker is installed.
-    use unchained_sdk::Chivalry2::Engine::{EFindName, FAssetData, FName, IAssetRegistry, TArray};
-    let marker_paths: Vec<String> = match IAssetRegistry::asset_registry_interface() {
-        Ok(registry) => {
-            let mut assets = TArray::<FAssetData>::default();
-            if registry.GetAssetsByClass(
-                FName::with_type(MAP_MARKER_V2_CLASS, EFindName::Find),
-                &mut assets,
-                true,
-            ) {
-                assets.as_slice()
-                    .iter()
-                    .filter(|asset| asset.ObjectPath.comparison_index.value != 0)
-                    .map(|asset| asset.ObjectPath.to_string())
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        }
-        Err(_) => Vec::new(),
-    };
+    let marker_paths = super::mod_maps::marker_object_paths(MAP_MARKER_V2_CLASS);
 
     let cache = map_marker_cache();
     cache.clear();

@@ -1,18 +1,16 @@
 use std::sync::Mutex;
 use widestring::U16CString;
 use crate::unchained::features::Mod;
-use unchained_sdk::Chivalry2::TBL::{UTBLSystemLibrary, EChatType::EChatType};
+use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
 use unchained_sdk::Chivalry2::Engine::FActorSpawnParameters;
 use unchained_sdk::Chivalry2::Engine::FRotator;
 use unchained_sdk::Chivalry2::Engine::TSoftClassPtr;
-use unchained_sdk::Chivalry2::Engine::{EFindName, FAssetData, FName, IAssetRegistry};
+use super::mod_maps::{marker_object_paths, MOD_MARKER_V1_CLASS, MOD_MARKER_V2_CLASS};
 use crate::unchained::blueprints::mod_assets::ArgonSDKModBase;
 use crate::unchained::blueprints::mod_assets::DA_ModMarker_C;
 use crate::unchained::blueprints::mod_assets::UModLoaderSettings_C;
 use crate::unchained::blueprints::mod_assets::V2MarkerOffsets;
-use crate::unchained::tools::hook_globals::cli_args;
-#[cfg(feature="mod_management")]
-use crate::unchained::tools::hook_globals::globals;
+use crate::unchained::tools::hook_globals::{cli_args, globals};
 use unchained_sdk::Chivalry2::Engine::AsUObject;
 use unchained_sdk::Chivalry2::Engine::FString;
 use unchained_sdk::Chivalry2::Engine::FVector;
@@ -32,67 +30,16 @@ pub struct ModManager {
     active_paths: Mutex<HashSet<String>>,
 }
 
-const UE_INVALID_OBJECT_PATH_CHARS: &str = "\"' ,|&!~\n\r\t@#(){}[]=;^%$`";
-const UE_INVALID_LONG_PACKAGE_CHARS: &str = "\\:*?\"<>|' ,.&!~\n\r\t@#;";
-
-// Mirrors UE 4.25 FPackageName::IsValidObjectPath, with an explicit // check.
-// The loader additionally requires an object/class suffix after the first '.'.
+// The loader requires an object/class suffix after the package name.
 fn is_valid_object_path(path: &str) -> bool {
-    if !path.starts_with('/') || path.is_empty() || path.contains("//") {
-        return false;
-    }
-
+    const INVALID_OBJECT: &str = "\"' ,|&!~\n\r\t@#(){}[]=;^%$`/\0";
     let Some((package, object)) = path.split_once('.') else {
         return false;
     };
-
-    if package.len() <= 1
-        || package.ends_with('/')
-        || package.contains('\0')
-        || package
-            .chars()
-            .any(|c| UE_INVALID_LONG_PACKAGE_CHARS.contains(c))
-    {
-        return false;
-    }
-
-    if object.is_empty()
-        || object.contains('\0')
-        || object.ends_with(['.', ':'])
-        || object.contains('/')
-        || object
-            .chars()
-            .any(|c| UE_INVALID_OBJECT_PATH_CHARS.contains(c))
-    {
-        return false;
-    }
-
-    true
-}
-
-const MOD_MARKER_V1_CLASS: &str = "DA_ModMarker_C";
-const MOD_MARKER_V2_CLASS: &str = "DA_ModMarker_V2_C";
-
-/// Object paths of every asset of `class_name` in the Asset Registry. A failed
-/// query means no marker of that class is installed, which is not an error.
-unsafe fn marker_object_paths(class_name: &str) -> Vec<String> {
-    let Ok(registry) = IAssetRegistry::asset_registry_interface() else {
-        return Vec::new();
-    };
-    let mut assets = TArray::<FAssetData>::default();
-    if !registry.GetAssetsByClass(
-        FName::with_type(class_name, EFindName::Find),
-        &mut assets,
-        true,
-    ) {
-        return Vec::new();
-    }
-    assets
-        .as_slice()
-        .iter()
-        .filter(|asset| asset.ObjectPath.comparison_index.value != 0)
-        .map(|asset| asset.ObjectPath.to_string())
-        .collect()
+    super::mod_maps::valid_package_path(package)
+        && !object.is_empty()
+        && !object.ends_with(['.', ':'])
+        && !object.contains(|c: char| INVALID_OBJECT.contains(c))
 }
 
 /// Reads the mod metadata from a mod actor class's CDO. Returns the class path
@@ -172,8 +119,8 @@ fn enabled_mod_paths<'a>(
 impl ModManager {
     /// Scan markers on the game thread. V2 metadata takes precedence over V1.
     pub fn scan_asset_registry(&self) {
-        let v1 = unsafe { self.scan_v1_markers() };
-        let v2 = unsafe { self.scan_v2_markers() };
+        let v1 = unsafe { Self::scan_v1_markers() };
+        let v2 = unsafe { Self::scan_v2_markers() };
         sinfo!("Found {} mod(s) in V1 markers, {} in V2 markers", v1.len(), v2.len());
         let registry_local = merge_marker_scans(v1, v2);
 
@@ -188,7 +135,7 @@ impl ModManager {
 
     /// Mods listed by deprecated V1 markers (`DA_ModMarker_C`), which hold hard
     /// references to their mod actor classes.
-    unsafe fn scan_v1_markers(&self) -> HashMap<String, Mod> {
+    unsafe fn scan_v1_markers() -> HashMap<String, Mod> {
         let mut found: HashMap<String, Mod> = HashMap::new();
         for path in marker_object_paths(MOD_MARKER_V1_CLASS) {
             let mobj = UObject::get_uobject_from_path(&path, true);
@@ -206,7 +153,7 @@ impl ModManager {
 
     /// Mods listed by V2 markers (`DA_ModMarker_V2_C`), which hold soft class
     /// paths; each listed class is loaded to read its CDO, as V1 does implicitly.
-    unsafe fn scan_v2_markers(&self) -> HashMap<String, Mod> {
+    unsafe fn scan_v2_markers() -> HashMap<String, Mod> {
         let mut found: HashMap<String, Mod> = HashMap::new();
         let marker_paths = marker_object_paths(MOD_MARKER_V2_CLASS);
         if marker_paths.is_empty() {
@@ -331,52 +278,26 @@ impl ModManager {
             });
             return;
         }
-        // (world: *mut UWorld, class: *mut UClass, position: *mut FVector, rotation: *mut FRotator, spawn_params: *mut FActorSpawnParameters)
-        let world = match globals().world() {
-            Some(world) => world,
-            None => {
-                swarn!("globals.world was None; skipping actor spawn");
-                return;
-            }
-        };
-
-        let mut loc: FVector = FVector { x: 0.0, y: 0.0, z: 0.0 };
-        let mut rot: FRotator = FRotator::ZERO;
-        let mut params: FActorSpawnParameters = FActorSpawnParameters::new().
-            with_spawn_mode(AdjustIfPossibleButAlwaysSpawn);
-        let new_actor = world.SpawnActor(
-            mod_class,
-            &mut loc,
-            &mut rot,
-            &mut params
-        );
-
-        unsafe {
-            let actor_obj = new_actor as *mut UObject;
-            if actor_obj.is_null() { serror!("Failed to spawn")}
-            else {
-                sinfo!("Spawned {}", (&*actor_obj).uobject_base_utility.uobject_base.name_private);
-                self.broadcast_spawn_confirmation();
-            }
-        }
-
-        let _ = self.scan_active_mod_actors();
-    }
-
-    /// Best-effort admin chat after a spawn; every step may be unavailable
-    /// (no world or no game mode in the menu).
-    fn broadcast_spawn_confirmation(&self) {
         let Some(world) = globals().world() else {
-            swarn!("globals.world missing; skipping spawn confirmation chat");
+            swarn!("globals.world was None; skipping actor spawn");
             return;
         };
-        let text = unchained_sdk::Chivalry2::Engine::InvariantText::new("Spawned new Mod from console");
-        let game_mode = unsafe { UTBLSystemLibrary::GetTBLGameMode(world.as_uobject()) };
-        if game_mode.is_null() {
-            swarn!("No game mode; skipping spawn confirmation chat");
-            return;
+        let loc = FVector { x: 0.0, y: 0.0, z: 0.0 };
+        let params = FActorSpawnParameters::new().with_spawn_mode(AdjustIfPossibleButAlwaysSpawn);
+        let actor = world.SpawnActor(mod_class, &loc, &FRotator::ZERO, &params);
+        if let Some(actor) = actor.cast::<UObject>().as_ref() {
+            sinfo!("Spawned {}", actor.uobject_base_utility.uobject_base.name_private);
+            if let Some(world) = globals().world() {
+                if !super::native_chat::broadcast_on_game_thread(world, "Spawned new Mod from console", EChatType::Admin) {
+                    swarn!("No game mode; skipping spawn confirmation chat");
+                }
+            } else {
+                swarn!("globals.world missing; skipping spawn confirmation chat");
+            }
+        } else {
+            serror!("Failed to spawn");
         }
-        unsafe { game_mode.BroadcastLocalizedChat(text.as_ptr(), EChatType::Admin); }
+        let _ = self.scan_active_mod_actors();
     }
 
     /// Replace saved mod selection with validated CLI classes, on the game thread.
