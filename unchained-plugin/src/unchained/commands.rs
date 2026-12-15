@@ -4,6 +4,7 @@
 //! [subscriber](crate::unchained::modules::command::CommandSubscriber) as an [`ErasedCommand`].
 use std::marker::PhantomData;
 use async_trait::async_trait;
+use itertools::Itertools;
 use crate::unchained::events::models::{ActorIdentity, CommandRequest, RejectionReason};
 
 pub use crate::unchained::runtime_modifications::unchained_integration::game_thread::queue_native_command;
@@ -44,7 +45,7 @@ impl CommandDeclaration {
             return Err(RejectionReason::Unauthorized("Missing command grant".into()));
         }
         if !self.sources.contains(&request.source) {
-            let allowed = self.sources.iter().map(ToString::to_string).collect::<Vec<_>>().join(" or ");
+            let allowed = self.sources.iter().format(" or ");
             return Err(RejectionReason::Unauthorized(format!(
                 "Command '{}' must be executed from {}, but request source was {}", request.name, allowed, request.source
             )));
@@ -64,7 +65,7 @@ impl CommandDeclaration {
                 CommandSource::GameChat => Some("Game"),
                 CommandSource::Discord => Some("Discord"),
             })
-            .collect::<Vec<_>>().join("+")
+            .join("+")
     }
 }
 
@@ -119,11 +120,12 @@ where
 
     fn help(&self, source: CommandSource, show_all: bool) -> String {
         let prefix = if source.is_console() { "" } else { "!" };
-        let source_tag = if show_all { format!("[{}] ", self.declaration().source_label()) } else { String::new() };
-        let role = match &self.declaration().rpc {
+        let declaration = self.declaration();
+        let source_tag = if show_all { format!("[{}] ", declaration.source_label()) } else { String::new() };
+        let role = match &declaration.rpc {
             Some(RpcRole::Required(role)) => format!("[{role}] "),
             Some(RpcRole::Inherit) => "[native role] ".into(),
-            None if show_all || source == CommandSource::Discord => self.declaration().discord_role
+            None if show_all || source == CommandSource::Discord => declaration.discord_role
                 .map(|role| format!("[Discord: {role}] ")).unwrap_or_default(),
             None => String::new(),
         };

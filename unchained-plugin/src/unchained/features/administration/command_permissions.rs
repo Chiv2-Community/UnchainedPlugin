@@ -21,9 +21,11 @@ pub(crate) struct RequiredPermission {
     pub declaration: Option<&'static CommandDeclaration>,
 }
 
+type PermissionsBySide = [Option<RequiredPermission>; 2];
+
 #[derive(Default)]
 pub(crate) struct CommandPermissions {
-    by_name: HashMap<String, [Option<RequiredPermission>; 2]>,
+    by_name: HashMap<String, PermissionsBySide>,
     longest_name: usize,
 }
 
@@ -75,7 +77,7 @@ impl CommandPermissions {
     }
 
     pub(crate) fn server_permission(&self, line: &str) -> Option<RequiredPermission> {
-        self.required_permission(line, Side::Server)
+        self.lookup(line)[Side::Server as usize]
     }
 
     pub(crate) fn resolve_rpc(line: &str) -> Result<RequiredPermission, &'static str> {
@@ -89,20 +91,15 @@ impl CommandPermissions {
     pub(crate) fn native_lookup(&self, line: &str, on_server: bool) -> Option<RequiredPermission> {
         if let Some((prefix, command)) = line.trim_start().split_once(char::is_whitespace) {
             if prefix.eq_ignore_ascii_case("admin") && !command.trim().is_empty() {
-                return self.required_permission(command, Side::Server);
+                return self.server_permission(command);
             }
         }
-        let (first, second) = if on_server {
-            (Side::Server, Side::Client)
-        } else {
-            (Side::Client, Side::Server)
-        };
-        self.required_permission(line, first)
-            .or_else(|| self.required_permission(line, second))
+        let [client, server] = self.lookup(line);
+        if on_server { server.or(client) } else { client.or(server) }
     }
 
     /// Override the native entry on the declaration's side, inheriting its role unless specified.
-    pub(crate) fn add_command(&mut self, d: &'static CommandDeclaration) -> Result<(), String> {
+    fn add_command(&mut self, d: &'static CommandDeclaration) -> Result<(), String> {
         let side = if d.rpc.is_some() { Side::Server } else { Side::Client };
         let name = (d.name)();
         let entry = self.slot(&name, side);
@@ -121,19 +118,21 @@ impl CommandPermissions {
         Ok(())
     }
 
-    /// Return the requirement for this command line on exactly the requested side.
-    pub(crate) fn required_permission(&self, line: &str, side: Side) -> Option<RequiredPermission> {
-        // Names can include whitespace (e.g. "stat FPS"). Ignore arguments
-        // after the longest possible name and prefer the most specific match.
+    /// Find the longest matching name (e.g. "stat FPS") independently on each side.
+    fn lookup(&self, line: &str) -> PermissionsBySide {
         let mut key = String::new();
-        let mut matched = None;
+        let mut matched = [None; 2];
         for word in line.split_whitespace().take(self.longest_name) {
             if !key.is_empty() {
                 key.push(' ');
             }
-            key.push_str(&word.to_ascii_lowercase());
-            if let Some(permission) = self.by_name.get(&key).and_then(|slots| slots[side as usize]) {
-                matched = Some(permission);
+            let start = key.len();
+            key.push_str(word);
+            key[start..].make_ascii_lowercase();
+            if let Some(slots) = self.by_name.get(&key) {
+                for permission in slots.iter().flatten() {
+                    matched[permission.side as usize] = Some(*permission);
+                }
             }
         }
         matched
@@ -142,7 +141,9 @@ impl CommandPermissions {
     fn slot(&mut self, name: &str, side: Side) -> &mut Option<RequiredPermission> {
         let words: Vec<_> = name.split_whitespace().collect();
         self.longest_name = self.longest_name.max(words.len());
-        &mut self.by_name.entry(words.join(" ").to_ascii_lowercase()).or_default()[side as usize]
+        let mut key = words.join(" ");
+        key.make_ascii_lowercase();
+        &mut self.by_name.entry(key).or_default()[side as usize]
     }
 
     fn add_native(&mut self, name: &str, side: Side, role: Option<&'static str>) {
@@ -200,16 +201,16 @@ mod tests {
         permissions.add_native("Join", Side::Client, Some("limitedadmin"));
         permissions.add_native("join", Side::Server, Some("admin"));
         assert_eq!(
-            permissions.required_permission("JOIN red", Side::Server).unwrap().role,
+            permissions.server_permission("JOIN red").unwrap().role,
             Some("admin")
         );
         permissions.add_command(&OVERRIDE).unwrap();
         assert_eq!(
-            permissions.required_permission("join red", Side::Client).unwrap().role,
+            permissions.native_lookup("join red", false).unwrap().role,
             Some("limitedadmin")
         );
         assert_eq!(
-            permissions.required_permission("join red", Side::Server).unwrap().role,
+            permissions.server_permission("join red").unwrap().role,
             Some("referee")
         );
     }
@@ -222,19 +223,29 @@ mod tests {
         permissions.add_native("stat", Side::Client, Some("admin"));
         assert_eq!(
             permissions
-                .required_permission(" stat   fps ", Side::Client)
+                .native_lookup(" stat   fps ", false)
                 .unwrap()
                 .role,
             None
         );
         assert_eq!(
             permissions
-                .required_permission("stat memory", Side::Client)
+                .native_lookup("stat memory", false)
                 .unwrap()
                 .role,
             Some("limitedadmin")
         );
-        assert!(permissions.required_permission("stat fps", Side::Server).is_none());
-        assert!(permissions.required_permission("status", Side::Client).is_none());
+        assert!(permissions.server_permission("stat fps").is_none());
+        assert!(permissions.native_lookup("status", false).is_none());
+    }
+
+    #[test]
+    fn preferred_side_wins_even_when_the_other_name_is_longer() {
+        let mut permissions = CommandPermissions::default();
+        permissions.add_native("stat FPS", Side::Client, None);
+        permissions.add_native("stat", Side::Server, Some("referee"));
+        assert_eq!(permissions.native_lookup("STAT fps", false).unwrap().side, Side::Client);
+        assert_eq!(permissions.native_lookup("STAT fps", true).unwrap().role, Some("referee"));
+        assert_eq!(permissions.native_lookup("Admin  stat FPS", false).unwrap().role, Some("referee"));
     }
 }
