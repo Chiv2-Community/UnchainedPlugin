@@ -33,6 +33,7 @@ fn http_client(timeout: Duration) -> discord_http::Result<discord_http::Client> 
 pub struct DiscordConfig {
     pub bot_token: String,
     pub admin_role_id: Option<u64>,
+    pub role_map: Vec<(std::num::NonZeroU64, String)>,
     pub dashboard_channel_id: Option<ChannelId>,
     pub general_chat_channel_id: Option<ChannelId>,
     pub admin_notification_channel_id: Option<ChannelId>,
@@ -281,6 +282,7 @@ mod tests {
         DiscordConfig {
             bot_token: token.into(),
             admin_role_id: Some(7),
+            role_map: vec![],
             dashboard_channel_id: Some(ChannelId::new(10)),
             general_chat_channel_id: Some(ChannelId::new(11)),
             admin_notification_channel_id: Some(ChannelId::new(12)),

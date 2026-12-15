@@ -225,7 +225,7 @@ fn authorized_dispatch(declaration: Option<&CommandDeclaration>, req: &CommandRe
     match (&req.source, &req.actor.identity) {
         (CommandSource::ServerConsole, ActorIdentity::ServerConsole) => true,
         (CommandSource::Discord, ActorIdentity::DiscordUser { roles, .. }) => {
-            matches!(d.rpc, Some(RpcRole::Required(role)) if roles.contains(&role))
+            matches!(d.rpc, Some(RpcRole::Required(role)) if roles.iter().any(|r| r == role))
         }
         _ => false,
     }
@@ -394,9 +394,9 @@ mod tests {
             display_name: "Admin".into(),
             roles,
         };
-        req.actor.identity = discord(&["moderator"]);
+        req.actor.identity = discord(vec!["moderator".into()]);
         assert!(!authorized_dispatch(handler.declaration(), &req));
-        req.actor.identity = discord(&["admin"]);
+        req.actor.identity = discord(vec!["admin".into()]);
         let declaration = handler.declaration().unwrap();
         assert!(authorized_dispatch(Some(declaration), &req));
         let inherited = CommandDeclaration { rpc: Some(RpcRole::Inherit), ..*declaration };
