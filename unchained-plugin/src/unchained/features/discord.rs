@@ -220,12 +220,14 @@ impl DiscordHandler for Discord {
                 return;
             };
 
-            let roles = msg
+            let user_roles = msg
                 .member
                 .as_ref()
                 .map(|m| m.roles.as_slice())
                 .unwrap_or_default();
-            let mut actor = CommandActor::from_discord(msg.author.id, msg.author.display_name().into(), roles, config);
+            let mut actor = CommandActor::from_discord(
+                msg.author.id, msg.author.display_name().into(), user_roles, config,
+            );
             actor.display_name = msg.author.name;
 
             self.event_publisher
