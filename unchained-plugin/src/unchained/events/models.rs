@@ -154,6 +154,19 @@ impl fmt::Display for Args<'_> {
 }
 
 impl CommandActor {
+    pub(crate) fn console(is_server: bool) -> (CommandSource, Self) {
+        let (source, identity, name) = if is_server {
+            (CommandSource::ServerConsole, ActorIdentity::ServerConsole, "Server Console")
+        } else {
+            (CommandSource::ClientConsole, ActorIdentity::ClientConsole, "Client Console")
+        };
+        (source, Self {
+            identity,
+            permissions: ActorPermissions { flags: PermissionFlags::all() },
+            display_name: name.into(),
+        })
+    }
+
     pub fn is_admin(&self) -> bool { self.permissions.flags.contains(PermissionFlags::ADMIN) }
     pub fn is_moderator(&self) -> bool { self.permissions.flags.contains(PermissionFlags::MODERATOR) }
     pub fn is_elevated(&self) -> bool { self.is_admin() || self.is_moderator() }
@@ -228,6 +241,19 @@ pub struct CommandRejected {
     pub actor: CommandActor,
     pub source: CommandSource,
     pub rejection_reason: String,
+}
+
+impl CommandRequest {
+    pub(crate) fn rejected(&self, reason: impl Into<String>) -> CommandRejected {
+        CommandRejected {
+            name: self.name.clone(),
+            args: self.args.clone(),
+            raw_args: self.raw_args.clone(),
+            actor: self.actor.clone(),
+            source: self.source.clone(),
+            rejection_reason: reason.into(),
+        }
+    }
 }
 
 #[cfg(feature = "server_registration")]

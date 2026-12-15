@@ -35,7 +35,7 @@ pub fn handle_rcon() {
                             }
                         }
 
-                        crate::unchained::features::console_input::NATIVE_COMMAND_QUEUE.lock().unwrap().push(line.to_owned());
+                        crate::unchained::commands::NATIVE_COMMAND_QUEUE.lock().unwrap().push(line.to_owned());
                     }
                 });
             }
@@ -46,18 +46,11 @@ pub fn handle_rcon() {
 
 #[cfg(feature="rcon_commands")]
 fn console_say_request(line: &str) -> Option<crate::unchained::events::models::CommandRequest> {
-    use crate::unchained::events::models::{ActorIdentity, ActorPermissions, CommandActor, CommandRequest, CommandSource, PermissionFlags};
+    use crate::unchained::events::models::{CommandActor, CommandRequest};
     let (name, args, raw_args) = crate::unchained::tools::command_parser::parse_command(line)?;
     if !name.eq_ignore_ascii_case("say") { return None; }
-    Some(CommandRequest {
-        name: "say".into(), args, raw_args,
-        actor: CommandActor {
-            identity: ActorIdentity::ServerConsole,
-            permissions: ActorPermissions { flags: PermissionFlags::all() },
-            display_name: "Console".into(),
-        },
-        source: CommandSource::ServerConsole,
-    })
+    let (source, actor) = CommandActor::console(true);
+    Some(CommandRequest { name: "say".into(), args, raw_args, actor, source })
 }
 
 #[cfg(all(test, feature="rcon_commands"))]
@@ -69,6 +62,7 @@ mod tests {
         let command = console_say_request("Say \"hello world\"").unwrap();
         assert_eq!(command.name, "say");
         assert_eq!(command.args, ["hello world"]);
+        assert_eq!(command.raw_args, "\"hello world\"");
         assert_eq!(command.source, crate::unchained::events::models::CommandSource::ServerConsole);
     }
 
