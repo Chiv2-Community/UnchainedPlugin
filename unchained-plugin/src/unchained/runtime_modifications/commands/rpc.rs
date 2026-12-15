@@ -1,6 +1,5 @@
 //! Native command role lookup and server dispatch detours.
 use crate::unchained::{
-    events::models::CommandSource,
     features::{
         administration::command_permissions::{CommandPermissions, Side},
         console::dispatch_player,
@@ -42,7 +41,7 @@ unsafe fn dispatch(controller: *mut ATBLPlayerController, command: *const FStrin
         Ok(permission) if permission.declaration.is_some() => unsafe {
             dispatch_player(controller, &line, permission)
         },
-        Ok(permission) => match unsafe { permission.authorize(controller, &line, &CommandSource::ClientConsole) } {
+        Ok(permission) => match unsafe { permission.validate(controller, &line) } {
             Ok(()) => unsafe { controller.ServerAdminCmd_Implementation(command) },
             Err(reason) => swarn!("Rejected native RPC command: {reason}"),
         },

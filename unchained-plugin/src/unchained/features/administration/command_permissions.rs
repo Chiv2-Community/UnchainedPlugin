@@ -2,7 +2,7 @@
 use crate::unchained::commands::{CommandDeclaration, RpcRole};
 use crate::unchained::{events::models::CommandSource, tools::hook_globals::cli_args};
 use crate::unchained::tools::command_parser::valid_rpc_line;
-use std::{collections::HashMap, sync::OnceLock};
+use std::{any::TypeId, collections::HashMap, sync::OnceLock};
 use unchained_sdk::Chivalry2::TBL::TBLConsole::ConsoleCommandLists;
 use unchained_sdk::Chivalry2::{Engine::FString, TBL::ATBLPlayerController};
 
@@ -156,24 +156,44 @@ impl CommandPermissions {
 }
 
 impl RequiredPermission {
+    // The native matcher can select a longer command than the plugin parser.
+    // Never transfer its grant to the handler for a shorter prefix.
+    fn handler(&self, expected: TypeId, source: CommandSource) -> Result<TypeId, &'static str> {
+        let declaration = self.declaration.ok_or("No plugin role declaration")?;
+        if declaration.command_type != expected {
+            return Err("Server role lookup selected a different command");
+        }
+        if !declaration.sources.contains(&source) {
+            return Err("Command is unavailable from this source");
+        }
+        Ok(declaration.command_type)
+    }
+
     /// # Safety
     /// Use the live invoking controller on the game thread and the line passed to `resolve_rpc`.
-    pub(crate) unsafe fn authorize(
+    pub(crate) unsafe fn authorize_plugin(
         self,
         controller: *mut ATBLPlayerController,
         line: &str,
-        source: &CommandSource,
+        expected: &CommandDeclaration,
+        source: CommandSource,
+    ) -> Result<TypeId, &'static str> {
+        let handler = self.handler(expected.command_type, source)?;
+        if cli_args().no_validate_players {
+            return Err("Player validation is disabled");
+        }
+        unsafe { self.validate(controller, line) }?;
+        Ok(handler)
+    }
+
+    /// Validate the original line on the game thread with the invoking controller.
+    pub(crate) unsafe fn validate(
+        self,
+        controller: *mut ATBLPlayerController,
+        line: &str,
     ) -> Result<(), &'static str> {
         if self.role.is_none() {
             return Err("No server role configured for command");
-        }
-        if let Some(d) = self.declaration {
-            if cli_args().no_validate_players {
-                return Err("Player validation is disabled");
-            }
-            if !d.sources.contains(source) {
-                return Err("Command is unavailable from this source");
-            }
         }
         if !unsafe { controller.ServerAdminCmd_Validate(&FString::from(line)) } {
             return Err("Server denied command authorization");
@@ -185,7 +205,6 @@ impl RequiredPermission {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::any::TypeId;
 
     static OVERRIDE: CommandDeclaration = CommandDeclaration {
         name: || "JOIN".into(),
@@ -194,6 +213,17 @@ mod tests {
         rpc: Some(RpcRole::Required("referee")),
         discord_role: None,
     };
+
+    #[test]
+    fn server_grant_requires_the_exact_handler_and_source() {
+        let mut permissions = CommandPermissions::default();
+        permissions.add_command(&OVERRIDE).unwrap();
+        let permission = permissions.server_permission("join red").unwrap();
+        let handler = OVERRIDE.command_type;
+        assert!(permission.handler(TypeId::of::<u32>(), CommandSource::ClientConsole).is_err());
+        assert!(permission.handler(handler, CommandSource::GameChat).is_err());
+        assert_eq!(permission.handler(handler, CommandSource::ClientConsole), Ok(handler));
+    }
 
     #[test]
     fn server_override_preserves_the_independent_client_requirement() {
