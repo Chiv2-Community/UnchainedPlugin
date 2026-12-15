@@ -1,6 +1,6 @@
 //! Shared messages rendered for the console, game chat and Discord.
 use serenity::builder::{CreateEmbed, CreateEmbedFooter, CreateMessage};
-use itertools::Itertools;
+use super::rich_text::Format;
 
 pub use crate::unchained::events::rich_text::RichText;
 
@@ -44,7 +44,7 @@ impl BroadcastMessage {
     }
 
     pub fn to_plain_text(&self) -> String {
-        let body = self.render_body(RichText::to_plain_text);
+        let body = self.render_body(Format::Plain);
         match &self.title {
             Some(title) if body.is_empty() => title.to_plain_text(),
             Some(title) => format!("{}\n{body}", title.to_plain_text()),
@@ -53,14 +53,23 @@ impl BroadcastMessage {
     }
 
     pub(crate) fn game_chat_parts(&self) -> (Option<String>, String) {
-        (self.title.as_ref().map(RichText::to_game_chat), self.render_body(RichText::to_game_chat))
+        (self.title.as_ref().map(RichText::to_game_chat), self.render_body(Format::Game))
     }
 
-    fn render_body(&self, render: fn(&RichText) -> String) -> String {
-        self.content.iter().map(render)
-            .chain(self.fields.iter().map(|(name, value)| format!("{}: {}", render(name), render(value))))
-            .chain(self.footer.iter().map(render))
-            .join("\n")
+    fn render_body(&self, format: Format) -> String {
+        let mut body = String::new();
+        let lines = self.content.iter().map(|text| (None, text))
+            .chain(self.fields.iter().map(|(name, value)| (Some(name), value)))
+            .chain(self.footer.iter().map(|text| (None, text)));
+        for (i, (name, value)) in lines.enumerate() {
+            if i != 0 { body.push('\n'); }
+            if let Some(name) = name {
+                name.write_to(&mut body, format);
+                body.push_str(": ");
+            }
+            value.write_to(&mut body, format);
+        }
+        body
     }
 }
 
@@ -118,6 +127,15 @@ mod tests {
         let message = formatted_message();
         assert_eq!(message.to_plain_text(), "title\nbody\nname: value\nfooter");
         assert_eq!(message.game_chat_parts(), (Some("title".into()), "body\nname: value\nfooter".into()));
+    }
+
+    #[test]
+    fn empty_lines_and_literal_fields_keep_their_positions() {
+        let message = BroadcastMessage::new().title("Help").content("");
+        assert_eq!(message.to_plain_text(), "Help");
+        let message = message.field("<name>", "A & B").field("empty", "").footer("");
+        assert_eq!(message.to_plain_text(), "Help\n\n<name>: A & B\nempty: \n");
+        assert_eq!(message.game_chat_parts().1, "\n&lt;name&gt;: A &amp; B\nempty: \n");
     }
 
     #[test]

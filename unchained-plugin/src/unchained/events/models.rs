@@ -74,6 +74,12 @@ impl GameChatMessage {
 
 pub use crate::unchained::commands::CommandSource;
 
+impl CommandSource {
+    pub(crate) fn console(is_server: bool) -> Self {
+        if is_server { Self::ServerConsole } else { Self::ClientConsole }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CommandActor {
     pub identity: ActorIdentity,
@@ -85,16 +91,12 @@ impl CommandActor {
         Self { identity: ActorIdentity::GamePlayer { player_id }, display_name }
     }
 
-    pub(crate) fn console(is_server: bool) -> (CommandSource, Self) {
-        let (source, identity, name) = if is_server {
-            (CommandSource::ServerConsole, ActorIdentity::ServerConsole, "Server Console")
+    pub(crate) fn console(is_server: bool) -> Self {
+        if is_server {
+            Self { identity: ActorIdentity::ServerConsole, display_name: "Server Console".into() }
         } else {
-            (CommandSource::ClientConsole, ActorIdentity::ClientConsole, "Client Console")
-        };
-        (source, Self {
-            identity,
-            display_name: name.into(),
-        })
+            Self { identity: ActorIdentity::ClientConsole, display_name: "Client Console".into() }
+        }
     }
 }
 
