@@ -64,10 +64,14 @@ impl CommandSubscriber {
     }
 
     fn help(&self, source: CommandSource, show_all: bool) -> Option<BroadcastMessage> {
-        let mut groups = BTreeMap::<_, Vec<String>>::new();
+        let mut groups = BTreeMap::<_, String>::new();
         for command in self.commands.read().unwrap().values() {
             if show_all || command.declaration().sources.contains(&source) {
-                groups.entry(command.group()).or_default().push(command.help(source, show_all));
+                let group = groups.entry(command.group()).or_default();
+                if !group.is_empty() {
+                    group.push('\n');
+                }
+                group.push_str(&command.help(source, show_all));
             }
         }
         if groups.is_empty() {
@@ -76,7 +80,7 @@ impl CommandSubscriber {
         let title = if show_all { "All available commands".into() } else { format!("Available commands for {source}") };
         let mut help = BroadcastMessage::new().title(title).color(0x3498db);
         for (group, lines) in groups {
-            help = help.field(group, lines.join("\n"));
+            help = help.field(group, lines);
         }
         Some(help)
     }
