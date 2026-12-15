@@ -387,7 +387,7 @@ mod tests {
         handler.execute(&req).await;
     }
 
-    #[unchained_plugin_proc_macros::game_command(input = [chat, console], name = "setbool", about = "sets a bool when executed")]
+    #[unchained_plugin_proc_macros::game_command(input(chat, console), name = "setbool", about = "sets a bool when executed")]
     #[derive(Parser, Debug)]
     struct SetBoolArgs {}
 
@@ -423,7 +423,7 @@ mod tests {
         use crate::unchained::events::models::ActorIdentity;
         use std::{any::TypeId, sync::atomic::{AtomicBool, Ordering}};
 
-        #[unchained_plugin_proc_macros::game_command(input = [console], role = "admin", name = "rpc-test")]
+        #[unchained_plugin_proc_macros::game_command(input(console), role = "admin", name = "rpc-test")]
         #[derive(Parser)]
         struct RpcArgs {
             message: String,

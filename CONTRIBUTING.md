@@ -369,7 +369,7 @@ Implement `Command<Args>` and register it with the command subscriber.
 
 - Add the implementation under `unchained-plugin/src/unchained/modules/`; declare it in `unchained-plugin/src/unchained/modules/mod.rs`.
 - Derive `clap::Parser` for arguments; it also supplies `CommandFactory`.
-- Declare inputs on the argument struct: `input = [chat, discord]`, for example, or `input = any`.
+- Declare sources on the argument struct with `input(chat, discord)`, for example. Use `input(any)` alone for all sources.
   `console` accepts client and host consoles; `server_console` accepts only the host console.
 - Set `role = "admin"` to require admin access. A role implies RPC; a trusted host console can execute directly.
 - For client console commands, `rpc = true` sends the original line through `ServerAdminCmd`.
@@ -392,7 +392,7 @@ use clap::Parser;
 use crate::unchained::commands::Command;
 use crate::unchained::events::models::CommandRequest;
 
-#[unchained_plugin_proc_macros::game_command(input = [server_console], role = "admin", name = "example-log", about = "Write a diagnostic message")]
+#[unchained_plugin_proc_macros::game_command(input(server_console), role = "admin", name = "example-log", about = "Write a diagnostic message")]
 #[derive(Parser, Clone)]
 pub struct ExampleLogArgs {
     pub message: String,
