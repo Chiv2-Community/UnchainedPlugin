@@ -27,7 +27,7 @@ impl Subscriber<BroadcastMessage> for DiscordBroadcastSubscriber {
 
     async fn on_event(&mut self, event: &BroadcastMessage) {
         let config = self.discord_config;
-        let admin_role_id = config.admin_role_id.map(RoleId::new);
+        let moderator_mention_role_id = config.moderator_mention_role_id.map(RoleId::new);
 
         let mut discord_message = CreateMessage::from(event);
 
@@ -36,7 +36,7 @@ impl Subscriber<BroadcastMessage> for DiscordBroadcastSubscriber {
 
             for notify_role in event.notify_roles().iter() {
                 let notify_role_id = match notify_role {
-                    Notify::Admin => admin_role_id,
+                    Notify::Admin => moderator_mention_role_id,
                 };
 
                 if let Some(notify_role_id) = notify_role_id {
@@ -49,7 +49,7 @@ impl Subscriber<BroadcastMessage> for DiscordBroadcastSubscriber {
         }
 
         let allowed_mention = CreateAllowedMentions::new().roles(
-            admin_role_id
+            moderator_mention_role_id
                 .filter(|_| config.mention_on_admin)
                 .into_iter(),
         );

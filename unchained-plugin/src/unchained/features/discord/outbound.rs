@@ -867,7 +867,7 @@ mod tests {
         let id = ChannelId::new(1);
         let config = Box::leak(Box::new(DiscordConfig {
             bot_token: "unused".into(),
-            admin_role_id: Some(7),
+            moderator_mention_role_id: Some(7),
             role_map: vec![],
             mention_on_admin: false,
             general_chat_channel_id: Some(id),
@@ -978,7 +978,7 @@ mod tests {
         use crate::unchained::modules::chat::{ChatRelaySubscriber, DiscordChatSink};
         let id = ChannelId::new(1);
         let config = Box::leak(Box::new(DiscordConfig {
-            bot_token: "unused".into(), admin_role_id: None, mention_on_admin: false,
+            bot_token: "unused".into(), moderator_mention_role_id: None, mention_on_admin: false,
             role_map: vec![],
             general_chat_channel_id: Some(id), event_log_channel_id: Some(id),
             admin_notification_channel_id: None, dashboard_channel_id: None,
@@ -1013,7 +1013,7 @@ mod tests {
             let id = ChannelId::new(1);
             let config = Box::leak(Box::new(DiscordConfig {
                 bot_token: "unused".into(),
-                admin_role_id: Some(7),
+                moderator_mention_role_id: Some(7),
                 role_map: vec![],
                 mention_on_admin: mentions,
                 general_chat_channel_id: Some(id),

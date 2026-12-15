@@ -10,7 +10,7 @@ Use `--discord-role-map DISCORD_ROLE_ID:GAME_ROLE` once per grant. For example:
 
 Members receive all matching game roles. Names must match the command's declared role exactly.
 Without a mapping, members can only use Discord commands that require no role.
-`--discord-admin-role-id` controls mentions only. To retain command access, explicitly map
+`--discord-moderator-mention-role-id` controls mentions only. To retain command access, explicitly map
 that ID to each intended game role.
 
 ## Delivery queues
