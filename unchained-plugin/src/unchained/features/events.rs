@@ -13,8 +13,10 @@ use crate::unchained::modules::stats::StatsTrackerSubscriber;
 use crate::unchained::modules::say::SayCommand;
 use crate::unchained::modules::cmd::CmdCommand;
 
+#[cfg(feature = "mod_management")]
 use crate::unchained::modules::mod_dump::DumpModsCommand;
 use crate::unchained::modules::game_info::GameInfoCommand;
+#[cfg(feature = "mod_management")]
 use crate::unchained::modules::mod_list::ListModsCommand;
 use crate::unchained::modules::mod_list_maps::ListModMapsCommand;
 
@@ -66,6 +68,7 @@ pub async fn initialize_subscribers() {
         commands.register(crate::unchained::modules::refresh_auth_keys::RefreshAuthKeys);
     }
     commands.register(SayCommand::new(broadcast));
+    #[cfg(feature = "mod_management")]
     commands.register(DumpModsCommand);
     commands.register(GameInfoCommand);
 
@@ -82,11 +85,11 @@ pub async fn initialize_subscribers() {
 pub(crate) async fn initialize_console_commands() {
     let subscriber = EVENT_SYSTEM.command_subscriber.clone();
     subscriber.register(ListModMapsCommand);
+    #[cfg(feature = "mod_management")]
     subscriber.register(ListModsCommand);
     if !EVENT_SYSTEM.game_event_bus.subscribe(subscriber).await {
         return;
     }
-    #[cfg(feature = "cli_commands")]
     std::thread::spawn(|| super::console_input::ConsoleInput::Stdin.read_lines(std::io::stdin().lock()));
     #[cfg(feature = "rcon_commands")]
     if let Some(port) = crate::cli_args().rcon_port {

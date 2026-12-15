@@ -1,8 +1,6 @@
 
-#[cfg(any(feature="server_registration", feature="mod_management"))]
+#[cfg(feature="server_registration")]
 use std::sync::Mutex;
-#[cfg(feature="mod_management")]
-use std::sync::Arc;
 use unchained_sdk::Chivalry2::Engine::UWorld;
 
 #[cfg(feature="mod_management")]
@@ -38,13 +36,12 @@ impl<T> Default for SyncPtr<T> {
 use std::sync::OnceLock;
 
 #[derive(Debug)]
-
 pub struct Globals {
     pub world: RwLock<SyncPtr<UWorld>>,
     #[cfg(feature="server_registration")]
     pub(crate) registration: Mutex<Option<Registration>>,
     #[cfg(feature="mod_management")]
-    pub mod_manager: Mutex<Option<Arc<ModManager>>>,
+    pub mod_manager: ModManager,
 }
 
 pub static CLI_ARGS: OnceLock<CLIArgs> = OnceLock::new();
@@ -95,7 +92,7 @@ pub fn init_globals() {
         #[cfg(feature="server_registration")]
         registration: std::sync::Mutex::new(None),
         #[cfg(feature="mod_management")]
-        mod_manager: std::sync::Mutex::new(None),
+        mod_manager: ModManager::default(),
     };
 
     if GLOBALS.set(globals_instance).is_err() {
