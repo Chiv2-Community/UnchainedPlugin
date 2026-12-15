@@ -4,6 +4,7 @@ use serenity::all::CreateEmbed;
 use crate::unchained::features::discord::outbound::DiscordOutbox;
 use std::sync::Arc;
 use async_trait::async_trait;
+#[cfg(feature = "server_registration")]
 use itertools::Itertools;
 use std::time::{Duration, Instant};
 
