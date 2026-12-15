@@ -137,7 +137,6 @@ pub enum CommandSource {
 #[derive(Debug, Clone)]
 pub struct CommandActor {
     pub identity: ActorIdentity,
-    pub permissions: ActorPermissions,
     pub display_name: String,
 }
 
@@ -162,14 +161,10 @@ impl CommandActor {
         };
         (source, Self {
             identity,
-            permissions: ActorPermissions { flags: PermissionFlags::all() },
             display_name: name.into(),
         })
     }
 
-    pub fn is_admin(&self) -> bool { self.permissions.flags.contains(PermissionFlags::ADMIN) }
-    pub fn is_moderator(&self) -> bool { self.permissions.flags.contains(PermissionFlags::MODERATOR) }
-    pub fn is_elevated(&self) -> bool { self.is_admin() || self.is_moderator() }
     pub fn from_discord(user_id: UserId, username: String, roles: &[RoleId], config: &DiscordConfig) -> Self {
         let is_admin = config.admin_role_id.map(|id| roles.contains(&RoleId::new(id))).unwrap_or(false);
 
@@ -178,8 +173,9 @@ impl CommandActor {
             identity: ActorIdentity::DiscordUser {
                 user_id,
                 display_name: username,
+                // The configured Discord admin role also grants vote moderation.
+                roles: if is_admin { &["admin", "moderator"] } else { &[] },
             },
-            permissions: ActorPermissions { flags: if is_admin { PermissionFlags::ADMIN | PermissionFlags::MODERATOR | PermissionFlags::USER } else { PermissionFlags::USER} },
         }
     }
 }
@@ -197,24 +193,10 @@ pub enum ActorIdentity {
     DiscordUser {
         user_id: UserId,
         display_name: String,
+        roles: &'static [&'static str],
     },
 }
 
-#[derive(Debug, Clone)]
-pub struct ActorPermissions {
-    pub flags: PermissionFlags,
-}
-
-bitflags::bitflags! {
-    #[derive(Debug, PartialEq, Clone)]
-    pub struct PermissionFlags: u32 {
-        const USER          = 0b00000001;
-        const ADMIN         = 0b00000010;
-        const MODERATOR     = 0b00000100;
-        const START_VOTE    = 0b00001000;
-        const FORCE_ACTION  = 0b00010000;
-    }
-}
 #[derive(Debug, Clone)]
 pub struct CommandRequest {
     pub name: String,
@@ -291,11 +273,11 @@ mod tests {
         assert_eq!(Args(&args).to_string(), expected);
     }
 
-    #[test_case::test_case(Some(7), &[7], PermissionFlags::ADMIN | PermissionFlags::MODERATOR | PermissionFlags::USER; "matching_role")]
-    #[test_case::test_case(Some(7), &[8], PermissionFlags::USER; "different_role")]
-    #[test_case::test_case(Some(7), &[], PermissionFlags::USER; "no_roles")]
-    #[test_case::test_case(None, &[7], PermissionFlags::USER; "admin_role_unconfigured")]
-    fn discord_actor_permissions_follow_configured_admin_role(admin_role_id: Option<u64>, roles: &[u64], expected_flags: PermissionFlags) {
+    #[test_case::test_case(Some(7), &[7], &["admin", "moderator"]; "matching_role")]
+    #[test_case::test_case(Some(7), &[8], &[]; "different_role")]
+    #[test_case::test_case(Some(7), &[], &[]; "no_roles")]
+    #[test_case::test_case(None, &[7], &[]; "admin_role_unconfigured")]
+    fn discord_actor_roles(admin_role_id: Option<u64>, roles: &[u64], expected: &[&str]) {
         let config = DiscordConfig {
             bot_token: "unused".into(),
             admin_role_id,
@@ -307,6 +289,6 @@ mod tests {
         };
         let roles = roles.iter().map(|id| RoleId::new(*id)).collect::<Vec<_>>();
         let actor = CommandActor::from_discord(UserId::new(1), "Player".into(), &roles, &config);
-        assert_eq!(actor.permissions.flags, expected_flags);
+        assert!(matches!(actor.identity, ActorIdentity::DiscordUser { roles, .. } if roles == expected));
     }
 }

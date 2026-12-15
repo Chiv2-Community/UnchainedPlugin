@@ -4,10 +4,10 @@ use crate::unchained::events::broadcast::BroadcastMessage;
 use crate::unchained::events::bus::EventPublisher;
 
 use crate::unchained::commands::Command;
-use crate::unchained::events::models::{CommandRequest, CommandSource, PermissionFlags};
+use crate::unchained::events::models::{CommandRequest, CommandSource};
 
+#[unchained_plugin_proc_macros::game_command(input(any), role = "admin", name = "say", about = "Send a global message to the server")]
 #[derive(Parser, Clone)]
-#[command(name = "say", about = "Send a global message to the server")]
 pub struct SayArgs {
     #[arg(trailing_var_arg = true)]
     pub message: Vec<String>,
@@ -25,10 +25,6 @@ impl SayCommand {
 
 #[async_trait]
 impl Command<SayArgs> for SayCommand {
-    fn required_permissions(&self) -> PermissionFlags {
-        PermissionFlags::ADMIN
-    }
-
     fn group(&self) -> String {
         "Administration".to_string()
     }

@@ -10,8 +10,7 @@ use crate::unchained::events::models::GameChatMessage;
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::events::models::NativeChat;
 use crate::unchained::events::models::{
-    ActorIdentity, ActorPermissions, ChatSource, CommandActor, CommandRequest, CommandSource,
-    PermissionFlags,
+    ActorIdentity, ChatSource, CommandActor, CommandRequest, CommandSource,
 };
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::tools::command_parser::parse_command;
@@ -148,9 +147,6 @@ fn player_command_event(sender: &str, message: &str, chat_type: EChatType) -> Op
             player_id: 0, // TODO
             display_name: sender.into(),
         },
-        permissions: ActorPermissions {
-            flags: PermissionFlags::USER | PermissionFlags::START_VOTE, // TODO: Figure out when this is an admin user
-        },
     };
     Some(GameEvent::CommandRequestEvent(CommandRequest {
         name,
@@ -229,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn console_named_player_keeps_game_chat_permissions() {
+    fn console_named_player_keeps_game_chat_identity() {
         let Some(GameEvent::CommandRequestEvent(command)) =
             player_command_event("Console", "!cmd quit", EChatType::AllSay)
         else {
@@ -240,10 +236,6 @@ mod tests {
             command.actor.identity,
             ActorIdentity::GamePlayer { .. }
         ));
-        assert_eq!(
-            command.actor.permissions.flags,
-            PermissionFlags::USER | PermissionFlags::START_VOTE
-        );
     }
 
     #[test_case::test_case("Player Name <0>: [Console] Hello"; "console_prefix_in_body")]

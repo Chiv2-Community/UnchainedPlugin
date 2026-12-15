@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use clap::Parser;
 use crate::unchained::commands::Command;
 use crate::unchained::events::models::{
-    CommandActor, ActorIdentity, ActorPermissions, PermissionFlags, 
+    CommandActor, ActorIdentity,
     CommandRequest, CommandSource, GameEvent
 };
 use crate::unchained::events::broadcast::BroadcastMessage;
@@ -23,30 +23,15 @@ pub struct TestCommand;
 
 #[async_trait]
 impl Command<TestArgs> for TestCommand {
-    fn required_permissions(&self) -> PermissionFlags {
-        PermissionFlags::USER | PermissionFlags::START_VOTE
-    }
-
     async fn execute(&self, _args: TestArgs, _command: &CommandRequest) {}
 }
 
 pub fn mock_actor(name: &str) -> CommandActor {
-    mock_actor_elevated(name, true)
-}
-
-pub fn mock_actor_elevated(name: &str, elevated: bool) -> CommandActor {
     CommandActor {
         display_name: name.to_string(),
         identity: ActorIdentity::GamePlayer {
             player_id: 123,
             display_name: name.to_string(),
-        },
-        permissions: ActorPermissions {
-            flags: if elevated {
-                PermissionFlags::USER | PermissionFlags::START_VOTE | PermissionFlags::ADMIN | PermissionFlags::MODERATOR
-            } else {
-                PermissionFlags::USER
-            },
         },
     }
 }

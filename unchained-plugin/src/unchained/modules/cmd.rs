@@ -3,10 +3,10 @@ use clap::Parser;
 use crate::unchained::commands::NATIVE_COMMAND_QUEUE;
 
 use crate::unchained::commands::Command;
-use crate::unchained::events::models::{CommandRequest, PermissionFlags};
+use crate::unchained::events::models::CommandRequest;
 
+#[unchained_plugin_proc_macros::game_command(input(server_console, discord), role = "admin", name = "cmd", about = "Execute a console command")]
 #[derive(Parser, Clone)]
-#[command(name = "cmd", about = "Execute a console command")]
 pub struct CmdArgs {
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub command: Vec<String>,
@@ -16,10 +16,6 @@ pub struct CmdCommand;
 
 #[async_trait]
 impl Command<CmdArgs> for CmdCommand {
-    fn required_permissions(&self) -> PermissionFlags {
-        PermissionFlags::ADMIN
-    }
-
     fn group(&self) -> String {
         "Administration".to_string()
     }
