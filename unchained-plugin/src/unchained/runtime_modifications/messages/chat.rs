@@ -1,10 +1,6 @@
 //! Capture player/system chat and dispatch chat commands.
 
-use unchained_sdk::Chivalry2::Engine::AActor;
-use unchained_sdk::Chivalry2::Engine::AController;
-use unchained_sdk::Chivalry2::Engine::FName;
-use unchained_sdk::Chivalry2::Engine::FString;
-use unchained_sdk::Chivalry2::Engine::*;
+use unchained_sdk::Chivalry2::Engine::{AActor, AController, APawn, APlayerController, FName, FString, UObjectType};
 use unchained_sdk::Chivalry2::TBL::{ATBLGameMode, ATBLPlayerController, ATBLPlayerState, EChatType::EChatType};
 use crate::unchained::events::models::GameChatMessage;
 use crate::unchained::events::models::GameEvent;
@@ -62,13 +58,7 @@ pub(crate) unsafe fn client_message_detour(
 ) {
     if let Some(message) = (unsafe { message.as_ref() }).and_then(|s| s.copy_to_string().ok()) {
         if let Some((chat_type, sender, message)) = system_message(&message) {
-            EVENT_SYSTEM
-                .game_event_publisher
-                .publish(GameEvent::GameChatMessageEvent(GameChatMessage {
-                    sender: sender.unwrap_or_default().into(),
-                    message: message.into(),
-                    chat_source: ChatSource::System { channel: chat_type },
-                }));
+            record_system_message(chat_type, sender.unwrap_or_default(), message);
         }
     }
     unsafe {
@@ -76,7 +66,15 @@ pub(crate) unsafe fn client_message_detour(
     }
 }
 
-pub(crate) fn has_authority() -> bool {
+pub(super) fn record_system_message(channel: EChatType, sender: &str, message: &str) {
+    EVENT_SYSTEM.game_event_publisher.publish(GameEvent::GameChatMessageEvent(GameChatMessage {
+        sender: sender.into(),
+        message: message.into(),
+        chat_source: ChatSource::System { channel },
+    }));
+}
+
+fn has_authority() -> bool {
     crate::globals()
         .world()
         .is_some_and(|world| unsafe { !(*world).authority_game_mode.is_null() })
@@ -84,17 +82,14 @@ pub(crate) fn has_authority() -> bool {
 
 /// # Safety
 /// UObjectType::from_ptr's game-thread, lifetime and layout requirements apply.
-pub(crate) unsafe fn actor_player_state(sender: &AActor) -> Option<&ATBLPlayerState> {
-    use unchained_sdk::Chivalry2::Engine::APawn;
+unsafe fn actor_player_state(sender: &AActor) -> Option<&ATBLPlayerState> {
     // BroadcastChat accepts either a pawn or a controller, not a PlayerState.
     unsafe {
         let object = &sender.base;
         let player = if let Some(pawn) = object.uobj_cast::<APawn>() {
             pawn.player_state()?
-        } else if let Some(controller) = object.uobj_cast::<AController>() {
-            controller.player_state()?
         } else {
-            return None;
+            object.uobj_cast::<AController>()?.player_state()?
         };
         player.base.base.base.uobj_cast::<ATBLPlayerState>()
     }
@@ -104,10 +99,7 @@ fn capture_chat(player: &ATBLPlayerState, message: *const FString, chat_type: u3
     let Some(message) = (unsafe { message.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
         return;
     };
-    let Some(chat_type) = u8::try_from(chat_type)
-        .ok()
-        .and_then(|value| EChatType::try_from(value).ok())
-    else {
+    let Some(chat_type) = EChatType::from_repr(chat_type as usize) else {
         swarn!("Invalid native chat type: {chat_type}");
         return;
     };
@@ -151,11 +143,7 @@ fn system_message(line: &str) -> Option<(EChatType, Option<&str>, &str)> {
         if caps.name("player").is_some() {
             return None;
         }
-        match caps["channel"]
-            .parse::<u8>()
-            .ok()
-            .and_then(|value| EChatType::try_from(value).ok())
-        {
+        match caps["channel"].parse().ok().and_then(EChatType::from_repr) {
             Some(channel) => (channel, &line[caps.get(0).unwrap().end()..]),
             None => (EChatType::ServerSay, line),
         }
