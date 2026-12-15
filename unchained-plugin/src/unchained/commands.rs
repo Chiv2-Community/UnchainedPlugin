@@ -2,7 +2,7 @@
 //! struct, implement [`Command`], and register the handler in `features/events.rs`
 //! or `features/discord.rs`. [`CommandHandler`] exposes it to the
 //! [subscriber](crate::unchained::modules::command::CommandSubscriber) as an [`ErasedCommand`].
-use std::{fmt::Write, marker::PhantomData};
+use std::{fmt::Write, marker::PhantomData, sync::OnceLock};
 use async_trait::async_trait;
 use itertools::Itertools;
 use crate::unchained::events::models::{ActorIdentity, CommandRequest, RejectionReason};
@@ -69,17 +69,12 @@ impl CommandDeclaration {
     }
 }
 
-pub(crate) fn help_line(prefix: &str, cmd: &clap::Command, tags: &str) -> String {
-    let mut line = format!("{prefix}{}", cmd.get_name());
+pub(crate) fn help_parts(cmd: &clap::Command) -> (String, String) {
+    let mut line = cmd.get_name().to_owned();
     for arg in cmd.get_positionals() {
         write!(line, " <{}>", arg.get_id()).unwrap();
     }
-    line.push_str(" - ");
-    line.push_str(tags);
-    if let Some(about) = cmd.get_about() {
-        write!(line, "{about}").unwrap();
-    }
-    line
+    (line, cmd.get_about().map(ToString::to_string).unwrap_or_default())
 }
 
 #[async_trait]
@@ -101,11 +96,15 @@ pub trait ErasedCommand: Send + Sync {
     async fn execute(&self, command: &CommandRequest) -> Result<(), CommandError>;
 }
 
-pub struct CommandHandler<T, Args>(T, PhantomData<Args>);
+pub struct CommandHandler<T, Args> {
+    command: T,
+    help: OnceLock<(String, String)>,
+    args: PhantomData<Args>,
+}
 
 impl<T: Command<Args>, Args: CommandArgs> CommandHandler<T, Args> {
     pub fn new(command: T) -> Self {
-        Self(command, PhantomData)
+        Self { command, help: OnceLock::new(), args: PhantomData }
     }
 }
 
@@ -126,23 +125,25 @@ where
     fn help(&self, source: CommandSource, show_all: bool) -> String {
         let prefix = if source.is_console() { "" } else { "!" };
         let declaration = self.declaration();
-        let mut tags = String::new();
+        let (usage, about) = self.help.get_or_init(|| help_parts(&Args::command()));
+        let mut line = format!("{prefix}{usage} - ");
         if show_all {
-            write!(tags, "[{}] ", declaration.source_label()).unwrap();
+            write!(line, "[{}] ", declaration.source_label()).unwrap();
         }
         match (&declaration.rpc, declaration.discord_role) {
-            (Some(RpcRole::Required(role)), _) => write!(tags, "[{role}] ").unwrap(),
-            (Some(RpcRole::Inherit), _) => tags.push_str("[native role] "),
+            (Some(RpcRole::Required(role)), _) => write!(line, "[{role}] ").unwrap(),
+            (Some(RpcRole::Inherit), _) => line.push_str("[native role] "),
             (None, Some(role)) if show_all || source == CommandSource::Discord => {
-                write!(tags, "[Discord: {role}] ").unwrap();
+                write!(line, "[Discord: {role}] ").unwrap();
             }
             _ => {}
         }
-        help_line(prefix, &Args::command(), &tags)
+        line.push_str(about);
+        line
     }
 
     async fn on_unauthorized(&self, request: &CommandRequest) -> Option<String> {
-        self.0.on_unauthorized(request).await
+        self.command.on_unauthorized(request).await
     }
 
     async fn execute(&self, command: &CommandRequest) -> Result<(), CommandError> {
@@ -150,6 +151,6 @@ where
         let args = std::iter::once(&command.name).chain(&command.args);
         let parsed = Args::try_parse_from(args)
             .map_err(|error| CommandError::Rejected(RejectionReason::InvalidInput(error.to_string())))?;
-        self.0.execute(parsed, command).await.map_err(CommandError::Failed)
+        self.command.execute(parsed, command).await.map_err(CommandError::Failed)
     }
 }
