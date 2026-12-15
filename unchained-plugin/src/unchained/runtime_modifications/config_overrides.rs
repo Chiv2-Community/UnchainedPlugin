@@ -15,87 +15,42 @@ pub(crate) unsafe fn load_config_detour(
     propagation_flags: u32,
     property_to_load: *mut c_void,
 ) {
-    if LOAD_CONFIG_REENTRY.with(|state| state.get()) || !globals_initialized() {
-        return unsafe {
-            this.LoadConfig(config_class, filename, propagation_flags, property_to_load)
-        };
-    }
-    let object = unsafe { &*this };
-    let actual_class = object.uobject_base_utility.uobject_base.class_private as *mut UClass;
-    // GetConfigName is fatal for classes without CLASS_Config. Mirror the
-    // native early return before looking up the base filename.
-    // https://github.com/EpicGames/UnrealEngine/blob/4.25-plus/Engine/Source/Runtime/CoreUObject/Private/UObject/Obj.cpp#L2017-L2020
-    if actual_class.is_null()
-        || unsafe { (*actual_class).class_flags } & EClassFlags::CLASS_Config.bits() == 0
-    {
-        return unsafe {
-            this.LoadConfig(config_class, filename, propagation_flags, property_to_load)
-        };
-    }
-    let config_name = {
-        let mut storage = FString::default();
-        let result = unsafe { actual_class.GetConfigName(&mut storage) };
-        if result.is_null() {
-            if storage.is_empty() {
-                None
-            } else {
-                Some(storage.to_string())
-            }
-        } else {
-            Some(unsafe { (*result).to_string() })
-        }
-    };
-    let original_filename = if filename.is_null() {
-        config_name
-    } else {
-        let parsed = unsafe { widestring::U16CStr::from_ptr_str(filename) }.to_string_lossy();
-        if parsed.trim().is_empty() {
-            config_name
-        } else {
-            Some(parsed)
-        }
-    };
-    let object_path = if this.is_null() {
-        None
-    } else {
-        let path = unsafe { &*this }.uobject_base_utility.get_path_name(None);
-        if path.trim().is_empty() {
-            None
-        } else {
-            Some(path)
-        }
-    };
-    let filenames = resolve_profile_override_paths_for_config(
-        original_filename.as_deref(),
-        object_path.as_deref(),
-    );
+    let filenames = override_paths(this, filename);
     if !filenames.is_empty() {
         LOAD_CONFIG_REENTRY.with(|state| state.set(true));
-        unsafe {
-            this.LoadConfig(config_class, filename, propagation_flags, property_to_load);
-        }
-        for name in &filenames {
-            let path = match widestring::U16CString::from_str(name.as_str()) {
-                Ok(path) => path,
-                Err(_error) => {
-                    #[cfg(feature = "config_overrides_verbose_hooks")]
-                    swarn!("Skipping invalid override path {name}: {_error}");
-                    continue;
-                }
-            };
-            unsafe {
-                this.LoadConfig(
-                    config_class,
-                    path.as_ptr() as *mut TCHAR,
-                    propagation_flags,
-                    property_to_load,
-                );
-            }
-        }
-        LOAD_CONFIG_REENTRY.with(|state| state.set(false));
+    }
+    this.LoadConfig(config_class, filename, propagation_flags, property_to_load);
+    if filenames.is_empty() {
         return;
     }
-    unsafe {
-        this.LoadConfig(config_class, filename, propagation_flags, property_to_load);
+    for name in filenames {
+        match widestring::U16CString::from_str(&name) {
+            Ok(path) => this.LoadConfig(config_class, path.as_ptr() as *mut TCHAR, propagation_flags, property_to_load),
+            Err(_error) => {
+                #[cfg(feature = "config_overrides_verbose_hooks")]
+                swarn!("Skipping invalid override path {name}: {_error}");
+            }
+        }
     }
+    LOAD_CONFIG_REENTRY.with(|state| state.set(false));
+}
+
+unsafe fn override_paths(this: *mut UObject, filename: *mut TCHAR) -> Vec<String> {
+    if LOAD_CONFIG_REENTRY.with(|state| state.get()) || !globals_initialized() {
+        return vec![];
+    }
+    let object = &(*this).uobject_base_utility;
+    let class = object.uobject_base.class_private as *mut UClass;
+    // GetConfigName is fatal for classes without CLASS_Config.
+    if class.is_null() || (*class).class_flags & EClassFlags::CLASS_Config.bits() == 0 {
+        return vec![];
+    }
+    let name = (!filename.is_null())
+        .then(|| widestring::U16CStr::from_ptr_str(filename).to_string_lossy())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| {
+            let mut storage = FString::default();
+            class.GetConfigName(&mut storage).as_ref().unwrap_or(&storage).to_string()
+        });
+    resolve_profile_override_paths_for_config(Some(&name), Some(&object.get_path_name(None)))
 }
