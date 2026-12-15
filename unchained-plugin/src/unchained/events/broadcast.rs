@@ -79,10 +79,6 @@ impl BroadcastMessage {
         self.content.as_ref()
     }
 
-    pub fn get_content(&self) -> Option<&RichText> {
-        self.content_ref()
-    }
-
     pub fn notify_roles(&self) -> &[Notify] {
         &self.notify
     }

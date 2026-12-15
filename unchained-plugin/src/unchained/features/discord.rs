@@ -1,7 +1,7 @@
 use crate::unchained::events::broadcast_message::discord::DiscordBroadcastSubscriber;
 use crate::unchained::events::bus::EventPublisher;
 use crate::unchained::events::models::{
-    ChatSource, ChatType, CommandActor, CommandSource, GameChatMessage, GameEvent,
+    ChatSource, CommandActor, CommandSource, GameChatMessage, GameEvent,
 };
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
@@ -104,11 +104,7 @@ pub fn initialize_discord_system(config: DiscordConfig) -> SharedDiscordConfig {
         };
 
         let outbox = DiscordOutbox::new(client.http.clone(), shared_config);
-        register_discord_subscribers(shared_config, outbox.clone()).await;
-
-        if shared_config.general_chat_channel_id.is_some() {
-            add_discord_chat_sink(shared_config, outbox).await;
-        }
+        register_discord_subscribers(shared_config, outbox).await;
 
         if let Err(e) = client.start().await {
             swarn!("Discord bot error: {}", e);
@@ -119,61 +115,38 @@ pub fn initialize_discord_system(config: DiscordConfig) -> SharedDiscordConfig {
 }
 
 async fn register_discord_subscribers(config: SharedDiscordConfig, outbox: DiscordOutbox) {
-    let broadcast_message_bus = &EVENT_SYSTEM.message_broadcast_event_bus;
+    let game = &EVENT_SYSTEM.game_event_bus;
+    let messages = &EVENT_SYSTEM.message_broadcast_event_bus;
 
     if config.general_chat_channel_id.is_some() {
-        let discord_subscriber = DiscordBroadcastSubscriber::new(outbox.clone(), config);
-        let _ = broadcast_message_bus
-            .subscribe(Box::new(discord_subscriber))
-            .await;
+        game.subscribe(DiscordChatSink::new(config, outbox.clone())).await;
+        messages.subscribe(DiscordBroadcastSubscriber::new(outbox.clone(), config)).await;
+        EVENT_SYSTEM.command_subscriber.set_discord_connection(config, outbox.clone());
     } else {
-        swarn!("Discord chat relay subscriber not registered because general chat channel is not configured. Discord based chat commands will also be disabled.");
+        swarn!("Discord chat relay disabled: no general chat channel configured.");
     }
 
-    // Admin Alert Module
     if config.admin_notification_channel_id.is_some() {
-        let admin_alert_module =
-            AdminAlertModule::new(outbox.clone(), config, &EVENT_SYSTEM.game_event_publisher);
-        let _ = EVENT_SYSTEM
-            .game_event_bus
-            .subscribe(Box::new(admin_alert_module.clone()))
-            .await;
-
-        EVENT_SYSTEM.command_subscriber.register(admin_alert_module);
+        let alerts = AdminAlertModule::new(outbox.clone(), config, &EVENT_SYSTEM.game_event_publisher);
+        if game.subscribe(alerts.clone()).await {
+            EVENT_SYSTEM.command_subscriber.register(alerts);
+        }
     } else {
         swarn!("Discord admin alert subscriber not registered because admin notification channel is not configured.");
     }
 
-    // Dashboard Subscriber
     if config.dashboard_channel_id.is_some() {
-        let dashboard_subscriber = DashboardSubscriber::new(outbox.clone(), config);
-        let _ = EVENT_SYSTEM
-            .game_event_bus
-            .subscribe(Box::new(dashboard_subscriber))
-            .await;
+        game.subscribe(DashboardSubscriber::new(outbox.clone(), config)).await;
     } else {
         swarn!("Discord dashboard subscriber not registered because dashboard channel is not configured.");
     }
 
     if config.event_log_channel_id.is_some() {
-        let event_log_subscriber = EventLogSubscriber::new(outbox.clone(), config);
-        let _ = EVENT_SYSTEM
-            .game_event_bus
-            .subscribe(Box::new(event_log_subscriber))
-            .await;
+        game.subscribe(EventLogSubscriber::new(outbox, config)).await;
     } else {
         swarn!("Discord event log subscriber not registered because event log channel is not configured.");
     }
 
-    // Register Discord Connection with Command Subscriber
-    EVENT_SYSTEM.command_subscriber.set_discord_connection(config, outbox);
-}
-
-async fn add_discord_chat_sink(discord_config: SharedDiscordConfig, outbox: DiscordOutbox) {
-    EVENT_SYSTEM
-        .chat_relay_subscriber
-        .add_sink(Box::new(DiscordChatSink::new(discord_config, outbox)))
-        .await;
 }
 
 #[async_trait::async_trait]
@@ -223,7 +196,7 @@ impl DiscordHandler for Discord {
         } else if config.general_chat_channel_id == Some(msg.channel_id) {
             self.event_publisher
                 .publish(GameEvent::GameChatMessageEvent(GameChatMessage {
-                    chat_source: ChatSource::Discord(ChatType::Global),
+                    chat_source: ChatSource::Discord,
                     sender: msg.author.name,
                     message: msg.content,
                 }));

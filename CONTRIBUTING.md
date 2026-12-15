@@ -433,7 +433,7 @@ Existing end-map vote pattern:
 
 ```rust
 use clap::Parser;
-use crate::unchained::commands::NATIVE_COMMAND_QUEUE;
+use crate::unchained::commands::queue_native_command;
 use crate::unchained::modules::vote::VoteType;
 
 #[derive(Parser)]
@@ -451,7 +451,7 @@ impl VoteType<ExampleNextMapArgs> for ExampleNextMapVote {
     fn min_yes_vote_ratio(&self) -> f32 { 0.6 }
     fn min_votes_required_ratio(&self) -> f32 { 0.5 }
     fn on_success(&self, _args: ExampleNextMapArgs) {
-        NATIVE_COMMAND_QUEUE.lock().unwrap().push("tbsendgame 1".into());
+        queue_native_command("tbsendgame 1");
     }
 }
 ```
@@ -470,9 +470,9 @@ Implement `Subscriber<T>` to consume events or periodic ticks.
 - Use `GameEvent` for gameplay events or
   `crate::unchained::events::broadcast::BroadcastMessage` for outgoing messages.
 - Give each subscriber a unique `identifier`.
-- Implement `on_event`; override `on_tick` only when periodic work is needed.
+- Implement `on_event` for events or `on_tick` for periodic work. Only the gameplay bus ticks.
 - Subscribe to the matching bus in `unchained-plugin/src/unchained/features/events.rs::initialize_subscribers`.
-- Check subscription errors; duplicate identifiers are rejected.
+- `subscribe` logs duplicate identifiers and returns `false`. Start dependent work only after successful registration.
 - Keep handlers brief; slow work delays other subscribers.
 
 ```rust
@@ -499,8 +499,7 @@ impl Subscriber<GameEvent> for MapLogSubscriber {
 Registration inside `initialize_subscribers`:
 
 ```rust
-game_event_bus.subscribe(Box::new(MapLogSubscriber)).await
-    .expect("MapLogSubscriber must be registered once");
+game.subscribe(MapLogSubscriber).await;
 ```
 
 ## State and game-thread work
@@ -514,7 +513,7 @@ Keep native access on the correct thread and shared state explicit.
   `unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread`.
 - Capture owned data; look up native objects inside the queued job.
 - Do not hold locks while waiting for game-thread work.
-- Use `NATIVE_COMMAND_QUEUE` for native console commands, as in the vote example.
+- Use `queue_native_command` to run native console commands on the game thread.
 
 ## Logging
 

@@ -1,12 +1,9 @@
 use crate::unchained::events::bus::Subscriber;
-use crate::unchained::events::models::{ChatSource, ChatType, GameChatMessage, GameEvent, NativeChat};
+use crate::unchained::events::models::{ChatSource, GameChatMessage, GameEvent, NativeChat};
 use crate::unchained::features::discord::{outbound::DiscordOutbox, SharedDiscordConfig};
 use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
 use async_trait::async_trait;
-use futures::future::join_all;
 use serenity::all::CreateMessage;
-use std::sync::Arc;
-use tokio::sync::Mutex;
 use unchained_log4rs::inline::PaletteReference;
 
 // Chat patterns select palette names at runtime from the label and faction
@@ -24,54 +21,42 @@ inventory::submit! { PaletteReference("team_max") }
 inventory::submit! { PaletteReference("team_all") }
 inventory::submit! { PaletteReference("team_spectator") }
 
-#[async_trait]
-pub trait ChatSink: Send + Sync {
-    async fn send(&self, message: &GameChatMessage);
-}
+pub struct ChatRelaySubscriber;
 
-pub struct LoggingChatSink;
-#[async_trait]
-impl ChatSink for LoggingChatSink {
-    async fn send(&self, chat: &GameChatMessage) {
-        let (kind, channel) = match chat.chat_source {
-            ChatSource::Native(NativeChat::Player { channel, .. }) => ("player", channel.as_str()),
-            ChatSource::Native(NativeChat::System { channel }) => ("system", channel.as_str()),
-            ChatSource::Discord(channel) => ("external", channel.into()),
-            ChatSource::Console(_) => return,
-        };
+impl ChatRelaySubscriber {
+    fn log(chat: &GameChatMessage) {
         let source: &'static str = chat.chat_source.into();
-        let target = match chat.chat_source {
-            ChatSource::Native(NativeChat::Player { channel: EChatType::AllSay, .. }) => "chat_log::all",
-            ChatSource::Native(NativeChat::Player { channel: EChatType::TeamSay, .. }) => "chat_log::team",
-            ChatSource::Native(NativeChat::System { channel: EChatType::AllSay }) if !chat.sender.is_empty() => "chat_log::all",
-            ChatSource::Native(NativeChat::System { .. }) if chat.sender.is_empty() => "chat_log::system",
-            ChatSource::Native(NativeChat::System { .. }) => "chat_log::system::sender",
-            ChatSource::Discord(_) | ChatSource::Console(_) => "chat_log::external",
-            _ => "chat_log",
+        let (kind, target) = match chat.chat_source {
+            ChatSource::Native(NativeChat::Player { channel, .. }) => ("player", match channel {
+                EChatType::AllSay => "chat_log::all",
+                EChatType::TeamSay => "chat_log::team",
+                _ => "chat_log",
+            }),
+            ChatSource::Native(NativeChat::System { channel }) => ("system", match channel {
+                _ if chat.sender.is_empty() => "chat_log::system",
+                EChatType::AllSay => "chat_log::all",
+                _ => "chat_log::system::sender",
+            }),
+            ChatSource::Discord => ("external", "chat_log::external"),
         };
         let label = chat.chat_label();
-        sinfo!(target: target, chat = channel, faction = chat.faction(), label = label.as_str(),
+        sinfo!(target: target, chat = chat.channel(), faction = chat.faction(), label = label.as_str(),
             chat_kind = kind, source = source, sender = chat.sender.as_str();
             "{}", chat.message);
     }
 }
 
-pub struct GameChatSink;
 #[async_trait]
-impl ChatSink for GameChatSink {
-    async fn send(&self, chat: &GameChatMessage) {
-        if matches!(chat.chat_source, ChatSource::Native(_)) {
-            return;
-        };
+impl Subscriber<GameEvent> for ChatRelaySubscriber {
+    fn identifier(&self) -> &'static str { "ChatRelaySubscriber" }
 
-        let game_chat_type = match chat.chat_type() {
-            ChatType::Admin => Some(EChatType::Admin),
-            ChatType::Global => Some(EChatType::AllSay),
-            ChatType::Team => Some(EChatType::TeamSay),
-        };
-
-        let message = format!("[{}] {}: {}", chat.chat_source, chat.sender, chat.message);
-        crate::unchained::features::native_chat::send_ingame_message(message, game_chat_type);
+    async fn on_event(&mut self, event: &GameEvent) {
+        let GameEvent::GameChatMessageEvent(chat) = event else { return };
+        Self::log(chat);
+        if chat.chat_source == ChatSource::Discord {
+            let message = format!("[Discord] {}: {}", chat.sender, chat.message);
+            crate::unchained::features::native_chat::send_ingame_message(message, Some(EChatType::AllSay));
+        }
     }
 }
 
@@ -90,65 +75,28 @@ impl DiscordChatSink {
 }
 
 #[async_trait]
-impl ChatSink for DiscordChatSink {
-    async fn send(&self, chat: &GameChatMessage) {
-        if matches!(chat.chat_source, ChatSource::Discord(_)) || !chat.is_relayable() {
-            return;
-        };
-        let config = self.discord_config;
-
-        let chat_type_string = match chat.chat_type() {
-            ChatType::Admin => "[Admin] ",
-            ChatType::Global => "",
-            ChatType::Team => return,
-        };
-
-        let message = format!("**{}{}**: {}", chat_type_string, chat.sender, chat.message);
-        self.outbox.send(
-            config.general_chat_channel_id,
-            CreateMessage::new().content(message),
-        );
-    }
-}
-
-#[derive(Clone)]
-pub struct ChatRelaySubscriber {
-    sinks: Arc<Mutex<Vec<Box<dyn ChatSink>>>>,
-}
-
-impl ChatRelaySubscriber {
-    pub fn new(sinks: Vec<Box<dyn ChatSink>>) -> Self {
-        Self {
-            sinks: Arc::new(Mutex::new(sinks)),
-        }
-    }
-
-    pub async fn add_sink(&self, sink: Box<dyn ChatSink>) {
-        self.sinks.lock().await.push(sink);
-    }
-}
-
-#[async_trait]
-impl Subscriber<GameEvent> for ChatRelaySubscriber {
-    fn identifier(&self) -> &'static str {
-        "ChatRelaySubscriber"
-    }
+impl Subscriber<GameEvent> for DiscordChatSink {
+    fn identifier(&self) -> &'static str { "DiscordChatSink" }
 
     async fn on_event(&mut self, event: &GameEvent) {
-        if let GameEvent::GameChatMessageEvent(message) = event {
-            let sinks = self.sinks.lock().await;
-            join_all(sinks.iter().map(|sink| sink.send(message))).await;
+        let GameEvent::GameChatMessageEvent(chat) = event else { return };
+        if chat.chat_source == ChatSource::Discord || !chat.is_relayable() {
+            return;
         }
+        let message = format!("**{}**: {}", chat.sender, chat.message);
+        self.outbox.send(
+            self.discord_config.general_chat_channel_id,
+            CreateMessage::new().content(message),
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unchained::events::models::{ChatSource, ChatType, GameChatMessage, GameEvent};
 
-    #[tokio::test]
-    async fn logging_sink_preserves_raw_chat_and_source_metadata() {
+    #[test]
+    fn chat_log_preserves_raw_chat_and_source_metadata() {
         use unchained_sdk::Chivalry2::TBL::EFaction::EFaction;
         use log4rs::encode::{Encode, writer::simple::SimpleWriter};
         use std::sync::Mutex as StdMutex;
@@ -174,12 +122,12 @@ mod tests {
             (ChatSource::Native(NativeChat::System { channel: EChatType::ServerSay }), "", "chat_log::system", "ServerSay", "System", "SYSTEM"),
             (ChatSource::Native(NativeChat::System { channel: EChatType::ServerSay }), "Console", "chat_log::system::sender", "ServerSay", "System", "SYSTEM"),
             (ChatSource::Native(NativeChat::System { channel: EChatType::AllSay }), "Console", "chat_log::all", "AllSay", "System", "ALL"),
-            (ChatSource::Discord(ChatType::Global), "Player", "chat_log::external", "Global", "Discord", "DISCORD"),
+            (ChatSource::Discord, "Player", "chat_log::external", "Global", "Discord", "DISCORD"),
         ] {
             let chat = GameChatMessage {
                 chat_source: source, sender: sender.into(), message: "CHAT_TEST\r\nsecond line".into(),
             };
-            LoggingChatSink.send(&chat).await;
+            ChatRelaySubscriber::log(&chat);
             let records = std::mem::take(&mut *CAPTURE.0.lock().unwrap());
             assert_eq!(records.len(), 1);
             let record = &records[0];
@@ -195,44 +143,4 @@ mod tests {
         }
     }
 
-    struct MockSink {
-        messages: Arc<Mutex<Vec<String>>>,
-    }
-
-    #[async_trait]
-    impl ChatSink for MockSink {
-        async fn send(&self, message: &GameChatMessage) {
-            self.messages
-                .lock()
-                .await
-                .push(format!("{}: {}", message.sender, message.message));
-        }
-    }
-
-    #[tokio::test]
-    async fn test_chat_relay_subscriber_internal_mutability() {
-        let messages = Arc::new(Mutex::new(Vec::new()));
-        let sink = Box::new(MockSink {
-            messages: messages.clone(),
-        });
-
-        let mut relay = ChatRelaySubscriber::new(vec![]);
-        let relay_clone = relay.clone();
-
-        // Add sink to one clone
-        relay_clone.add_sink(sink).await;
-
-        // Send event via the other clone
-        let event = GameEvent::GameChatMessageEvent(GameChatMessage {
-            chat_source: ChatSource::Native(NativeChat::Player { channel: EChatType::AllSay, faction: None }),
-            sender: "TestUser".to_string(),
-            message: "Hello world".to_string(),
-        });
-
-        relay.on_event(&event).await;
-
-        let msgs = messages.lock().await;
-        assert_eq!(msgs.len(), 1);
-        assert_eq!(msgs[0], "TestUser: Hello world");
-    }
 }

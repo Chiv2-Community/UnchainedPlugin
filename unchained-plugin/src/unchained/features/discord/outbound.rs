@@ -482,10 +482,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn exact_character_limit_flushes_immediately_with_formatted_chat_events() {
-        use crate::unchained::events::models::{ChatSource, ChatType, GameChatMessage};
+        use crate::unchained::events::models::{ChatSource, GameChatMessage};
 
         let mut chat = GameChatMessage {
-            chat_source: ChatSource::Discord(ChatType::Global),
+            chat_source: ChatSource::Discord,
             sender: "Player".into(),
             message: String::new(),
         };
@@ -853,12 +853,12 @@ mod tests {
     #[tokio::test]
     async fn discord_callbacks_never_wait_for_a_blocked_transport() {
         use crate::unchained::events::broadcast_message::discord::DiscordBroadcastSubscriber;
-        use crate::unchained::events::bus::Subscriber;
+        use crate::unchained::events::bus::{EventPublisher, Subscriber};
         use crate::unchained::events::models::{
             AdminAlert, ChatSource, CommandSource, GameChatMessage,
         };
         use crate::unchained::features::discord::DiscordConfig;
-        use crate::unchained::modules::chat::{ChatRelaySubscriber, DiscordChatSink};
+        use crate::unchained::modules::chat::DiscordChatSink;
         use crate::unchained::modules::command::CommandSubscriber;
         use crate::unchained::modules::discord::{
             admin_alert::AdminAlertModule, dashboard::DashboardSubscriber,
@@ -886,17 +886,16 @@ mod tests {
         }));
         outbox.send(Some(id), CreateMessage::new().content("blocking"));
         sending.recv().await.unwrap();
-        let (publisher, _) = crate::unchained::test_utils::mock_game_event_publisher();
-        let (broadcast, _) = crate::unchained::test_utils::mock_broadcaster();
-        let mut relay =
-            ChatRelaySubscriber::new(vec![Box::new(DiscordChatSink::new(config, outbox.clone()))]);
-        let mut alerts = AdminAlertModule::new(outbox.clone(), config, publisher);
+        let (publisher, _) = EventPublisher::channel();
+        let (broadcast, mut general_messages) = EventPublisher::channel();
+        let mut relay = DiscordChatSink::new(config, outbox.clone());
+        let mut alerts = AdminAlertModule::new(outbox.clone(), config, &publisher);
         let mut dashboard = DashboardSubscriber::new(outbox.clone(), config);
         let mut logs = EventLogSubscriber::new(outbox.clone(), config);
         let mut broadcasts = DiscordBroadcastSubscriber::new(outbox.clone(), config);
-        let mut commands = CommandSubscriber::new(broadcast, publisher);
+        let mut commands = CommandSubscriber::new(&broadcast, &publisher);
         commands.set_discord_connection(config, outbox.clone());
-        commands.register(crate::unchained::modules::say::SayCommand::new(broadcast));
+        commands.register(crate::unchained::modules::say::SayCommand::new(&broadcast));
         let mut help = crate::unchained::test_utils::mock_command_request(
             crate::unchained::test_utils::mock_actor("Admin"),
             "help",
@@ -904,6 +903,12 @@ mod tests {
         );
         help.source = CommandSource::Discord;
         tokio::time::timeout(Duration::from_secs(1), async {
+            relay.on_event(&GameEvent::GameChatMessageEvent(GameChatMessage {
+                chat_source: ChatSource::Discord,
+                sender: "Member".into(),
+                message: "Do not echo".into(),
+            })).await;
+            assert_eq!(outbox.channels[&id].messages.capacity(), MESSAGE_CAPACITY);
             relay
                 .on_event(&GameEvent::GameChatMessageEvent(GameChatMessage {
                     chat_source: ChatSource::Native(crate::unchained::events::models::NativeChat::Player {
@@ -929,6 +934,7 @@ mod tests {
         })
         .await
         .expect("Discord callbacks must not await network I/O");
+        assert!(general_messages.try_recv().is_err(), "Discord help leaked to general broadcasts");
         // All publication paths reached their queues while the first send stayed blocked.
         assert_eq!(
             outbox.channels[&id].messages.capacity(),
@@ -975,7 +981,7 @@ mod tests {
         use crate::unchained::events::bus::Subscriber;
         use crate::unchained::events::models::{ChatSource, GameChatMessage, NativeChat};
         use crate::unchained::features::discord::DiscordConfig;
-        use crate::unchained::modules::chat::{ChatRelaySubscriber, DiscordChatSink};
+        use crate::unchained::modules::chat::DiscordChatSink;
         let id = ChannelId::new(1);
         let config = Box::leak(Box::new(DiscordConfig {
             bot_token: "unused".into(), moderator_mention_role_id: None, mention_on_admin: false,
@@ -985,7 +991,7 @@ mod tests {
         }));
         let (sender, _receiver) = super::channel();
         let outbox = DiscordOutbox { channels: Arc::new(HashMap::from([(id, sender)])) };
-        let mut relay = ChatRelaySubscriber::new(vec![Box::new(DiscordChatSink::new(config, outbox.clone()))]);
+        let mut relay = DiscordChatSink::new(config, outbox.clone());
         let mut logs = EventLogSubscriber::new(outbox.clone(), config);
         let (native, text) = if system {
             (NativeChat::System { channel }, "system text")

@@ -143,8 +143,6 @@ impl Voting {
 impl Subscriber<GameEvent> for Voting {
     fn identifier(&self) -> &'static str { "Voting" }
 
-    async fn on_event(&mut self, _: &GameEvent) {}
-
     async fn on_tick(&mut self) {
         self.close_expired(get_human_player_count).await;
     }
@@ -241,7 +239,7 @@ fn get_human_player_count() -> usize {
 mod tests {
     use super::*;
     use crate::unchained::events::models::ActorIdentity;
-    use crate::unchained::test_utils::{mock_actor, mock_command_request, mock_game_event_publisher};
+    use crate::unchained::test_utils::{mock_actor, mock_command_request};
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
     #[derive(Parser)]
@@ -262,11 +260,11 @@ mod tests {
     }
 
     fn setup() -> (Voting, UnboundedReceiver<BroadcastMessage>, UnboundedReceiver<String>) {
-        let (tx, messages) = unbounded_channel();
+        let (broadcast, messages) = EventPublisher::channel();
         let (done, actions) = unbounded_channel();
         let mut state = VotingState::default();
         state.register(MockVote(done));
-        (Voting::new(state, &EventPublisher::new(tx)), messages, actions)
+        (Voting::new(state, &broadcast), messages, actions)
     }
 
     async fn start(voting: &Voting, target: &str) -> CommandResult {
@@ -312,8 +310,8 @@ mod tests {
     #[tokio::test]
     async fn chat_cancel_requires_server_authorization() {
         let (voting, _, _) = setup();
-        let (publisher, _) = mock_game_event_publisher();
-        let mut commands = CommandSubscriber::new(&voting.broadcaster, publisher);
+        let (publisher, _) = EventPublisher::channel();
+        let mut commands = CommandSubscriber::new(&voting.broadcaster, &publisher);
         voting.register_commands(&commands);
         start(&voting, "Target").await.unwrap();
         let mut req = mock_command_request(mock_actor("Player"), "cancel", vec![]);
