@@ -27,10 +27,8 @@ base64 = "0.22"
 binary_bloodhound = { git = "https://github.com/Jacoby6000/binarybloodhound", rev = "1b20425aee96cc17eb4692c6af6819aa71b4af3f", default-features = false, features = ["image-pe"] }
 bitflags = "2.4.1"
 cargo_metadata = "0.19"
-censor = "0.3.0"
 clap = { version = "4.5.0", features = ["derive"] }
 crc32c = "0.6.8"
-crossbeam-channel = "0.5"
 discord-http = { package = "reqwest", version = "0.13", default-features = false, features = ["native-tls"] }
 dotenvy = "0.15"
 embed-resource = "3.0"

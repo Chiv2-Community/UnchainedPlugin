@@ -9,7 +9,7 @@ use crate::unchained::modules::discord::admin_alert::AdminAlertModule;
 use crate::unchained::modules::discord::dashboard::DashboardSubscriber;
 use crate::unchained::modules::discord::event_log::EventLogSubscriber;
 use crate::unchained::tools::command_parser::parse_command;
-use serenity::all::{ChannelId, Context, GatewayIntents, Message};
+use serenity::all::{ChannelId, Context, GatewayIntents, Message, RoleId};
 use serenity::client::ClientBuilder;
 use serenity::client::EventHandler as DiscordHandler;
 use serenity::http::{HttpBuilder, RatelimitInfo};
@@ -18,7 +18,6 @@ use std::time::Duration;
 
 pub mod outbound;
 mod diagnostics;
-use outbound::DiscordOutbox;
 
 fn http_client(timeout: Duration) -> discord_http::Result<discord_http::Client> {
     discord_http::Client::builder()
@@ -29,6 +28,7 @@ fn http_client(timeout: Duration) -> discord_http::Result<discord_http::Client> 
         .build()
 }
 
+#[derive(Default)]
 pub struct DiscordConfig {
     pub bot_token: String,
     pub moderator_mention_role_id: Option<u64>,
@@ -40,7 +40,18 @@ pub struct DiscordConfig {
     pub mention_on_admin: bool,
 }
 
-pub type SharedDiscordConfig = &'static DiscordConfig;
+impl DiscordConfig {
+    fn admin_mention(&self) -> Option<RoleId> {
+        if !self.mention_on_admin {
+            return None;
+        }
+        let Some(id) = self.moderator_mention_role_id.filter(|id| *id != 0) else {
+            swarn!("Cannot mention moderators: set --discord-moderator-mention-role-id.");
+            return None;
+        };
+        Some(RoleId::new(id))
+    }
+}
 
 static DISCORD_CONFIG: OnceLock<DiscordConfig> = OnceLock::new();
 
@@ -60,11 +71,11 @@ fn store_config(
 }
 
 pub struct Discord {
-    config: SharedDiscordConfig,
+    config: &'static DiscordConfig,
     event_publisher: EventPublisher<GameEvent>,
 }
 
-pub fn initialize_discord_system(config: DiscordConfig) -> SharedDiscordConfig {
+pub fn initialize_discord_system(config: DiscordConfig) -> &'static DiscordConfig {
     let shared_config = match store_config(&DISCORD_CONFIG, config) {
         Ok(config) => config,
         Err(config) => {
@@ -102,8 +113,7 @@ pub fn initialize_discord_system(config: DiscordConfig) -> SharedDiscordConfig {
             }
         };
 
-        let outbox = DiscordOutbox::new(client.http.clone(), shared_config);
-        register_discord_subscribers(shared_config, outbox).await;
+        register_discord_subscribers(shared_config, client.http.clone()).await;
 
         if let Err(e) = client.start().await {
             swarn!("Discord bot error: {}", e);
@@ -113,12 +123,13 @@ pub fn initialize_discord_system(config: DiscordConfig) -> SharedDiscordConfig {
     shared_config
 }
 
-async fn register_discord_subscribers(config: SharedDiscordConfig, outbox: DiscordOutbox) {
+async fn register_discord_subscribers(config: &DiscordConfig, http: std::sync::Arc<serenity::all::Http>) {
+    let mut outbox = outbound::outboxes(http);
     let game = &EVENT_SYSTEM.game_event_bus;
     let messages = &EVENT_SYSTEM.message_broadcast_event_bus;
 
     if let Some(channel) = config.general_chat_channel_id {
-        let chat = DiscordChat { channel, outbox: outbox.clone() };
+        let chat = DiscordChat(outbox(channel));
         game.subscribe(chat.clone()).await;
         messages.subscribe(chat.clone()).await;
         EVENT_SYSTEM.command_subscriber.set_discord_connection(chat);
@@ -126,8 +137,12 @@ async fn register_discord_subscribers(config: SharedDiscordConfig, outbox: Disco
         swarn!("Discord chat relay disabled: no general chat channel configured.");
     }
 
-    if config.admin_notification_channel_id.is_some() {
-        let alerts = AdminAlertModule::new(outbox.clone(), config, &EVENT_SYSTEM.game_event_publisher);
+    if let Some(channel) = config.admin_notification_channel_id {
+        let alerts = AdminAlertModule {
+            outbox: outbox(channel),
+            mention: config.admin_mention(),
+            events: EVENT_SYSTEM.game_event_publisher.clone(),
+        };
         if game.subscribe(alerts.clone()).await {
             EVENT_SYSTEM.command_subscriber.register(alerts);
         }
@@ -135,18 +150,17 @@ async fn register_discord_subscribers(config: SharedDiscordConfig, outbox: Disco
         swarn!("Discord admin alert subscriber not registered because admin notification channel is not configured.");
     }
 
-    if config.dashboard_channel_id.is_some() {
-        game.subscribe(DashboardSubscriber::new(outbox.clone(), config)).await;
+    if let Some(channel) = config.dashboard_channel_id {
+        game.subscribe(DashboardSubscriber::new(outbox(channel))).await;
     } else {
         swarn!("Discord dashboard subscriber not registered because dashboard channel is not configured.");
     }
 
-    if config.event_log_channel_id.is_some() {
-        game.subscribe(EventLogSubscriber::new(outbox, config)).await;
+    if let Some(channel) = config.event_log_channel_id {
+        game.subscribe(EventLogSubscriber(outbox(channel))).await;
     } else {
         swarn!("Discord event log subscriber not registered because event log channel is not configured.");
     }
-
 }
 
 #[async_trait::async_trait]
@@ -209,6 +223,17 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn only_subscribers_in_the_same_channel_share_an_outbox() {
+        let http = HttpBuilder::new("unused").build();
+        let mut outbox = outbound::outboxes(std::sync::Arc::new(http));
+        let chat = outbox(ChannelId::new(1));
+        let logs = outbox(ChannelId::new(2));
+        let alerts = outbox(ChannelId::new(1));
+        assert!(std::sync::Arc::ptr_eq(&chat, &alerts));
+        assert!(!std::sync::Arc::ptr_eq(&chat, &logs));
+    }
+
+    #[tokio::test]
     async fn stalled_http_request_times_out_without_waiting_five_minutes() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -236,16 +261,7 @@ mod tests {
     }
 
     fn config(token: &str) -> DiscordConfig {
-        DiscordConfig {
-            bot_token: token.into(),
-            moderator_mention_role_id: Some(7),
-            role_map: vec![],
-            dashboard_channel_id: Some(ChannelId::new(10)),
-            general_chat_channel_id: Some(ChannelId::new(11)),
-            admin_notification_channel_id: Some(ChannelId::new(12)),
-            event_log_channel_id: Some(ChannelId::new(13)),
-            mention_on_admin: true,
-        }
+        DiscordConfig { bot_token: token.into(), ..Default::default() }
     }
 
     #[test]

@@ -2,7 +2,7 @@ use serenity::all::UserId;
 use unchained_log4rs::sinfo;
 use UnchainedPlugin::unchained::features::discord::DiscordConfig;
 use UnchainedPlugin::unchained::events::combat::{CombatActor, DamageSource};
-use UnchainedPlugin::unchained::events::models::{GameChatMessage, Join, Kill, GameEvent, ChatSource, NativeChat, CommandActor, CommandSource, Damage};
+use UnchainedPlugin::unchained::events::models::{GameChatMessage, Join, Kill, GameEvent, ChatSource, CommandActor, CommandSource, Damage};
 use UnchainedPlugin::unchained::tools::command_parser::parse_command;
 use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
 use UnchainedPlugin::unchained::features::events::EVENT_SYSTEM;
@@ -16,13 +16,11 @@ fn main() {
     
     let config = DiscordConfig {
         bot_token: "YOUR_TOKEN_HERE".to_string(),
-        moderator_mention_role_id: None,
-        role_map: vec![],
         dashboard_channel_id: Some(serenity::all::ChannelId::new(1)),
         general_chat_channel_id: Some(serenity::all::ChannelId::new(1)),
         admin_notification_channel_id: Some(serenity::all::ChannelId::new(1)),
         event_log_channel_id: Some(serenity::all::ChannelId::new(1)),
-        mention_on_admin: true,
+        ..Default::default()
     };
 
     let config = initialize_discord_system(config);
@@ -67,10 +65,10 @@ fn main() {
             ["chat", ..] => {
                 let msg = parts[1..].join(" ");
                 EVENT_SYSTEM.game_event_publisher.publish(GameEvent::GameChatMessageEvent(GameChatMessage {
-                    chat_source: ChatSource::Native(NativeChat::Player {
+                    chat_source: ChatSource::Player {
                         channel: EChatType::Admin,
                         faction: None,
-                    }),
+                    },
                     sender: "MockPlayer".to_string(), 
                     message: msg,
                 }));

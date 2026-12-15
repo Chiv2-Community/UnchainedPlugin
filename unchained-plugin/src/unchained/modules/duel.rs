@@ -100,10 +100,6 @@ impl DuelManagerSubscriber {
 
 #[async_trait]
 impl Subscriber<GameEvent> for DuelManagerSubscriber {
-    fn identifier(&self) -> &'static str {
-        "DuelManagerSubscriber"
-    }
-
     async fn on_event(&mut self, event: &GameEvent) {
         match event {
             GameEvent::DuelStartEvent(e) => {

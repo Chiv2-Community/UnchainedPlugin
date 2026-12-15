@@ -1,5 +1,4 @@
 use std::sync::Mutex;
-#[allow(unused_imports)]
 use widestring::U16CString;
 use crate::unchained::features::Mod;
 use unchained_sdk::Chivalry2::TBL::{UTBLSystemLibrary, EChatType::EChatType};
@@ -21,93 +20,12 @@ use unchained_sdk::Chivalry2::Engine::TArray;
 use unchained_sdk::Chivalry2::Engine::UClass;
 use unchained_sdk::Chivalry2::Engine::UObject;
 use unchained_sdk::Chivalry2::Engine::UGameplayStatics;
-#[allow(unused_imports)]
-use serde::Serialize;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
 use std::collections::{HashMap, HashSet};
 use unchained_sdk::Chivalry2::Engine::ESpawnActorCollisionHandlingMethod::*;
-
-
-
-// CREATE_COMMAND!(
-//     "spawnmod",
-//     [], 
-//     "writes mods to json", 
-//     {},
-//     false,
-//     |args| {
-//         if args.is_empty() {
-//             serror!("No path provided!");
-//             return;
-//         }
-        
-
-
-//         let mm_lock = || globals().mod_manager.lock().unwrap();
-        
-//         if let Some(mm) = mm_lock().as_ref() {
-//             let mod_map = mm.get_available();
-//             let mut mods: Vec<&Mod> = mod_map.values().collect();
-//             mods.sort_by(|a, b| a.name.cmp(&b.name));
-//             unsafe {
-//                 // let obj = UObject::get_uobject_from_path(args.first().unwrap(), false);
-//                 let id = args.first().unwrap().parse::<usize>().expect("Not a valid number");
-//                 if id > mods.len() {
-//                     sinfo!("{:#?}", mods);
-//                     serror!("Invalid id {}", id);
-//                     return;
-//                 }
-//                 let cur_mod = mods.get(id).expect("Not a valid mod");
-//                 sinfo!("Spawning {} {}", id, cur_mod.name);
-//                 let obj = UObject::get_uobject_from_path(cur_mod.object_path.as_str(), false);
-//                 if !obj.is_null() {
-//                     let mod_class = (&*obj).uobject_base_utility.uobject_base.class_private;
-//                     mm.spawn_mod_actor(obj as *mut UClass);
-//                 }
-//                 else { serror!("Could not load from path") }
-//             }
-//             // let _ = mm.update_save_game();
-//         }
-//     }
-// );
-
-// CREATE_COMMAND!(
-//     "listmods",
-//     ["mods", "lsmods"], 
-//     "Scans and lists all available and active mods", 
-//     {},
-//     false,
-//     |args| {
-//         use crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread;
-//         let mm_lock = || globals().mod_manager.lock().unwrap();
-
-//         if mm_lock().as_ref().is_some_and(|mm| mm.get_available().is_empty()) {
-//             let (tx, rx) = mpsc::channel();
-            
-//             run_on_game_thread(move || {
-//                 if let Some(mm) = mm_lock().as_ref() {
-//                     sinfo!("Starting scan!");
-//                     mm.scan_asset_registry();
-//                     let _ = tx.send(());
-//                 }
-//                 sinfo!("Ended scan!");
-//             }); 
-            
-//             let _ = rx.recv();
-//         } else {
-//             if let Some(mm) = mm_lock().as_ref() {
-//                 let _ = mm.scan_active_mod_actors();
-//             }
-//         }
-
-//         if let Some(mm) = mm_lock().as_ref() {
-//             mm.dump_to_console();
-//         }     
-//     }
-// );
 
 #[derive(Debug)]
 pub struct ModManager {

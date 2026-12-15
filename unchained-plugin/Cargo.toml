@@ -58,7 +58,7 @@ cli_commands = [] # process commands from plugin windows
 rcon_commands = [] # process commands from rcon
 server_registration = ["unchained-sdk/server_registration", "a2s", "backon"] # register server with backend
 mod_management = [] # info about mod markers and actors
-discord_integration = [ "crossbeam-channel", "serenity", "discord-http" ]
+discord_integration = ["serenity", "discord-http"]
 move-autonomous-desync = ["unchained-sdk/move-autonomous-desync"]
 loading_screen_texture_fallback = [] # GetDataForMap: if no config is injected/found, patch only the texture FName
 
@@ -136,9 +136,7 @@ tokio-util = { workspace = true }
 serenity = { workspace = true, optional = true }
 discord-http = { workspace = true, optional = true }
 shlex = { workspace = true }
-crossbeam-channel = { workspace = true, optional = true }
 rand = { workspace = true }
-censor = { workspace = true }
 crc32c = { workspace = true }
 strum = { workspace = true }
 emojis = { workspace = true }

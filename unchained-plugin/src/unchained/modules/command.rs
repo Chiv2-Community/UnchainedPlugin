@@ -122,10 +122,6 @@ impl CommandSubscriber {
 
 #[async_trait]
 impl Subscriber<GameEvent> for CommandSubscriber {
-    fn identifier(&self) -> &'static str {
-        "CommandSubscriber"
-    }
-
     async fn on_event(&mut self, event: &GameEvent) {
         let GameEvent::CommandRequestEvent(req) = event else { return };
         if req.name == "help" {
