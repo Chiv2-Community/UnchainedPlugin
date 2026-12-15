@@ -22,7 +22,7 @@ pub(crate) fn try_forward_console(line: &str) -> bool {
     else {
         return false;
     };
-    if !d.sources.console || !valid_rpc_line(line) {
+    if !d.sources.contains(&CommandSource::ClientConsole) || !valid_rpc_line(line) {
         swarn!("Command cannot be sent from the client console");
         return true;
     }
@@ -61,11 +61,11 @@ unsafe fn authorize(
     permission: RequiredPermission,
 ) -> Result<std::any::TypeId, &'static str> {
     let declaration = permission.declaration.ok_or("No plugin role declaration")?;
-    if (declaration.args)() != (expected.args)() {
+    if declaration.command_type != expected.command_type {
         return Err("Server role lookup selected a different command");
     }
     unsafe { permission.authorize(controller, line, source) }?;
-    Ok((declaration.args)())
+    Ok(declaration.command_type)
 }
 
 fn player_event(mut request: CommandRequest, verdict: Result<std::any::TypeId, &'static str>) -> GameEvent {

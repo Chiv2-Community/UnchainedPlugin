@@ -170,7 +170,7 @@ impl RequiredPermission {
             if cli_args().no_validate_players {
                 return Err("Player validation is disabled");
             }
-            if !d.sources.accepts(source) {
+            if !d.sources.contains(source) {
                 return Err("Command is unavailable from this source");
             }
         }
@@ -184,18 +184,12 @@ impl RequiredPermission {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unchained::commands::CommandSources;
     use std::any::TypeId;
 
     static OVERRIDE: CommandDeclaration = CommandDeclaration {
         name: || "JOIN".into(),
-        args: TypeId::of::<()>,
-        sources: CommandSources {
-            console: true,
-            server_console: true,
-            chat: false,
-            discord: false,
-        },
+        command_type: TypeId::of::<()>(),
+        sources: &[CommandSource::ServerConsole, CommandSource::ClientConsole],
         rpc: Some(RpcRole::Required("referee")),
     };
 

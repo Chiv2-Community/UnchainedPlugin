@@ -69,7 +69,7 @@ pub(crate) fn dispatch_console_line(line: &str, input: ConsoleInput) -> Option<&
     }
     let (source, actor) = CommandActor::console(is_server);
     let registered = |name: &str| EVENT_SYSTEM.command_subscriber.declaration(name)
-        .is_some_and(|d| d.sources.accepts(&source) && input.allows(name, d));
+        .is_some_and(|d| d.sources.contains(&source) && input.allows(name, d));
     match route_console_line(line, is_server, registered) {
         ConsoleRoute::Ignore => None,
         ConsoleRoute::Native => Some(line),
