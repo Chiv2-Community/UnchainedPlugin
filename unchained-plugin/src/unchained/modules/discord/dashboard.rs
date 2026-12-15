@@ -1,7 +1,6 @@
 use crate::unchained::events::bus::Subscriber;
 use crate::unchained::events::models::GameEvent;
-#[cfg(feature = "server_registration")]
-use crate::unchained::features::server_browser::server_metadata::ServerStatus;
+use serenity::all::CreateEmbed;
 use crate::unchained::features::discord::outbound::DiscordOutbox;
 use std::sync::Arc;
 use async_trait::async_trait;
@@ -11,14 +10,10 @@ pub struct DashboardSubscriber {
     player_count: u32,
     max_players: u32,
     current_map: String,
-    server_name: String,
+    header: CreateEmbed,
     last_update: Instant,
-
-    outbox: Arc<DiscordOutbox>,
     needs_refresh: bool,
-
-    #[cfg(feature = "server_registration")]
-    status: Option<ServerStatus>,
+    outbox: Arc<DiscordOutbox>,
 }
 
 impl DashboardSubscriber {
@@ -27,50 +22,11 @@ impl DashboardSubscriber {
             player_count: 0,
             max_players: 0,
             current_map: "Loading...".to_string(),
-            server_name: "Unchained Server".to_string(),
+            header: CreateEmbed::new().title("🛡️ Unchained Server"),
             last_update: Instant::now(),
             outbox,
             needs_refresh: true,
-            #[cfg(feature = "server_registration")]
-            status: None,
         }
-    }
-
-    fn build_embed(&self) -> serenity::all::CreateEmbed {
-        let embed = serenity::all::CreateEmbed::new()
-            .title(format!("🛡️ {}", self.server_name))
-            .color(0x2B2D31)
-            .field("Map", &self.current_map, true)
-            .field(
-                "Players",
-                format!("{}/{}", self.player_count, self.max_players),
-                true,
-            )
-            .footer(serenity::all::CreateEmbedFooter::new(format!(
-                "Last updated: {:?}",
-                self.last_update.elapsed()
-            )));
-
-        #[cfg(feature = "server_registration")]
-        let embed = if let Some(status) = &self.status {
-            let embed = embed.description(&status.description);
-
-            let active_mods = if status.active_mods.is_empty() {
-                "None".to_string()
-            } else {
-                status
-                    .active_mods
-                    .iter()
-                    .map(|m| format!("{} *({})*", m.name, m.version))
-                    .collect::<Vec<_>>()
-                    .join("\n- ")
-            };
-            embed.field("Active Mods", active_mods, false)
-        } else {
-            embed
-        };
-
-        embed
     }
 }
 
@@ -78,29 +34,29 @@ impl DashboardSubscriber {
 impl Subscriber<GameEvent> for DashboardSubscriber {
     async fn on_event(&mut self, event: &GameEvent) {
         match event {
-            GameEvent::JoinEvent(_) => {
-                self.player_count += 1;
-                self.needs_refresh = true;
-            }
-            GameEvent::LeaveEvent(_) => {
-                self.player_count = self.player_count.saturating_sub(1);
-                self.needs_refresh = true;
-            }
+            GameEvent::JoinEvent(_) => self.player_count += 1,
+            GameEvent::LeaveEvent(_) => self.player_count = self.player_count.saturating_sub(1),
+            GameEvent::MapChangeEvent(url) => self.current_map.clone_from(url),
             #[cfg(feature = "server_registration")]
-            GameEvent::ServerStatusEvent(new_status) => {
-                self.status = Some(new_status.clone());
-                self.player_count = new_status.player_count as u32;
-                self.max_players = new_status.max_players as u32;
-                self.current_map = new_status.current_map.clone();
-                self.server_name = new_status.name.clone();
-                self.needs_refresh = true;
+            GameEvent::ServerStatusEvent(status) => {
+                self.player_count = status.player_count.max(0) as u32;
+                self.max_players = status.max_players.max(0) as u32;
+                self.current_map.clone_from(&status.current_map);
+                let mods = if status.active_mods.is_empty() {
+                    "None".into()
+                } else {
+                    status.active_mods.iter()
+                        .map(|m| format!("{} *({})*", m.name, m.version))
+                        .collect::<Vec<_>>().join("\n- ")
+                };
+                self.header = CreateEmbed::new()
+                    .title(format!("🛡️ {}", status.name))
+                    .description(&status.description)
+                    .field("Active Mods", mods, false);
             }
-            GameEvent::MapChangeEvent(url) => {
-                self.current_map.clone_from(url);
-                self.needs_refresh = true;
-            }
-            _ => {}
+            _ => return,
         }
+        self.needs_refresh = true;
     }
 
     async fn on_tick(&mut self) {
@@ -108,7 +64,10 @@ impl Subscriber<GameEvent> for DashboardSubscriber {
             return;
         }
 
-        self.outbox.dashboard(self.build_embed());
+        self.outbox.dashboard(self.header.clone()
+            .color(0x2B2D31)
+            .field("Map", &self.current_map, true)
+            .field("Players", format!("{}/{}", self.player_count, self.max_players), true));
 
         self.last_update = Instant::now();
         self.needs_refresh = false;
