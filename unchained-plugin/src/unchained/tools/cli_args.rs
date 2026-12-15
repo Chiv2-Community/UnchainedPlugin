@@ -1,9 +1,19 @@
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use censor::Censor;
 use clap::{CommandFactory, Parser};
 use serde::Serialize;
 
 pub type IniMap = HashMap<String, HashMap<String, HashMap<String, String>>>;
+
+fn parse_discord_role(value: &str) -> Result<(NonZeroU64, String), &'static str> {
+    let (id, role) = value.split_once(':').ok_or("expected DISCORD_ROLE_ID:GAME_ROLE")?;
+    let id = id.parse().map_err(|_| "expected a nonzero Discord role ID")?;
+    if role.trim().is_empty() || role.contains('\0') {
+        return Err("expected a nonempty game role without NUL characters");
+    }
+    Ok((id, role.to_owned()))
+}
 
 #[derive(clap::ValueEnum, Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -152,8 +162,13 @@ pub struct CLIArgs {
     #[arg(long = "discord-event-log-channel-id")]
     pub discord_event_log_channel_id: Option<u64>,
 
+    /// Discord role to mention for admin alerts. Grants no command access.
     #[arg(long = "discord-admin-role-id")]
     pub discord_admin_role_id: Option<u64>,
+
+    /// Grant a game role to members of a Discord role. Repeat for each mapping.
+    #[arg(long, value_name = "DISCORD_ROLE_ID:GAME_ROLE", value_parser = parse_discord_role)]
+    pub discord_role_map: Vec<(NonZeroU64, String)>,
 
     // #[cfg(feature="discord_integration_old")]
     #[arg(long = "discord-bot-token")]
@@ -220,7 +235,7 @@ impl std::fmt::Debug for CLIArgs {
             local_ip, server_password, platform, saved_dir_suffix, log4rs_yaml, attach_stdio, force_colored_stdout, no_spawn_console,
             game_server_ping_port, game_server_query_port, game_port, mod_map_batch, mod_asset_registry_only,
             discord_admin_channel_id, discord_general_channel_id, discord_dashboard_channel_id,
-            discord_event_log_channel_id, discord_admin_role_id, discord_bot_token,
+            discord_event_log_channel_id, discord_admin_role_id, discord_role_map, discord_bot_token,
             discord_mention_admins, censor_mode, motd, extra_args, local_ip_explicit, use_ipv6,
         } = self;
         let mut debug = f.debug_struct("CLIArgs");
@@ -265,6 +280,7 @@ impl std::fmt::Debug for CLIArgs {
             .field("discord_dashboard_channel_id", discord_dashboard_channel_id)
             .field("discord_event_log_channel_id", discord_event_log_channel_id)
             .field("discord_admin_role_id", discord_admin_role_id)
+            .field("discord_role_map", discord_role_map)
             .field("discord_bot_token", &discord_bot_token.as_ref().map(|_| "[REDACTED]"))
             .field("discord_mention_admins", discord_mention_admins)
             .field("censor_mode", censor_mode)
@@ -389,6 +405,18 @@ fn normalize_and_filter_args<I: IntoIterator<Item = String>>(args: I) -> Vec<Str
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discord_role_map_accepts_repeated_mappings_and_rejects_invalid_entries() {
+        use super::*;
+        let raw = ["app", "-discord-role-map=7:referee", "--discord-role-map", "7:scorekeeper"];
+        let cli = CLIArgs::try_parse_from(normalize_and_filter_args(raw.map(String::from))).unwrap();
+        let id = NonZeroU64::new(7).unwrap();
+        assert_eq!(cli.discord_role_map, [(id, "referee".into()), (id, "scorekeeper".into())]);
+        for invalid in ["7", "0:admin", "name:admin", "7:", "7:  "] {
+            assert!(CLIArgs::try_parse_from(["app", "--discord-role-map", invalid]).is_err());
+        }
+    }
+
     #[test]
     fn accepts_retired_launcher_banlist_flag() {
         use clap::Parser;
