@@ -11,7 +11,7 @@
 //! # Adding New Commands
 //!
 //! To add a new command to the project:
-//! 1. Define a struct for your command arguments and derive [`clap::Parser`] and [`clap::CommandFactory`].
+//! 1. Put `#[game_command(input(...))]` above `#[derive(clap::Parser)]` on the argument struct.
 //! 2. Define a struct for your command and implement `Command<MyCommandArgs>` for it.
 //! 3. Register your command in the appropriate place:
 //!    - **Always active**: Register in `src/features/events.rs` within `initialize_subscribers`.
@@ -23,16 +23,18 @@
 //! The `CommandSubscriber` is initialized in `src/features/events.rs` and subscribed to the
 //! central game event bus to listen for [`CommandRequest`](crate::unchained::events::models::CommandRequest) events.
 use std::marker::PhantomData;
+use std::sync::Mutex;
 use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
 use crate::unchained::events::models::{CommandRequest, CommandSource, GameEvent, PermissionFlags};
 
 pub type CommandResult = anyhow::Result<()>;
 
-// Preserve the existing public console API for callers outside the plugin.
-pub use crate::unchained::features::console_input::{route_console_line, ConsoleRoute, NATIVE_COMMAND_QUEUE};
+pub use crate::unchained::features::console_input::{route_console_line, ConsoleRoute};
 #[cfg(feature = "cli_commands")]
 pub use crate::unchained::features::console_input::spawn_cli_handler;
+
+pub static NATIVE_COMMAND_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Routing metadata emitted by `#[game_command]`.
 #[derive(Debug)]
