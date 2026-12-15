@@ -18,7 +18,8 @@ pub struct CmdCommand;
 impl Command<CmdArgs> for CmdCommand {
     const GROUP: &'static str = "Administration";
 
-    async fn execute(&self, args: CmdArgs, _command: &CommandRequest) {
+    async fn execute(&self, args: CmdArgs, _command: &CommandRequest) -> Result<(), String> {
         NATIVE_COMMAND_QUEUE.lock().unwrap().push(args.command.join(" "));
+        Ok(())
     }
 }

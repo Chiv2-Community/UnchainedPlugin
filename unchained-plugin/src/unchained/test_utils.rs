@@ -10,8 +10,8 @@ use crate::unchained::events::models::{
 use crate::unchained::events::broadcast::BroadcastMessage;
 use crate::unchained::events::bus::EventPublisher;
 
+#[unchained_plugin_proc_macros::game_command(input(any), name = "test", about = "A test command using clap")]
 #[derive(Parser, Debug, Clone)]
-#[command(name = "test", about = "A test command using clap")]
 pub struct TestArgs {
     /// A test argument (positional)
     pub message: String,
@@ -23,7 +23,7 @@ pub struct TestCommand;
 
 #[async_trait]
 impl Command<TestArgs> for TestCommand {
-    async fn execute(&self, _args: TestArgs, _command: &CommandRequest) {}
+    async fn execute(&self, _args: TestArgs, _command: &CommandRequest) -> Result<(), String> { Ok(()) }
 }
 
 pub fn mock_actor(name: &str) -> CommandActor {

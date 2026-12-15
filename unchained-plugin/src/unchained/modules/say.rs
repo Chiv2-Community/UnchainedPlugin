@@ -27,13 +27,14 @@ impl SayCommand {
 impl Command<SayArgs> for SayCommand {
     const GROUP: &'static str = "Administration";
 
-    async fn execute(&self, args: SayArgs, command: &CommandRequest) {
+    async fn execute(&self, args: SayArgs, command: &CommandRequest) -> Result<(), String> {
         let message = args.message.join(" ");
         let mut broadcast = BroadcastMessage::from(message);
         if command.source == CommandSource::ServerConsole {
             broadcast = broadcast.title("Server Console").color(0x00FFFF);
         }
         self.broadcaster.publish(broadcast);
+        Ok(())
     }
 }
 
@@ -51,7 +52,7 @@ mod tests {
         let command = SayCommand::new(Box::leak(Box::new(EventPublisher::new(sender))));
         let mut request = mock_command_request(mock_actor("Admin"), "say", vec![]);
         request.source = source;
-        command.execute(SayArgs { message: vec!["<hello>".into(), "**world**".into()] }, &request).await;
+        command.execute(SayArgs { message: vec!["<hello>".into(), "**world**".into()] }, &request).await.unwrap();
         let broadcast = receiver.try_recv().unwrap();
         assert_eq!(broadcast.title.as_ref().map(|title| title.to_plain_text()), title.map(str::to_owned));
         assert_eq!(broadcast.color, color);

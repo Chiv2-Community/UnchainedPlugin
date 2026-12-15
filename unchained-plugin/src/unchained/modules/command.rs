@@ -1,20 +1,24 @@
 //! Dispatch [commands](crate::unchained::commands) and publish their outcomes on the game event bus.
-use crate::unchained::commands::{Command, CommandDeclaration, CommandHandler, ErasedCommand, RpcRole};
+use crate::unchained::commands::{Command, CommandArgs, CommandDeclaration, CommandError, CommandHandler, ErasedCommand, RpcRole};
 use crate::unchained::events::broadcast::BroadcastMessage;
 use crate::unchained::events::bus::{EventPublisher, Subscriber};
 use crate::unchained::events::models::{
-    ActorIdentity, CommandRejected, CommandRequest, CommandSource, GameEvent,
+    ActorIdentity, CommandFailed, CommandRejected, CommandRequest, CommandSource, GameEvent,
 };
 use async_trait::async_trait;
-use clap::Parser;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::collections::{BTreeMap, BTreeSet};
 use crate::unchained::features::discord::{outbound::DiscordOutbox, SharedDiscordConfig};
 
+type Handlers = BTreeMap<String, Arc<dyn ErasedCommand>>;
+
+#[derive(Clone)]
 pub struct CommandSubscriber {
-    commands: BTreeMap<String, Box<dyn ErasedCommand>>,
+    // Native hooks look up commands synchronously. Never hold this lock across an await.
+    commands: Arc<RwLock<Handlers>>,
     broadcaster: EventPublisher<BroadcastMessage>,
     game_event_publisher: EventPublisher<GameEvent>,
-    discord: Option<(SharedDiscordConfig, DiscordOutbox)>,
+    discord: Arc<OnceLock<(SharedDiscordConfig, DiscordOutbox)>>,
 }
 
 impl CommandSubscriber {
@@ -23,28 +27,33 @@ impl CommandSubscriber {
         game_event_publisher: &EventPublisher<GameEvent>,
     ) -> Self {
         Self {
-            commands: BTreeMap::new(),
+            commands: Arc::default(),
             broadcaster: broadcaster.clone(),
             game_event_publisher: game_event_publisher.clone(),
-            discord: None,
+            discord: Arc::default(),
         }
     }
 
-    pub fn set_discord_connection(&mut self, config: SharedDiscordConfig, outbox: DiscordOutbox) {
-        self.discord = Some((config, outbox));
+    pub fn set_discord_connection(&self, config: SharedDiscordConfig, outbox: DiscordOutbox) {
+        let _ = self.discord.set((config, outbox));
     }
 
-    pub(crate) fn accepts(&self, name: &str, source: &CommandSource) -> bool {
-        self.commands.get(name).is_some_and(|command| command.sources().accepts(source))
+    pub(crate) fn declaration(&self, name: &str) -> Option<&'static CommandDeclaration> {
+        self.commands.read().unwrap().get(name).map(|command| command.declaration())
     }
 
-    pub fn register<T, Args>(&mut self, command: T)
+    pub fn register<T, Args>(&self, command: T)
     where
         T: Command<Args> + 'static,
-        Args: Parser + Send + Sync + 'static,
+        Args: CommandArgs,
     {
-        let name = Args::command().get_name().to_lowercase();
-        self.commands.insert(name, Box::new(CommandHandler::new(command)));
+        let name = (Args::DECLARATION.name)().to_lowercase();
+        let mut commands = self.commands.write().unwrap();
+        if commands.contains_key(&name) {
+            serror!("Duplicate command registration: {name}");
+            return;
+        }
+        commands.insert(name, Arc::new(CommandHandler::new(command)));
     }
 
     fn send_help(&self, source: CommandSource, show_all: bool) {
@@ -64,7 +73,7 @@ impl CommandSubscriber {
         let mut groups = BTreeMap::<_, Vec<String>>::new();
         let mut seen_sources = BTreeSet::new();
 
-        for command in self.commands.values() {
+        for command in self.commands.read().unwrap().values() {
             let sources = command.sources();
             if !show_all && !sources.accepts(&source) {
                 continue;
@@ -84,7 +93,7 @@ impl CommandSubscriber {
 
         match source {
             CommandSource::Discord => {
-                if let Some((config, outbox)) = &self.discord {
+                if let Some((config, outbox)) = self.discord.get() {
                     let mut embed = serenity::all::CreateEmbed::new()
                         .title(title)
                         .description(content)
@@ -119,10 +128,10 @@ impl CommandSubscriber {
         &self,
         command: &dyn ErasedCommand,
         req: &CommandRequest,
-    ) -> Result<(), String> {
+    ) -> Result<(), CommandError> {
         let executed_from_console = matches!(req.source, CommandSource::ServerConsole | CommandSource::ClientConsole);
         if !authorized_dispatch(command.declaration(), req) {
-            return Err("Command requires server authorization".into());
+            return Err(CommandError::Rejected("Command requires server authorization".into()));
         }
 
         let sources = command.sources();
@@ -132,12 +141,10 @@ impl CommandSubscriber {
             if !executed_from_console {
                 self.broadcaster.publish(format!("Error: {rejection_reason}").into());
             }
-            return Err(rejection_reason);
+            return Err(CommandError::Rejected(rejection_reason));
         }
 
-        command.execute(req).await.inspect_err(|error| {
-            swarn!("Failed to parse command arguments for {}: {}", req.name, error);
-        })?;
+        command.execute(req).await?;
         if !executed_from_console {
             sinfo!(
                 "User '{}' executed command '{} {}'",
@@ -164,37 +171,45 @@ impl Subscriber<GameEvent> for CommandSubscriber {
             return;
         }
 
-        let result = if let Some(command) = self.commands.get(&req.name) {
+        let handler = self.commands.read().unwrap().get(&req.name).cloned();
+        let result = if let Some(command) = handler {
             self.handle_command(command.as_ref(), req).await
         } else {
             self.broadcaster.publish(format!(
                 "User '{}' attempted to execute non-existent command '{}'.",
                 req.actor.display_name, req.name
             ).into());
-            Err(format!("Command '{}' does not exist", req.name))
+            Err(CommandError::Rejected(format!("Command '{}' does not exist", req.name)))
         };
         self.game_event_publisher.publish(match result {
             Ok(()) => GameEvent::CommandExecutedEvent(req.clone()),
-            Err(rejection_reason) => GameEvent::CommandRejectedEvent(CommandRejected {
-                request: req.clone(),
-                rejection_reason,
-            }),
+            Err(CommandError::Rejected(rejection_reason)) => {
+                swarn!("Command '{}' rejected: {}", req.name, rejection_reason);
+                GameEvent::CommandRejectedEvent(CommandRejected { request: req.clone(), rejection_reason })
+            }
+            Err(CommandError::Failed(error)) => {
+                serror!("Command '{}' failed: {}", req.name, error);
+                if req.source == CommandSource::GameChat {
+                    crate::unchained::features::native_chat::send_ingame_message(error.clone(), None);
+                }
+                GameEvent::CommandFailedEvent(CommandFailed { request: req.clone(), error })
+            }
         });
     }
 
     async fn on_tick(&mut self) {
-        for command in self.commands.values() {
+        let commands: Vec<_> = self.commands.read().unwrap().values().cloned().collect();
+        for command in commands {
             command.on_tick().await;
         }
     }
 }
 
-fn authorized_dispatch(declaration: Option<&CommandDeclaration>, req: &CommandRequest) -> bool {
-    let rpc = declaration.filter(|d| d.rpc.is_some());
+fn authorized_dispatch(d: &CommandDeclaration, req: &CommandRequest) -> bool {
     if let ActorIdentity::AuthorizedRpcPlayer { command_type, .. } = &req.actor.identity {
-        return rpc.is_some_and(|d| (d.args)() == *command_type);
+        return d.rpc.is_some() && (d.args)() == *command_type;
     }
-    let Some(d) = rpc else { return true };
+    if d.rpc.is_none() { return true; }
     match (&req.source, &req.actor.identity) {
         (CommandSource::ServerConsole, ActorIdentity::ServerConsole) => true,
         (CommandSource::Discord, ActorIdentity::DiscordUser { roles, .. }) => {
@@ -207,6 +222,8 @@ fn authorized_dispatch(declaration: Option<&CommandDeclaration>, req: &CommandRe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
+    use crate::unchained::commands::CommandResult;
     use crate::unchained::test_utils::{
         mock_actor, mock_command_request, TestArgs, TestCommand,
     };
@@ -258,8 +275,9 @@ mod tests {
 
     #[async_trait]
     impl Command<SetBoolArgs> for SetBoolCommand {
-        async fn execute(&self, _args: SetBoolArgs, _command: &CommandRequest) {
+        async fn execute(&self, _args: SetBoolArgs, _command: &CommandRequest) -> CommandResult {
             self.executed.store(true, Ordering::SeqCst);
+            Ok(())
         }
     }
 
@@ -267,7 +285,7 @@ mod tests {
     fn game_info_derives_admin_and_host_console_requirements() {
         use crate::unchained::modules::game_info::GameInfoCommand;
         let handler = CommandHandler::new(GameInfoCommand);
-        assert_eq!(handler.declaration().unwrap().rpc, Some(RpcRole::Required("admin")));
+        assert_eq!(handler.declaration().rpc, Some(RpcRole::Required("admin")));
         assert!(handler.sources().accepts(&CommandSource::ServerConsole));
         assert!(!handler.sources().accepts(&CommandSource::ClientConsole));
         assert!(!handler.sources().accepts(&CommandSource::GameChat));
@@ -286,9 +304,10 @@ mod tests {
         struct RpcTest(Arc<AtomicBool>);
         #[async_trait]
         impl Command<RpcArgs> for RpcTest {
-            async fn execute(&self, args: RpcArgs, _: &CommandRequest) {
+            async fn execute(&self, args: RpcArgs, _: &CommandRequest) -> CommandResult {
                 assert_eq!(args.message, "two words");
                 self.0.store(true, Ordering::SeqCst);
+                Ok(())
             }
         }
 
@@ -309,23 +328,22 @@ mod tests {
 
     #[tokio::test]
     async fn shared_subscriber_dispatches_registered_command() {
-        let (mut subscriber, _, mut events) = subscriber();
+        let (subscriber, _, mut events) = subscriber();
         let setbool_executed = Arc::new(AtomicBool::new(false));
+        let mut listener = subscriber.clone();
         subscriber.register(SetBoolCommand {
             executed: setbool_executed.clone(),
         });
-        assert!(subscriber.accepts("setbool", &CommandSource::ServerConsole));
-        assert!(subscriber.accepts("setbool", &CommandSource::ClientConsole));
-        assert!(subscriber.accepts("setbool", &CommandSource::GameChat));
-        assert!(!subscriber.accepts("setbool", &CommandSource::Discord));
-        assert!(!subscriber.accepts("unknown", &CommandSource::ServerConsole));
-        let mut subscriber: Box<dyn Subscriber<GameEvent>> =
-            Box::new(Arc::new(tokio::sync::Mutex::new(subscriber)));
-
+        let sources = subscriber.declaration("setbool").unwrap().sources;
+        assert!(sources.accepts(&CommandSource::ServerConsole));
+        assert!(sources.accepts(&CommandSource::ClientConsole));
+        assert!(sources.accepts(&CommandSource::GameChat));
+        assert!(!sources.accepts(&CommandSource::Discord));
+        assert!(subscriber.declaration("unknown").is_none());
         let actor = mock_actor("TestUser");
         let req = mock_command_request(actor, "setbool", vec![]);
         let event = GameEvent::CommandRequestEvent(req);
-        subscriber.on_event(&event).await;
+        listener.on_event(&event).await;
 
         assert!(setbool_executed.load(Ordering::SeqCst));
         assert!(matches!(events.try_recv(), Ok(GameEvent::CommandExecutedEvent(cmd)) if cmd.name == "setbool"));
@@ -334,8 +352,8 @@ mod tests {
 
     #[tokio::test]
     async fn shared_subscriber_forwards_ticks() {
+        #[unchained_plugin_proc_macros::game_command(input(any), name = "tick")]
         #[derive(Parser, Debug)]
-        #[command(name = "tick")]
         struct TickArgs {}
 
         struct TickCommand {
@@ -343,7 +361,7 @@ mod tests {
         }
         #[async_trait]
         impl Command<TickArgs> for TickCommand {
-            async fn execute(&self, _args: TickArgs, _command: &CommandRequest) {}
+            async fn execute(&self, _args: TickArgs, _command: &CommandRequest) -> CommandResult { Ok(()) }
             async fn on_tick(&self) {
                 self.ticked.store(true, Ordering::SeqCst);
             }
@@ -352,8 +370,6 @@ mod tests {
         let ticked = Arc::new(AtomicBool::new(false));
         let (mut subscriber, _, _) = subscriber();
         subscriber.register(TickCommand { ticked: ticked.clone() });
-        let mut subscriber: Box<dyn Subscriber<GameEvent>> =
-            Box::new(Arc::new(tokio::sync::Mutex::new(subscriber)));
 
         subscriber.on_tick().await;
         assert!(ticked.load(Ordering::SeqCst));
@@ -372,10 +388,10 @@ mod tests {
         req.actor.identity = discord(vec!["moderator".into()]);
         assert!(!authorized_dispatch(handler.declaration(), &req));
         req.actor.identity = discord(vec!["admin".into()]);
-        let declaration = handler.declaration().unwrap();
-        assert!(authorized_dispatch(Some(declaration), &req));
+        let declaration = handler.declaration();
+        assert!(authorized_dispatch(declaration, &req));
         let inherited = CommandDeclaration { rpc: Some(RpcRole::Inherit), ..*declaration };
-        assert!(!authorized_dispatch(Some(&inherited), &req));
+        assert!(!authorized_dispatch(&inherited, &req));
     }
 
     #[test_case::test_case(CommandSource::GameChat; "game_chat")]
@@ -387,7 +403,9 @@ mod tests {
         let command = CommandHandler::<ListModsCommand, ListModsArgs>::new(ListModsCommand);
         let mut request = mock_command_request(mock_actor("Console"), "mod-list", vec![]);
         request.source = source;
-        let reason = subscriber.handle_command(&command, &request).await.unwrap_err();
+        let Err(CommandError::Rejected(reason)) = subscriber.handle_command(&command, &request).await else {
+            panic!("expected source rejection");
+        };
         assert!(reason.contains("must be executed from ServerConsole"));
     }
 
@@ -402,7 +420,7 @@ mod tests {
         struct DiscordOnlyCommand;
         #[async_trait]
         impl Command<DiscordOnlyArgs> for DiscordOnlyCommand {
-            async fn execute(&self, _args: DiscordOnlyArgs, _command: &CommandRequest) {}
+            async fn execute(&self, _args: DiscordOnlyArgs, _command: &CommandRequest) -> CommandResult { Ok(()) }
         }
         let (mut subscriber, mut messages, _) = subscriber();
         subscriber.register(TestCommand);

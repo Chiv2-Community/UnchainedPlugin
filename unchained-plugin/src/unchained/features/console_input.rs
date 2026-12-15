@@ -1,15 +1,28 @@
-//! Route host and client stdin through the command bus or native console.
-#[cfg(all(feature = "cli_commands", feature = "server_registration"))]
+//! Route console input through the command bus or the native engine.
+#[cfg(feature = "server_registration")]
 use crate::unchained::features::console::try_forward_console;
 use crate::unchained::tools::command_parser::{parse_command, Command};
-#[cfg(feature = "cli_commands")]
 use crate::unchained::{
-    commands::NATIVE_COMMAND_QUEUE,
+    commands::{CommandDeclaration, NATIVE_COMMAND_QUEUE},
     events::models::{CommandActor, GameEvent},
     features::events::EVENT_SYSTEM,
 };
 
-/// Where one console (stdin) line goes.
+#[derive(Clone, Copy)]
+pub(crate) enum ConsoleInput {
+    Stdin,
+    Engine,
+    Rcon,
+}
+
+impl ConsoleInput {
+    fn allows(self, name: &str, declaration: &CommandDeclaration) -> bool {
+        // Engine calls lack a player identity. Loopback RCON historically grants only `say`.
+        declaration.rpc.is_none() || matches!(self, Self::Stdin) || (matches!(self, Self::Rcon) && name == "say")
+    }
+}
+
+/// Where one console line goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsoleRoute {
     /// Nothing to do (empty line, or a server line that cannot be tokenized).
@@ -39,32 +52,40 @@ pub fn route_console_line(line: &str, is_server: bool, is_plugin_command: impl F
 #[cfg(feature = "cli_commands")]
 pub fn spawn_cli_handler() {
     std::thread::spawn(|| {
-        let is_server = crate::cli_args().is_server();
-        let (source, actor) = CommandActor::console(is_server);
         for buffer in std::io::stdin().lines().map_while(Result::ok) {
-            let line = buffer.trim();
-            if !is_server && try_forward_console(line) {
-                continue;
-            }
-            let route = route_console_line(line, is_server, |name| {
-                EVENT_SYSTEM.command_subscriber.blocking_lock().accepts(name, &source)
-            });
-            match route {
-                ConsoleRoute::Ignore => {}
-                ConsoleRoute::Native(line) => NATIVE_COMMAND_QUEUE.lock().unwrap().push(line),
-                ConsoleRoute::Command(command) => {
-                    EVENT_SYSTEM
-                        .game_event_publisher
-                        .publish(GameEvent::CommandRequestEvent(command.into_request(actor.clone(), source.clone())));
-                }
-            }
+            submit_console_line(&buffer, ConsoleInput::Stdin);
         }
     });
 }
 
-#[cfg(all(feature = "cli_commands", not(feature = "server_registration")))]
+pub(crate) fn submit_console_line(line: &str, input: ConsoleInput) {
+    if let Some(native) = dispatch_console_line(line, input) {
+        NATIVE_COMMAND_QUEUE.lock().unwrap().push(native);
+    }
+}
+
+/// Return the native fallback to the caller: stdin queues it, the engine runs it directly.
+pub(crate) fn dispatch_console_line(line: &str, input: ConsoleInput) -> Option<String> {
+    let is_server = crate::cli_args().is_server();
+    let line = line.trim();
+    if !is_server && try_forward_console(line) {
+        return None;
+    }
+    let (source, actor) = CommandActor::console(is_server);
+    let registered = |name: &str| EVENT_SYSTEM.command_subscriber.declaration(name)
+        .is_some_and(|d| d.sources.accepts(&source) && input.allows(name, d));
+    match route_console_line(line, is_server, registered) {
+        ConsoleRoute::Ignore => None,
+        ConsoleRoute::Native(line) => Some(line),
+        ConsoleRoute::Command(command) => {
+            EVENT_SYSTEM.game_event_publisher.publish(GameEvent::CommandRequestEvent(command.into_request(actor, source)));
+            None
+        }
+    }
+}
+
+#[cfg(not(feature = "server_registration"))]
 fn try_forward_console(line: &str) -> bool {
-    use crate::unchained::commands::CommandDeclaration;
     use std::sync::LazyLock;
 
     // Remote handlers are declared in inventory but aren't registered on clients.
@@ -86,6 +107,20 @@ fn try_forward_console(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rcon_only_grants_say_among_privileged_commands() {
+        use crate::unchained::commands::CommandArgs;
+        use crate::unchained::modules::{cmd::CmdArgs, say::SayArgs};
+        assert!(ConsoleInput::Rcon.allows("say", &SayArgs::DECLARATION));
+        assert!(!ConsoleInput::Rcon.allows("cmd", &CmdArgs::DECLARATION));
+        assert!(!ConsoleInput::Engine.allows("cmd", &CmdArgs::DECLARATION));
+        assert!(ConsoleInput::Stdin.allows("cmd", &CmdArgs::DECLARATION));
+        assert_eq!(
+            route_console_line("SaY \"!cmd quit\"", true, |name| name == "say"),
+            command("say", &["!cmd quit"], "\"!cmd quit\"")
+        );
+    }
 
     fn command(name: &str, args: &[&str], raw_args: &str) -> ConsoleRoute {
         ConsoleRoute::Command(Command {

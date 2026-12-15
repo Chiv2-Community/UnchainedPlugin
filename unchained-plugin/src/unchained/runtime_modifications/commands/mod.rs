@@ -6,14 +6,15 @@ pub(crate) mod rpc;
 
 #[unchained_macros_core::bind_func_detour(TBLUtility::ExecuteConsoleCommand)]
 pub(crate) unsafe fn execute_console_command_detour(command: *const FString) {
-    #[cfg(feature = "server_registration")]
-    if !crate::cli_args().is_server() {
-        if let Some(line) = unsafe { command.as_ref() }.and_then(|s| s.copy_to_string().ok()) {
-            if crate::unchained::features::console::try_forward_console(&line) {
+    use crate::unchained::features::console_input::{dispatch_console_line, ConsoleInput};
+    let Some(text) = (unsafe { command.as_ref() }) else { return };
+    if crate::RuntimeStartup::native_ready() {
+        if let Ok(line) = text.copy_to_string() {
+            if dispatch_console_line(&line, ConsoleInput::Engine).is_none() {
                 return;
             }
         }
     }
-    sinfo!("Executing: {}", unsafe { &*command });
+    sinfo!("Executing: {}", text);
     unsafe { TBLUtility::ExecuteConsoleCommand(command) }
 }

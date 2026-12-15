@@ -112,6 +112,12 @@ impl EventLogSubscriber {
                 command_description(command),
                 0x2ECC71,
             ),
+            GameEvent::CommandFailedEvent(command) => (
+                "❌",
+                "Command Failed",
+                format!("{}\n**Error:** {}", command_description(&command.request), command.error),
+                0xE74C3C,
+            ),
             GameEvent::CommandRejectedEvent(command) => (
                 "⛔",
                 "Command Rejected",
@@ -223,7 +229,7 @@ mod tests {
 
     #[test]
     fn command_embeds_include_command_information() {
-        use crate::unchained::events::models::{CommandRejected, CommandSource};
+        use crate::unchained::events::models::{CommandFailed, CommandRejected, CommandSource};
         let actor = crate::unchained::test_utils::mock_actor("Admin");
         for args in [
             vec![],
@@ -239,6 +245,7 @@ mod tests {
             let events = [
                 GameEvent::CommandRequestEvent(request.clone()),
                 GameEvent::CommandExecutedEvent(request.clone()),
+                GameEvent::CommandFailedEvent(CommandFailed { request: request.clone(), error: "Unavailable".into() }),
                 GameEvent::CommandRejectedEvent(CommandRejected {
                     request,
                     rejection_reason: "Denied".into(),
@@ -251,6 +258,9 @@ mod tests {
                 }
                 for arg in &args {
                     assert!(text.contains(arg), "missing {arg:?} in {text:?}");
+                }
+                if matches!(event, GameEvent::CommandFailedEvent(_)) {
+                    assert!(text.contains("Unavailable"));
                 }
                 if matches!(event, GameEvent::CommandRejectedEvent(_)) {
                     assert!(

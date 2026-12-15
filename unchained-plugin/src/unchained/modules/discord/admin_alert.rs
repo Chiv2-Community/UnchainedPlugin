@@ -62,8 +62,8 @@ impl Subscriber<GameEvent> for AdminAlertModule {
     }
 }
 
+#[unchained_plugin_proc_macros::game_command(input(any), name = "admin-alert", about = "Notify the admins in discord")]
 #[derive(Parser, Clone)]
-#[command(name = "admin-alert", about = "Notify the admins in discord")]
 pub struct AdminAlertArgs {
     #[arg(trailing_var_arg = true)]
     pub message: Vec<String>,
@@ -71,11 +71,12 @@ pub struct AdminAlertArgs {
 
 #[async_trait]
 impl Command<AdminAlertArgs> for AdminAlertModule {
-    async fn execute(&self, args: AdminAlertArgs, command: &CommandRequest) {
+    async fn execute(&self, args: AdminAlertArgs, command: &CommandRequest) -> Result<(), String> {
         self.game_event_publisher
             .publish(GameEvent::AdminAlertEvent(AdminAlert {
                 reporter: command.actor.display_name.clone(),
                 reason: args.message.join(" "),
             }));
+        Ok(())
     }
 }

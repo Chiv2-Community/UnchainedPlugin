@@ -55,23 +55,6 @@ pub trait Subscriber<T>: Send + Sync {
     async fn on_tick(&mut self) {}
 }
 
-#[async_trait]
-impl Subscriber<crate::unchained::events::models::GameEvent> for Arc<Mutex<crate::unchained::modules::command::CommandSubscriber>> {
-    fn identifier(&self) -> &'static str {
-        "CommandSubscriber"
-    }
-
-    async fn on_event(&mut self, event: &crate::unchained::events::models::GameEvent) {
-        let mut sub = self.lock().await;
-        sub.on_event(event).await;
-    }
-
-    async fn on_tick(&mut self) {
-        let mut sub = self.lock().await;
-        sub.on_tick().await;
-    }
-}
-
 pub struct EventBus<E>
 {
     subscribers: Mutex<Vec<Box<dyn Subscriber<E>>>>,

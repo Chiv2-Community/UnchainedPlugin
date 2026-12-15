@@ -13,8 +13,6 @@ use std::time::Duration;
 use std::{env, thread};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
-#[cfg(feature="rcon_commands")]
-use crate::unchained::features::rcon::handle_rcon;
 #[cfg(feature="server_registration")]
 use crate::unchained::features::server_browser::registration::Registration;
 use crate::unchained::tools::hook_globals::{cli_args, globals, init_globals, CLI_ARGS};
@@ -70,11 +68,6 @@ pub unsafe extern "system" fn DllMain(
 }
 
 pub fn world_init() {
-    #[cfg(feature="rcon_commands")]
-    thread::spawn(|| {
-        handle_rcon();
-    });
-
     let args = &cli_args();
     sinfo!("Server: {}, Discord: {}", args.is_server(), args.discord_enabled());
 
