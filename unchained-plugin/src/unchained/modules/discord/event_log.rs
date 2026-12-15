@@ -74,6 +74,12 @@ impl EventLogSubscriber {
                 format!("Map changed to **{url}**."),
                 0x5865F2,
             ),
+            GameEvent::MatchEndEvent(result) => (
+                "🏁",
+                "Match End",
+                format!("**Winner:** {}\n**Final Score:** {}", result.winner_team, result.final_score),
+                0xFEE75C,
+            ),
             GameEvent::GameChatMessageEvent(chat) => (
                 "💬",
                 "Game Chat Message",
@@ -129,6 +135,15 @@ impl EventLogSubscriber {
                     alert.reporter, alert.reason
                 ),
                 0xFF6B6B,
+            ),
+            GameEvent::AttackEvent(attack) => (
+                "🗡️",
+                "Attack Event",
+                format!(
+                    "**Attacker:** {}\n**Type:** {}\n**Parried:** {}",
+                    attack.attacker, attack.attack_type, attack.was_parried
+                ),
+                0xE67E22,
             ),
             GameEvent::DamageEvent(damage) => (
                 "🩸",
