@@ -166,15 +166,16 @@ impl CommandActor {
     }
 
     pub fn from_discord(user_id: UserId, username: String, roles: &[RoleId], config: &DiscordConfig) -> Self {
-        let is_admin = config.admin_role_id.map(|id| roles.contains(&RoleId::new(id))).unwrap_or(false);
-
+        let roles = config.role_map.iter()
+            .filter(|(id, _)| roles.contains(&RoleId::new(id.get())))
+            .map(|(_, role)| role.clone())
+            .collect();
         Self {
             display_name: username.clone(),
             identity: ActorIdentity::DiscordUser {
                 user_id,
                 display_name: username,
-                // The configured Discord admin role also grants vote moderation.
-                roles: if is_admin { &["admin", "moderator"] } else { &[] },
+                roles,
             },
         }
     }
@@ -193,7 +194,7 @@ pub enum ActorIdentity {
     DiscordUser {
         user_id: UserId,
         display_name: String,
-        roles: &'static [&'static str],
+        roles: Vec<String>,
     },
 }
 
@@ -273,14 +274,20 @@ mod tests {
         assert_eq!(Args(&args).to_string(), expected);
     }
 
-    #[test_case::test_case(Some(7), &[7], &["admin", "moderator"]; "matching_role")]
-    #[test_case::test_case(Some(7), &[8], &[]; "different_role")]
-    #[test_case::test_case(Some(7), &[], &[]; "no_roles")]
-    #[test_case::test_case(None, &[7], &[]; "admin_role_unconfigured")]
-    fn discord_actor_roles(admin_role_id: Option<u64>, roles: &[u64], expected: &[&str]) {
+    #[test_case::test_case(&[7], &[]; "notification role grants nothing")]
+    #[test_case::test_case(&[8], &["admin"]; "admin does not imply moderator")]
+    #[test_case::test_case(&[8, 9], &["admin", "referee", "scorekeeper"]; "all matching mappings")]
+    #[test_case::test_case(&[], &[]; "no roles")]
+    fn discord_actor_roles(roles: &[u64], expected: &[&str]) {
+        use std::num::NonZeroU64;
         let config = DiscordConfig {
             bot_token: "unused".into(),
-            admin_role_id,
+            admin_role_id: Some(7),
+            role_map: vec![
+                (NonZeroU64::new(8).unwrap(), "admin".into()),
+                (NonZeroU64::new(9).unwrap(), "referee".into()),
+                (NonZeroU64::new(9).unwrap(), "scorekeeper".into()),
+            ],
             dashboard_channel_id: None,
             general_chat_channel_id: None,
             admin_notification_channel_id: None,
