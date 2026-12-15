@@ -96,8 +96,8 @@ impl EventLogSubscriber {
                 "💬",
                 "Game Chat Message",
                 format!(
-                    "**Source:** {:?}\n**Type:** {:?}\n**Sender:** {}\n**Message:** {}",
-                    chat.chat_source, chat.chat_type(), chat.sender, chat.message
+                    "**Source:** {}\n**Type:** {}\n**Sender:** {}\n**Message:** {}",
+                    chat.chat_source, chat.channel(), chat.sender, chat.message
                 ),
                 0x1ABC9C,
             ),

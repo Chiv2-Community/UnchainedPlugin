@@ -1,6 +1,5 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
-use std::sync::LazyLock;
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::events::broadcast::BroadcastMessage;
 use crate::unchained::events::bus::{EventBus, EventPublisher};
@@ -10,7 +9,7 @@ use crate::unchained::modules::votes::votebots::{AddBotsVote, NoBotsVote};
 use crate::unchained::events::broadcast_message::console::ConsoleChatBroadcastSubscriber;
 use crate::unchained::events::broadcast_message::game_chat::InGameChatBroadcastSubscriber;
 use crate::unchained::modules::command::CommandSubscriber;
-use crate::unchained::modules::chat::{ChatRelaySubscriber, GameChatSink, LoggingChatSink};
+use crate::unchained::modules::chat::ChatRelaySubscriber;
 use crate::unchained::modules::killstreak::KillstreakSubscriber;
 use crate::unchained::modules::event_broadcast::EventBroadcastSubscriber;
 use crate::unchained::modules::stats::StatsTrackerSubscriber;
@@ -28,33 +27,23 @@ use crate::unchained::modules::votes::endmap::EndMapVote;
 use crate::unchained::modules::votes::voterestartserver::RestartServerVote;
 
 pub struct UnchainedEventSystem {
-    // Used to distribute game events to various subscribers for arbitrary processing
     pub game_event_bus: Arc<EventBus<GameEvent>>,
     pub game_event_publisher: EventPublisher<GameEvent>,
 
-    // Used to distribute message broadcasts to various subscribers to send messages to different backends
     pub message_broadcast_event_bus: Arc<EventBus<BroadcastMessage>>,
     pub message_broadcast_event_publisher: EventPublisher<BroadcastMessage>,
 
-    pub chat_relay_subscriber: ChatRelaySubscriber,
     pub command_subscriber: CommandSubscriber,
 }
 
 pub static EVENT_SYSTEM: LazyLock<UnchainedEventSystem> = LazyLock::new(init_event_system);
 
 pub fn init_event_system() -> UnchainedEventSystem {
-    let chat_relay_subscriber = ChatRelaySubscriber::new(vec![
-        Box::new(LoggingChatSink {}),
-        Box::new(GameChatSink {})
-    ]);
     // Clients never run initialize_subscribers. Install chat logging before the bus starts.
-    let game_event_bus = Arc::new(EventBus::new_with_subscriber(
-        Duration::from_millis(100), Box::new(chat_relay_subscriber.clone())
-    ));
-    let message_broadcast_event_bus = Arc::new(EventBus::new(Duration::from_millis(100)));
-
-    let game_event_publisher = Arc::clone(&game_event_bus).start();
-    let message_broadcast_event_publisher = Arc::clone(&message_broadcast_event_bus).start();
+    let game_event_bus = Arc::new(EventBus::with_subscriber(ChatRelaySubscriber));
+    let message_broadcast_event_bus = Arc::new(EventBus::new());
+    let game_event_publisher = game_event_bus.start(Some(Duration::from_millis(100)));
+    let message_broadcast_event_publisher = message_broadcast_event_bus.start(None);
 
     let command_subscriber = CommandSubscriber::new(
         &message_broadcast_event_publisher,
@@ -66,40 +55,34 @@ pub fn init_event_system() -> UnchainedEventSystem {
         game_event_publisher,
         message_broadcast_event_bus,
         message_broadcast_event_publisher,
-        chat_relay_subscriber,
         command_subscriber,
     }
 }
 
 pub async fn initialize_subscribers() {
-    let game_event_bus = &EVENT_SYSTEM.game_event_bus;
-    let broadcast_message_bus = &EVENT_SYSTEM.message_broadcast_event_bus;
-    let game_event_publisher = &EVENT_SYSTEM.game_event_publisher;
-    let broadcast_message_publisher = &EVENT_SYSTEM.message_broadcast_event_publisher;
-
+    let game = &EVENT_SYSTEM.game_event_bus;
+    let messages = &EVENT_SYSTEM.message_broadcast_event_bus;
+    let broadcast = &EVENT_SYSTEM.message_broadcast_event_publisher;
     let commands = &EVENT_SYSTEM.command_subscriber;
-    let voting = initialize_vote_commands(commands, broadcast_message_publisher, game_event_publisher);
-    if let Err(error) = game_event_bus.subscribe(Box::new(voting)).await {
-        serror!("Cannot subscribe vote timer: {error}");
-    }
-    let stats = StatsTrackerSubscriber::new("stats.json", broadcast_message_publisher);
+    let voting = initialize_vote_commands(commands, broadcast, &EVENT_SYSTEM.game_event_publisher);
+    let stats = StatsTrackerSubscriber::new("stats.json", broadcast);
     stats.register_commands(commands);
     commands.register(CmdCommand);
     #[cfg(feature = "server_registration")]
     if !crate::cli_args().no_validate_players {
         commands.register(crate::unchained::modules::refresh_auth_keys::RefreshAuthKeys);
     }
-    commands.register(SayCommand::new(broadcast_message_publisher));
+    commands.register(SayCommand::new(broadcast));
     commands.register(DumpModsCommand);
     commands.register(GameInfoCommand);
 
-    let _ = broadcast_message_bus.subscribe(Box::new(ConsoleChatBroadcastSubscriber {})).await;
-    let _ = broadcast_message_bus.subscribe(Box::new(InGameChatBroadcastSubscriber {})).await;
-
-    let _ = game_event_bus.subscribe(Box::new(KillstreakSubscriber::new(broadcast_message_publisher))).await;
-    let _ = game_event_bus.subscribe(Box::new(EventBroadcastSubscriber::new(broadcast_message_publisher))).await;
-    let _ = game_event_bus.subscribe(Box::new(stats)).await;
-    let _ = game_event_bus.subscribe(Box::new(DuelManagerSubscriber::new(broadcast_message_publisher))).await;
+    messages.subscribe(ConsoleChatBroadcastSubscriber {}).await;
+    messages.subscribe(InGameChatBroadcastSubscriber).await;
+    game.subscribe(voting).await;
+    game.subscribe(KillstreakSubscriber::new(broadcast)).await;
+    game.subscribe(EventBroadcastSubscriber::new(broadcast)).await;
+    game.subscribe(stats).await;
+    game.subscribe(DuelManagerSubscriber::new(broadcast)).await;
     initialize_console_commands().await;
 }
 
@@ -109,19 +92,18 @@ pub(crate) async fn initialize_console_commands() {
     let subscriber = EVENT_SYSTEM.command_subscriber.clone();
     subscriber.register(ListModMapsCommand);
     subscriber.register(ListModsCommand);
-    if let Err(error) = EVENT_SYSTEM.game_event_bus.subscribe(Box::new(subscriber)).await {
-        serror!("Cannot subscribe command handler: {error}");
+    if !EVENT_SYSTEM.game_event_bus.subscribe(subscriber).await {
         return;
     }
     #[cfg(feature = "cli_commands")]
-    super::console_input::spawn_cli_handler();
+    std::thread::spawn(|| super::console_input::ConsoleInput::Stdin.read_lines(std::io::stdin().lock()));
     #[cfg(feature = "rcon_commands")]
-    if crate::cli_args().is_server() {
-        std::thread::spawn(crate::unchained::features::rcon::handle_rcon);
+    if let Some(port) = crate::cli_args().rcon_port {
+        std::thread::spawn(move || super::rcon::listen(port));
     }
 }
 
-fn initialize_vote_commands(commands: &CommandSubscriber, broadcast: &EventPublisher<BroadcastMessage>, game_event_publisher: &'static EventPublisher<GameEvent>) -> Voting {
+fn initialize_vote_commands(commands: &CommandSubscriber, broadcast: &EventPublisher<BroadcastMessage>, game_event_publisher: &EventPublisher<GameEvent>) -> Voting {
     let mut state = VotingState::default();
     state.register(EndMapVote);
     state.register(MapVote);
@@ -139,15 +121,14 @@ fn initialize_vote_commands(commands: &CommandSubscriber, broadcast: &EventPubli
 mod tests {
     use super::*;
     use crate::unchained::events::{bus::Subscriber, models::CommandActor};
-    use crate::unchained::test_utils::{mock_actor, mock_broadcaster, mock_command_request};
+    use crate::unchained::test_utils::{mock_actor, mock_command_request};
 
     #[tokio::test]
     async fn registered_vote_commands_share_state_and_report_failure() {
-        let (broadcast, _) = mock_broadcaster();
-        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
-        let publisher = Box::leak(Box::new(EventPublisher::new(tx)));
-        let mut commands = CommandSubscriber::new(broadcast, publisher);
-        initialize_vote_commands(&commands, broadcast, publisher);
+        let (broadcast, _) = EventPublisher::channel();
+        let (publisher, mut events) = EventPublisher::channel();
+        let mut commands = CommandSubscriber::new(&broadcast, &publisher);
+        initialize_vote_commands(&commands, &broadcast, &publisher);
         let vote = mock_command_request(mock_actor("Player"), "vote", vec!["next-map".into()]);
         commands.on_event(&GameEvent::CommandRequestEvent(vote)).await;
         assert!(matches!(events.try_recv(), Ok(GameEvent::CommandExecutedEvent(_))));

@@ -1,7 +1,7 @@
 //! Route console input through the command bus or the native engine.
 use crate::unchained::tools::command_parser::{parse_command, Command};
 use crate::unchained::{
-    commands::{CommandDeclaration, NATIVE_COMMAND_QUEUE},
+    commands::{queue_native_command, CommandDeclaration},
     events::models::{CommandActor, GameEvent},
     features::events::EVENT_SYSTEM,
 };
@@ -14,6 +14,17 @@ pub(crate) enum ConsoleInput {
 }
 
 impl ConsoleInput {
+    pub(super) fn read_lines(self, reader: impl std::io::BufRead) {
+        for line in reader.lines().map_while(Result::ok) {
+            if matches!(self, Self::Rcon) && !line.trim().is_empty() {
+                swarn!("RCON Received: {}", line.trim());
+            }
+            if let Some(native) = dispatch_console_line(&line, self) {
+                queue_native_command(native);
+            }
+        }
+    }
+
     fn allows(self, name: &str, declaration: &CommandDeclaration) -> bool {
         // Engine calls lack a player identity. Loopback RCON historically grants only `say`.
         declaration.rpc.is_none() || matches!(self, Self::Stdin) || (matches!(self, Self::Rcon) && name == "say")
@@ -44,21 +55,6 @@ fn route_console_line(line: &str, is_server: bool, is_plugin_command: impl Fn(&s
         }
         None if is_server => ConsoleRoute::Ignore,
         _ => ConsoleRoute::Native,
-    }
-}
-
-#[cfg(feature = "cli_commands")]
-pub(super) fn spawn_cli_handler() {
-    std::thread::spawn(|| {
-        for buffer in std::io::stdin().lines().map_while(Result::ok) {
-            submit_console_line(&buffer, ConsoleInput::Stdin);
-        }
-    });
-}
-
-pub(crate) fn submit_console_line(line: &str, input: ConsoleInput) {
-    if let Some(native) = dispatch_console_line(line, input) {
-        NATIVE_COMMAND_QUEUE.lock().unwrap().push(native.to_owned());
     }
 }
 

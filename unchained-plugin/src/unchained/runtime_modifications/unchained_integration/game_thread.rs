@@ -2,7 +2,7 @@
 
 use unchained_sdk::Chivalry2::Engine::Runtime::Engine::Engine::GameEngine::*;
 use unchained_sdk::Chivalry2::Engine::FString;
-use crate::unchained::commands::NATIVE_COMMAND_QUEUE;
+use unchained_sdk::Chivalry2::TBL::TBLUtilityLibrary::TBLUtility;
 use ::windows::Win32::System::Memory::IsBadReadPtr;
 use std::sync::{Mutex, Once};
 
@@ -14,35 +14,15 @@ pub(crate) unsafe fn tick_detour(this: *mut UGameEngine, delta: f32, state: u8) 
     if !crate::RuntimeStartup::native_ready() {
         return;
     }
-    ENABLE_IPV6.call_once(|| {
-        NATIVE_COMMAND_QUEUE
-            .lock()
-            .unwrap()
-            .push("net.DisableIPv6 0".to_string());
-    });
-    let reentered = IN_TICK.with(|flag| {
-        let was = flag.get();
-        flag.set(true);
-        was
-    });
-    if reentered {
-        serror!("Re-entrant UGameEngineTick");
-        return;
-    }
     if unsafe { IsBadReadPtr(Some(this.cast()), 8) }.into() {
         serror!("IsBadReadPtr UGameEngineTick");
         return;
     }
-    if let Ok(mut commands) = NATIVE_COMMAND_QUEUE.try_lock() {
-        for command in commands.drain(..) {
-            let command = FString::from(command.as_str());
-            let _ = std::panic::catch_unwind(move || unsafe {
-                unchained_sdk::Chivalry2::TBL::TBLUtilityLibrary::TBLUtility::ExecuteConsoleCommand(
-                    &command,
-                )
-            });
-        }
+    if IN_TICK.with(|flag| flag.replace(true)) {
+        serror!("Re-entrant UGameEngineTick");
+        return;
     }
+    ENABLE_IPV6.call_once(|| queue_native_command("net.DisableIPv6 0"));
     let jobs = match JOB_QUEUE.try_lock() {
         Ok(mut queue) => std::mem::take(&mut *queue),
         Err(_) => Vec::new(),
@@ -59,6 +39,14 @@ pub(crate) unsafe fn tick_detour(this: *mut UGameEngine, delta: f32, state: u8) 
 pub fn run_on_game_thread<F: FnOnce() + Send + 'static>(job: F) {
     sdebug!("Task added to job queue");
     JOB_QUEUE.lock().unwrap().push(Box::new(job));
+}
+
+/// The SDK binding calls the original engine function, bypassing plugin routing.
+pub fn queue_native_command(line: impl Into<String>) {
+    let line = line.into();
+    run_on_game_thread(move || unsafe {
+        TBLUtility::ExecuteConsoleCommand(&FString::from(line.as_str()));
+    });
 }
 
 pub(crate) async fn query_game_thread<T: Send + 'static>(

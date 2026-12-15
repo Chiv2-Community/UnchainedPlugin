@@ -24,11 +24,8 @@ use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
 use windows::Win32::System::Threading::{CreateThread, THREAD_CREATION_FLAGS};
 
-use crate::unchained::events::models::{ChatSource, ChatType, GameChatMessage};
-use crate::unchained::events::models::GameEvent::GameChatMessageEvent;
 use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
 use crate::unchained::features::discord::DiscordConfig;
-use crate::unchained::features::events::EVENT_SYSTEM;
 
 #[no_mangle]
 #[allow(non_snake_case)]
@@ -79,37 +76,24 @@ pub fn world_init() {
         thread::sleep(Duration::from_millis(500));
     }
 
-    {
-        TOKIO_RUNTIME.spawn(async move {
-            let _ = features::events::initialize_subscribers().await;
-
-            EVENT_SYSTEM.game_event_publisher.publish(GameChatMessageEvent(GameChatMessage {
-                chat_source: ChatSource::Console(ChatType::Global),
-                sender: "Server".to_string(),
-                message: "Initialized Event System".to_string(),
-            }));
-
-            if let Some(bot_token) = cli_args().discord_bot_token.clone() {
-                let _discord_config = features::discord::initialize_discord_system(DiscordConfig {
-                    bot_token,
-                    dashboard_channel_id: cli_args().discord_dashboard_channel_id.map(ChannelId::new),
-                    general_chat_channel_id: cli_args().discord_general_channel_id.map(ChannelId::new),
-                    admin_notification_channel_id: cli_args().discord_admin_channel_id.map(ChannelId::new),
-                    event_log_channel_id: cli_args().discord_event_log_channel_id.map(ChannelId::new),
-                    moderator_mention_role_id: cli_args().discord_moderator_mention_role_id,
-                    role_map: cli_args().discord_role_map.clone(),
-                    mention_on_admin: cli_args().discord_mention_admins,
-                });
-
-                EVENT_SYSTEM.game_event_publisher.publish(GameChatMessageEvent(GameChatMessage {
-                    chat_source: ChatSource::Console(ChatType::Global),
-                    sender: "Server".to_string(),
-                    message: "Initialized Discord Event Handler System".to_string(),
-                }));
-            }
-
-        });
-    }
+    TOKIO_RUNTIME.spawn(async {
+        features::events::initialize_subscribers().await;
+        sinfo!("Initialized event system");
+        let args = cli_args();
+        if let Some(bot_token) = args.discord_bot_token.clone() {
+            features::discord::initialize_discord_system(DiscordConfig {
+                bot_token,
+                dashboard_channel_id: args.discord_dashboard_channel_id.map(ChannelId::new),
+                general_chat_channel_id: args.discord_general_channel_id.map(ChannelId::new),
+                admin_notification_channel_id: args.discord_admin_channel_id.map(ChannelId::new),
+                event_log_channel_id: args.discord_event_log_channel_id.map(ChannelId::new),
+                moderator_mention_role_id: args.discord_moderator_mention_role_id,
+                role_map: args.discord_role_map.clone(),
+                mention_on_admin: args.discord_mention_admins,
+            });
+            sinfo!("Started Discord initialization");
+        }
+    });
 
     #[cfg(feature="mod_management")]
     {
