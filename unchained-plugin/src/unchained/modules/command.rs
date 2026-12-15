@@ -7,11 +7,11 @@ use crate::unchained::events::models::{
 };
 use async_trait::async_trait;
 use clap::Parser;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use crate::unchained::features::discord::{outbound::DiscordOutbox, SharedDiscordConfig};
 
 pub struct CommandSubscriber {
-    commands: HashMap<String, Box<dyn ErasedCommand>>,
+    commands: BTreeMap<String, Box<dyn ErasedCommand>>,
     broadcaster: EventPublisher<BroadcastMessage>,
     game_event_publisher: EventPublisher<GameEvent>,
     discord: Option<(SharedDiscordConfig, DiscordOutbox)>,
@@ -23,7 +23,7 @@ impl CommandSubscriber {
         game_event_publisher: &EventPublisher<GameEvent>,
     ) -> Self {
         Self {
-            commands: HashMap::new(),
+            commands: BTreeMap::new(),
             broadcaster: broadcaster.clone(),
             game_event_publisher: game_event_publisher.clone(),
             discord: None,
@@ -32,10 +32,6 @@ impl CommandSubscriber {
 
     pub fn set_discord_connection(&mut self, config: SharedDiscordConfig, outbox: DiscordOutbox) {
         self.discord = Some((config, outbox));
-    }
-
-    pub fn get_registered_commands(&self) -> Vec<&dyn ErasedCommand> {
-        self.commands.values().map(|c| c.as_ref()).collect()
     }
 
     pub(crate) fn accepts(&self, name: &str, source: &CommandSource) -> bool {
@@ -47,9 +43,8 @@ impl CommandSubscriber {
         T: Command<Args> + 'static,
         Args: Parser + Send + Sync + 'static,
     {
-        let cmd_handler = CommandHandler::new(command);
-        let name = cmd_handler.name().to_lowercase();
-        self.commands.insert(name, Box::new(cmd_handler));
+        let name = Args::command().get_name().to_lowercase();
+        self.commands.insert(name, Box::new(CommandHandler::new(command)));
     }
 
     fn send_help(&self, source: CommandSource, show_all: bool) {
@@ -66,7 +61,7 @@ impl CommandSubscriber {
             format!("Available commands for {}:", source)
         };
 
-        let mut commands_by_group: BTreeMap<String, Vec<&dyn ErasedCommand>> = BTreeMap::new();
+        let mut groups = BTreeMap::<_, Vec<String>>::new();
         let mut seen_sources = BTreeSet::new();
 
         for command in self.commands.values() {
@@ -75,32 +70,16 @@ impl CommandSubscriber {
                 continue;
             }
 
-            commands_by_group
-                .entry(command.group())
-                .or_default()
-                .push(command.as_ref());
-
+            groups.entry(command.group()).or_default().push(command.help(show_emojis, show_all));
             if show_all {
                 seen_sources.insert(sources);
             }
         }
 
-        let mut fields = Vec::new();
-        for (group_name, mut commands) in commands_by_group {
-            commands.sort_by_key(|c| c.name());
-
-            let group_text = commands
-                .iter()
-                .map(|c| c.help(show_emojis, show_all))
-                .collect::<Vec<_>>()
-                .join("\n");
-
-            fields.push((group_name, group_text));
-        }
-
-        if fields.is_empty() {
+        if groups.is_empty() {
             return;
         }
+        let fields = groups.into_iter().map(|(group, lines)| (group, lines.join("\n")));
         let footer = seen_sources.into_iter().map(|sources| sources.legend(show_emojis)).collect::<Vec<_>>().join(" | ");
 
         match source {
@@ -116,14 +95,11 @@ impl CommandSubscriber {
                         embed = embed.field(name, text, false);
                     }
 
-                    let help_msg = serenity::all::CreateMessage::new().embed(embed);
-
-                    let channel_id = config.general_chat_channel_id;
-                    outbox.send(channel_id, help_msg);
+                    outbox.send(config.general_chat_channel_id, serenity::all::CreateMessage::new().embed(embed));
                 }
             }
             CommandSource::GameChat | CommandSource::ServerConsole | CommandSource::ClientConsole => {
-                let body = fields.into_iter()
+                let body = fields
                     .map(|(group, text)| format!("--- {group} ---\n{text}"))
                     .collect::<Vec<_>>().join("\n\n");
                 let full_msg = format!("{title}: {content}\n{body}\n{footer}");
@@ -159,6 +135,9 @@ impl CommandSubscriber {
             return Err(rejection_reason);
         }
 
+        command.execute(req).await.inspect_err(|error| {
+            swarn!("Failed to parse command arguments for {}: {}", req.name, error);
+        })?;
         if !executed_from_console {
             sinfo!(
                 "User '{}' executed command '{} {}'",
@@ -168,7 +147,6 @@ impl CommandSubscriber {
             );
         }
 
-        command.execute(req).await;
         Ok(())
     }
 }
@@ -180,10 +158,6 @@ impl Subscriber<GameEvent> for CommandSubscriber {
     }
 
     async fn on_event(&mut self, event: &GameEvent) {
-        for command in self.commands.values() {
-            command.on_event(event).await;
-        }
-
         let GameEvent::CommandRequestEvent(req) = event else { return };
         if req.name == "help" {
             self.send_help(req.source.clone(), req.args.iter().any(|arg| arg == "--all"));
@@ -261,15 +235,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_command_handler_parsing_failure() {
-        let cmd = TestCommand;
-        let handler = CommandHandler::<TestCommand, TestArgs>::new(cmd);
-
-        let actor = mock_actor("TestUser");
-        let req = mock_command_request(actor, "test", vec!["hello".to_string()]);
-
-        // This should print "Failed to parse command arguments" but not panic
-        handler.execute(&req).await;
+    async fn invalid_arguments_publish_only_a_rejection() {
+        let (mut subscriber, _, mut events) = subscriber();
+        subscriber.register(TestCommand);
+        let req = mock_command_request(mock_actor("TestUser"), "test", vec!["hello".into()]);
+        subscriber.on_event(&GameEvent::CommandRequestEvent(req)).await;
+        let GameEvent::CommandRejectedEvent(rejected) = events.try_recv().unwrap() else {
+            panic!("invalid arguments must not report successful execution");
+        };
+        assert_eq!(rejected.request.raw_args, "hello");
+        assert!(rejected.rejection_reason.to_lowercase().contains("flag"), "{}", rejected.rejection_reason);
+        assert!(events.try_recv().is_err());
     }
 
     #[unchained_plugin_proc_macros::game_command(input(chat, console), name = "setbool", about = "sets a bool when executed")]

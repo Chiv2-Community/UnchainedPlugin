@@ -16,12 +16,9 @@ pub struct CmdCommand;
 
 #[async_trait]
 impl Command<CmdArgs> for CmdCommand {
-    fn group(&self) -> String {
-        "Administration".to_string()
-    }
+    const GROUP: &'static str = "Administration";
 
     async fn execute(&self, args: CmdArgs, _command: &CommandRequest) {
-        let full_command = args.command.join(" ");
-        NATIVE_COMMAND_QUEUE.lock().unwrap().push(full_command.clone());
+        NATIVE_COMMAND_QUEUE.lock().unwrap().push(args.command.join(" "));
     }
 }
