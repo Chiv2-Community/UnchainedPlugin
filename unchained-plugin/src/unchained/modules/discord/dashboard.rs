@@ -95,8 +95,8 @@ impl Subscriber<GameEvent> for DashboardSubscriber {
                 self.server_name = new_status.name.clone();
                 self.needs_refresh = true;
             }
-            GameEvent::MapChangeEvent(e) => {
-                self.current_map = e.new_map_url.clone();
+            GameEvent::MapChangeEvent(url) => {
+                self.current_map.clone_from(url);
                 self.needs_refresh = true;
             }
             _ => {}

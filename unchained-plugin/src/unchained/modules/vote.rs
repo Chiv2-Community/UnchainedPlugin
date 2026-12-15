@@ -212,7 +212,7 @@ mod tests {
         assert!(voting.close_expired(|| 2).await.is_none());
         let mut result = messages.try_recv().unwrap();
         while let Ok(message) = messages.try_recv() { result = message; }
-        assert!(result.content_ref().unwrap().to_plain_text().contains("2 Yes, 0 No"));
+        assert!(result.to_plain_text().contains("2 Yes, 0 No"));
     }
 
     #[test_case::test_case(100, 1, 1, "Minimum vote threshold not met (30 votes required, 2 total votes cast)"; "below_minimum")]
@@ -225,7 +225,7 @@ mod tests {
         vote.ballots = (0..yes + no).map(|i| (i.to_string(), i < yes)).collect();
         assert!(vote.finish(players, &voting.broadcaster).is_none());
         messages.try_recv().unwrap();
-        assert!(messages.try_recv().unwrap().content_ref().unwrap().to_plain_text().contains(reason));
+        assert!(messages.try_recv().unwrap().to_plain_text().contains(reason));
     }
 
     #[tokio::test]

@@ -369,11 +369,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unchained::events::models::Join;
     use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
 
     fn event(name: impl Into<String>) -> GameEvent {
-        GameEvent::JoinEvent(Join { name: name.into() })
+        GameEvent::JoinEvent(name.into())
     }
 
     fn start() -> (
