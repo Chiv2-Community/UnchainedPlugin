@@ -1,7 +1,7 @@
 use crate::unchained::events::broadcast_message::discord::DiscordBroadcastSubscriber;
 use crate::unchained::events::bus::EventPublisher;
 use crate::unchained::events::models::{
-    ChatSource, ChatType, CommandActor, CommandRequest, CommandSource, GameChatMessage, GameEvent,
+    ChatSource, ChatType, CommandActor, CommandSource, GameChatMessage, GameEvent,
 };
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
@@ -214,9 +214,8 @@ impl DiscordHandler for Discord {
             return;
         }
 
-        if msg.content.starts_with('!') {
-            let content = &msg.content[1..];
-            let Some((name, args, raw_args)) = parse_command(content) else {
+        if let Some(content) = msg.content.strip_prefix('!') {
+            let Some(command) = parse_command(content) else {
                 return;
             };
 
@@ -231,13 +230,7 @@ impl DiscordHandler for Discord {
             actor.display_name = msg.author.name;
 
             self.event_publisher
-                .publish(GameEvent::CommandRequestEvent(CommandRequest {
-                    name,
-                    args,
-                    raw_args,
-                    actor,
-                    source: CommandSource::Discord,
-                }));
+                .publish(GameEvent::CommandRequestEvent(command.into_request(actor, CommandSource::Discord)));
         } else if config.general_chat_channel_id == Some(msg.channel_id) {
             self.event_publisher
                 .publish(GameEvent::GameChatMessageEvent(GameChatMessage {

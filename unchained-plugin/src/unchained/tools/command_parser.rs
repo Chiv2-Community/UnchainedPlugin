@@ -1,11 +1,26 @@
+use crate::unchained::events::models::{CommandActor, CommandRequest, CommandSource};
+
 #[cfg(feature = "server_registration")]
 pub(crate) fn valid_rpc_line(line: &str) -> bool {
     !line.contains(['\0', '\r', '\n']) && line.encode_utf16().count() < 8192
 }
 
-pub fn parse_command(content: &str) -> Option<(String, Vec<String>, String)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    pub name: String,
+    pub args: Vec<String>,
+    pub raw_args: String,
+}
+
+impl Command {
+    pub fn into_request(self, actor: CommandActor, source: CommandSource) -> CommandRequest {
+        CommandRequest { name: self.name, args: self.args, raw_args: self.raw_args, actor, source }
+    }
+}
+
+pub fn parse_command(content: &str) -> Option<Command> {
     let mut parts = shlex::split(content)?.into_iter();
-    let name = parts.next()?;
+    let name = parts.next()?.to_lowercase();
     let args = parts.collect();
     let mut raw_args = "";
     let mut started = false;
@@ -52,13 +67,14 @@ pub fn parse_command(content: &str) -> Option<(String, Vec<String>, String)> {
             _ => {}
         }
     }
-    Some((name, args, raw_args.to_owned()))
+    Some(Command { name, args, raw_args: raw_args.to_owned() })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test_case::test_case("SaY \"Hello World\" Foo", "say", &["Hello World", "Foo"], "\"Hello World\" Foo"; "lowercase_name_only")]
     #[test_case::test_case("  😀", "😀", &[], ""; "unicode_name_without_args")]
     #[test_case::test_case(" \t😀 \"héllo 世界\"", "😀", &["héllo 世界"], "\"héllo 世界\""; "unicode_quoted_argument")]
     #[test_case::test_case("\"😀\"", "😀", &[], ""; "quoted_name_without_args")]
@@ -77,7 +93,11 @@ mod tests {
     #[test_case::test_case("say \"a\\\nb\"", "say", &["ab"], "\"a\\\nb\""; "continued_argument")]
     #[test_case::test_case(" \t say  \"hello world\" --flag \n", "say", &["hello world", "--flag"], "\"hello world\" --flag"; "surrounding_whitespace")]
     fn command_parser_preserves_raw_argument_spans(input: &str, name: &str, args: &[&str], raw: &str) {
-        let expected = (name.to_owned(), args.iter().map(|arg| (*arg).to_owned()).collect(), raw.to_owned());
+        let expected = Command {
+            name: name.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            raw_args: raw.to_owned(),
+        };
         assert_eq!(parse_command(input), Some(expected));
     }
 
