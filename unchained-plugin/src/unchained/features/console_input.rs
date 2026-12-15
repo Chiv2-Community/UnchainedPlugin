@@ -1,9 +1,9 @@
 //! Route host and client stdin through the command bus or native console.
-use crate::unchained::tools::command_parser::parse_command;
+use crate::unchained::tools::command_parser::{parse_command, Command};
 #[cfg(feature = "cli_commands")]
 use crate::unchained::{
     commands::NATIVE_COMMAND_QUEUE,
-    events::models::{CommandActor, CommandRequest, GameEvent},
+    events::models::{CommandActor, GameEvent},
     features::events::EVENT_SYSTEM,
 };
 
@@ -15,34 +15,27 @@ pub enum ConsoleRoute {
     /// Forward the line verbatim to the native engine console.
     Native(String),
     /// Publish a plugin command request.
-    Command { name: String, args: Vec<String> },
+    Command(Command),
 }
 
 /// Clients pass unknown or malformed lines verbatim to the engine. Servers
 /// route unknown commands through `cmd` and ignore malformed input.
 pub fn route_console_line(line: &str, is_server: bool, is_plugin_command: impl Fn(&str) -> bool) -> ConsoleRoute {
-    route_with_raw_args(line, is_server, is_plugin_command).0
-}
-
-fn route_with_raw_args(line: &str, is_server: bool, is_plugin_command: impl Fn(&str) -> bool) -> (ConsoleRoute, String) {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
-        return (ConsoleRoute::Ignore, String::new());
+        return ConsoleRoute::Ignore;
     }
 
     match parse_command(line) {
-        Some((name, args, raw_args)) if name.eq_ignore_ascii_case("help") => {
-            (ConsoleRoute::Command { name: "help".into(), args }, raw_args)
+        Some(command) if command.name == "help" || is_plugin_command(&command.name) => {
+            ConsoleRoute::Command(command)
         }
-        Some((name, args, raw_args)) if is_plugin_command(&name.to_lowercase()) => {
-            (ConsoleRoute::Command { name, args }, raw_args)
-        }
-        Some((name, mut args, _)) if is_server => {
+        Some(Command { name, mut args, .. }) if is_server => {
             args.insert(0, name);
-            (ConsoleRoute::Command { name: "cmd".into(), args }, line.into())
+            ConsoleRoute::Command(Command { name: "cmd".into(), args, raw_args: line.into() })
         }
-        None if is_server => (ConsoleRoute::Ignore, String::new()),
-        _ => (ConsoleRoute::Native(line.into()), String::new()),
+        None if is_server => ConsoleRoute::Ignore,
+        _ => ConsoleRoute::Native(line.into()),
     }
 }
 
@@ -56,22 +49,16 @@ pub fn spawn_cli_handler() {
             if !is_server && try_forward_console(line) {
                 continue;
             }
-            let (route, raw_args) = route_with_raw_args(line, is_server, |name| {
+            let route = route_console_line(line, is_server, |name| {
                 EVENT_SYSTEM.command_subscriber.blocking_lock().accepts(name, &source)
             });
             match route {
                 ConsoleRoute::Ignore => {}
                 ConsoleRoute::Native(line) => NATIVE_COMMAND_QUEUE.lock().unwrap().push(line),
-                ConsoleRoute::Command { name, args } => {
+                ConsoleRoute::Command(command) => {
                     EVENT_SYSTEM
                         .game_event_publisher
-                        .publish(GameEvent::CommandRequestEvent(CommandRequest {
-                            name,
-                            args,
-                            raw_args,
-                            actor: actor.clone(),
-                            source: source.clone(),
-                        }));
+                        .publish(GameEvent::CommandRequestEvent(command.into_request(actor.clone(), source.clone())));
                 }
             }
         }
@@ -103,11 +90,12 @@ fn try_forward_console(line: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn command(name: &str, args: &[&str]) -> ConsoleRoute {
-        ConsoleRoute::Command {
+    fn command(name: &str, args: &[&str], raw_args: &str) -> ConsoleRoute {
+        ConsoleRoute::Command(Command {
             name: name.to_string(),
             args: args.iter().map(|a| a.to_string()).collect(),
-        }
+            raw_args: raw_args.into(),
+        })
     }
 
     #[test]
@@ -130,24 +118,24 @@ mod tests {
         assert_eq!(route_console_line("", true, known), ConsoleRoute::Ignore);
         assert_eq!(route_console_line("# comment", false, known), ConsoleRoute::Ignore);
         assert_eq!(
-            route_with_raw_args("say  \"hello world\"\r\n", true, |name| name == "say"),
-            (command("say", &["hello world"]), "\"hello world\"".into())
+            route_console_line("say  \"hello world\"\r\n", true, |name| name == "say"),
+            command("say", &["hello world"], "\"hello world\"")
         );
         assert_eq!(
             route_console_line("Mod-List -v\n", false, known),
-            command("Mod-List", &["-v"])
+            command("mod-list", &["-v"], "-v")
         );
         assert_eq!(
             route_console_line("HELP mod-list", true, known),
-            command("help", &["mod-list"])
+            command("help", &["mod-list"], "mod-list")
         );
         assert_eq!(
             route_console_line("stat fps\n", false, known),
             ConsoleRoute::Native("stat fps".to_string())
         );
         assert_eq!(
-            route_with_raw_args("stat fps", true, known),
-            (command("cmd", &["stat", "fps"]), "stat fps".into())
+            route_console_line("stat fps", true, known),
+            command("cmd", &["stat", "fps"], "stat fps")
         );
     }
 }

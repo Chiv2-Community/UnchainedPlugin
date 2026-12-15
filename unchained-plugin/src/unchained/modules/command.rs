@@ -185,13 +185,12 @@ impl Subscriber<GameEvent> for CommandSubscriber {
         }
 
         let GameEvent::CommandRequestEvent(req) = event else { return };
-        let name = req.name.to_lowercase();
-        if name == "help" {
+        if req.name == "help" {
             self.send_help(req.source.clone(), req.args.iter().any(|arg| arg == "--all"));
             return;
         }
 
-        let result = if let Some(command) = self.commands.get(&name) {
+        let result = if let Some(command) = self.commands.get(&req.name) {
             self.handle_command(command.as_ref(), req).await
         } else {
             self.broadcaster.publish(format!(

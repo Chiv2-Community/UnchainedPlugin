@@ -46,11 +46,11 @@ pub fn handle_rcon() {
 
 #[cfg(feature="rcon_commands")]
 fn console_say_request(line: &str) -> Option<crate::unchained::events::models::CommandRequest> {
-    use crate::unchained::events::models::{CommandActor, CommandRequest};
-    let (name, args, raw_args) = crate::unchained::tools::command_parser::parse_command(line)?;
-    if !name.eq_ignore_ascii_case("say") { return None; }
+    use crate::unchained::events::models::CommandActor;
+    let command = crate::unchained::tools::command_parser::parse_command(line)?;
+    if command.name != "say" { return None; }
     let (source, actor) = CommandActor::console(true);
-    Some(CommandRequest { name: "say".into(), args, raw_args, actor, source })
+    Some(command.into_request(actor, source))
 }
 
 #[cfg(all(test, feature="rcon_commands"))]

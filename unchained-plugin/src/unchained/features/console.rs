@@ -2,9 +2,7 @@
 use crate::unchained::features::administration::command_permissions::CommandPermissions;
 use crate::unchained::{
     commands::CommandDeclaration,
-    events::models::{
-        ActorIdentity, ActorPermissions, CommandActor, CommandRequest, CommandSource, GameEvent, PermissionFlags,
-    },
+    events::models::{ActorIdentity, CommandActor, CommandSource, GameEvent},
     features::events::EVENT_SYSTEM,
     tools::{command_parser::parse_command, hook_globals::cli_args},
 };
@@ -40,7 +38,7 @@ pub(crate) unsafe fn publish(
     d: &CommandDeclaration,
     source: CommandSource,
 ) {
-    let Some((name, args, raw_args)) = parse_command(line) else {
+    let Some(command) = parse_command(line) else {
         return;
     };
     let Some(player) = (unsafe { ATBLPlayerController::command_player_state(controller) }) else {
@@ -49,31 +47,14 @@ pub(crate) unsafe fn publish(
     let Ok(display_name) = player.base.player_name_private.copy_to_string() else {
         return;
     };
-    let mut flags = PermissionFlags::USER;
-    for group in player.online_account.access_groups.as_slice() {
-        if let Ok(group) = group.copy_to_string() {
-            if group.eq_ignore_ascii_case("admin") {
-                flags |= PermissionFlags::ADMIN
-            }
-            if group.eq_ignore_ascii_case("moderator") {
-                flags |= PermissionFlags::MODERATOR
-            }
-        }
-    }
+    let actor = CommandActor {
+        identity: ActorIdentity::AuthorizedRpcPlayer {
+            player_id: player.base.player_id as u64,
+            command_type: (d.args)(),
+        },
+        display_name,
+    };
     EVENT_SYSTEM
         .game_event_publisher
-        .publish(GameEvent::CommandRequestEvent(CommandRequest {
-            name,
-            args,
-            raw_args,
-            source,
-            actor: CommandActor {
-                identity: ActorIdentity::AuthorizedRpcPlayer {
-                    player_id: player.base.player_id as u64,
-                    command_type: (d.args)(),
-                },
-                permissions: ActorPermissions { flags },
-                display_name,
-            },
-        }));
+        .publish(GameEvent::CommandRequestEvent(command.into_request(actor, source)));
 }
