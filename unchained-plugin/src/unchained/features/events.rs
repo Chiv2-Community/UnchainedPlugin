@@ -98,14 +98,12 @@ pub async fn initialize_subscribers() {
         command_subscriber.register(SayCommand::new(broadcast_message_publisher));
         command_subscriber.register(DumpModsCommand);
         command_subscriber.register(GameInfoCommand);
-        command_subscriber.register(ListModsCommand);
-        command_subscriber.register(ListModMapsCommand);
     }
 
     let _ = broadcast_message_bus.subscribe(Box::new(ConsoleChatBroadcastSubscriber {})).await;
     let _ = broadcast_message_bus.subscribe(Box::new(InGameChatBroadcastSubscriber {})).await;
 
-    let _ = game_event_bus.subscribe(Box::new(EVENT_SYSTEM.command_subscriber.clone())).await;
+    initialize_console_commands().await;
 
     // Discord ported subscribers
     let stats_state = Arc::new(Mutex::new(StatsTrackerState::new("stats.json"))); // Need it again for subscriber
@@ -116,24 +114,22 @@ pub async fn initialize_subscribers() {
 
 }
 
-/// Sets up the minimal command surface exposed on *client* instances, where the
-/// full `initialize_subscribers` (votes, server-oriented commands, MOTD, …) does
-/// not run because it is driven by server-only `world_init`. Clients subscribe
-/// the command subscriber to the game event bus and register only the
-/// client-safe diagnostic commands (listmodmaps / mod-list).
-pub async fn initialize_client_commands() {
-    let _ = &*EVENT_SYSTEM; // Ensure EVENT_SYSTEM is initialized
-    let game_event_bus = &EVENT_SYSTEM.game_event_bus;
-
+/// Both instances expose diagnostics. Only start reading stdin once requests
+/// can reach the subscriber, including any server-only handlers.
+pub(crate) async fn initialize_console_commands() {
     {
         let mut command_subscriber = EVENT_SYSTEM.command_subscriber.lock().await;
         command_subscriber.register(ListModMapsCommand);
         command_subscriber.register(ListModsCommand);
     }
 
-    let _ = game_event_bus
-        .subscribe(Box::new(EVENT_SYSTEM.command_subscriber.clone()))
-        .await;
+    let subscriber = EVENT_SYSTEM.command_subscriber.clone();
+    if let Err(error) = EVENT_SYSTEM.game_event_bus.subscribe(Box::new(subscriber)).await {
+        serror!("Cannot subscribe command handler: {error}");
+        return;
+    }
+    #[cfg(feature = "cli_commands")]
+    crate::unchained::commands::spawn_cli_handler();
 }
 
 fn initialize_vote_commands(command_subscriber: &mut CommandSubscriber, broadcast_event_publisher: &'static EventPublisher<BroadcastMessage>, game_event_publisher: &'static EventPublisher<GameEvent>) {
