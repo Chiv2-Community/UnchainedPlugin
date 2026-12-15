@@ -1,7 +1,7 @@
 //! Shared messages rendered for the console, game chat and Discord.
 use serenity::builder::{CreateEmbed, CreateEmbedFooter, CreateMessage};
 
-pub use crate::unchained::events::rich_text::{RichText, RichTextChunk};
+pub use crate::unchained::events::rich_text::RichText;
 
 #[derive(Clone, Debug, Default)]
 pub struct BroadcastMessage {
@@ -42,13 +42,10 @@ impl BroadcastMessage {
         self
     }
 
-    pub fn content_ref(&self) -> Option<&RichText> {
-        self.content.as_ref()
-    }
-
     pub fn to_plain_text(&self) -> String {
         let body = self.render_body(RichText::to_plain_text);
         match &self.title {
+            Some(title) if body.is_empty() => title.to_plain_text(),
             Some(title) => format!("{}\n{body}", title.to_plain_text()),
             None => body,
         }
@@ -59,14 +56,10 @@ impl BroadcastMessage {
     }
 
     fn render_body(&self, render: fn(&RichText) -> String) -> String {
-        let mut message = self.content.as_ref().map(render).unwrap_or_default();
-        for (name, value) in &self.fields {
-            message.push_str(&format!("\n{}: {}", render(name), render(value)));
-        }
-        if let Some(footer) = &self.footer {
-            message.push_str(&format!("\n{}", render(footer)));
-        }
-        message
+        self.content.iter().map(render)
+            .chain(self.fields.iter().map(|(name, value)| format!("{}: {}", render(name), render(value))))
+            .chain(self.footer.iter().map(render))
+            .collect::<Vec<_>>().join("\n")
     }
 }
 
@@ -109,37 +102,11 @@ impl From<&BroadcastMessage> for CreateMessage {
     }
 }
 
-impl From<BroadcastMessage> for CreateMessage {
-    fn from(broadcast_message: BroadcastMessage) -> Self {
-        Self::from(&broadcast_message)
-    }
-}
-
-impl From<BroadcastMessage> for String {
-    fn from(broadcast_message: BroadcastMessage) -> Self {
-        broadcast_message.to_plain_text()
-    }
-}
-
-impl From<String> for BroadcastMessage {
-    fn from(content: String) -> Self {
+impl<T: Into<RichText>> From<T> for BroadcastMessage {
+    fn from(content: T) -> Self {
         Self::new().content(content)
     }
 }
-
-impl From<RichText> for BroadcastMessage {
-    fn from(content: RichText) -> Self {
-        Self::new().content(content)
-    }
-}
-
-impl From<&str> for BroadcastMessage {
-    fn from(content: &str) -> Self {
-        Self::new().content(content)
-    }
-}
-
-
 
 #[cfg(test)]
 mod tests {
@@ -162,7 +129,7 @@ mod tests {
 
     #[test]
     fn discord_embed_formats_each_field() {
-        let discord = serde_json::to_value(CreateMessage::from(formatted_message())).unwrap();
+        let discord = serde_json::to_value(CreateMessage::from(&formatted_message())).unwrap();
         let embed = &discord["embeds"][0];
         assert_eq!(embed["title"], "**title**");
         assert_eq!(embed["description"], "**body**");

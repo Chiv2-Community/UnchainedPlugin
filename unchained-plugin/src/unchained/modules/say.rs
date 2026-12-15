@@ -56,6 +56,6 @@ mod tests {
         let broadcast = receiver.try_recv().unwrap();
         assert_eq!(broadcast.title.as_ref().map(|title| title.to_plain_text()), title.map(str::to_owned));
         assert_eq!(broadcast.color, color);
-        assert_eq!(broadcast.content_ref().unwrap().to_plain_text(), "<hello> **world**");
+        assert_eq!(broadcast.content.unwrap().to_plain_text(), "<hello> **world**");
     }
 }
