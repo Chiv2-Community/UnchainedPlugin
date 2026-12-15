@@ -15,7 +15,7 @@ fn main() {
     
     let config = DiscordConfig {
         bot_token: "YOUR_TOKEN_HERE".to_string(),
-        admin_role_id: None,
+        moderator_mention_role_id: None,
         role_map: vec![],
         dashboard_channel_id: Some(serenity::all::ChannelId::new(1)),
         general_chat_channel_id: Some(serenity::all::ChannelId::new(1)),

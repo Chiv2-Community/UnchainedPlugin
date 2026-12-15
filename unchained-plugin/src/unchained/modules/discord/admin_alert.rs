@@ -48,12 +48,12 @@ impl Subscriber<GameEvent> for AdminAlertModule {
             );
 
             if config.mention_on_admin {
-                if let Some(role_id) = config.admin_role_id.map(RoleId::new) {
+                if let Some(role_id) = config.moderator_mention_role_id.map(RoleId::new) {
                     msg = msg
                         .allowed_mentions(CreateAllowedMentions::default().roles(vec![role_id]))
                         .content(format!("<@&{}> ", role_id));
                 } else {
-                    swarn!("Attempted to alert admins, but no admin role id is set.");
+                    swarn!("Cannot mention moderators: --discord-moderator-mention-role-id is not set.");
                 }
             }
 
