@@ -2,9 +2,7 @@
 use crate::unchained::features::administration::command_permissions::CommandPermissions;
 use crate::unchained::{
     commands::CommandDeclaration,
-    events::models::{
-        ActorIdentity, ActorPermissions, CommandActor, CommandRequest, CommandSource, GameEvent, PermissionFlags,
-    },
+    events::models::{ActorIdentity, CommandActor, CommandRequest, CommandSource, GameEvent},
     features::events::EVENT_SYSTEM,
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
     tools::{
@@ -76,17 +74,6 @@ pub(crate) unsafe fn publish(
     let Ok(display_name) = player.base.player_name_private.copy_to_string() else {
         return;
     };
-    let mut flags = PermissionFlags::USER;
-    for group in player.online_account.access_groups.as_slice() {
-        if let Ok(group) = group.copy_to_string() {
-            if group.eq_ignore_ascii_case("admin") {
-                flags |= PermissionFlags::ADMIN
-            }
-            if group.eq_ignore_ascii_case("moderator") {
-                flags |= PermissionFlags::MODERATOR
-            }
-        }
-    }
     EVENT_SYSTEM
         .game_event_publisher
         .publish(GameEvent::CommandRequestEvent(CommandRequest {
@@ -99,7 +86,6 @@ pub(crate) unsafe fn publish(
                     player_id: player.base.player_id as u64,
                     command_type: (d.args)(),
                 },
-                permissions: ActorPermissions { flags },
                 display_name,
             },
         }));

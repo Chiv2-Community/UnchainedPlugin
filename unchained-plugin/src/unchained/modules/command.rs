@@ -1,5 +1,5 @@
 //! Dispatch [commands](crate::unchained::commands) and publish their outcomes on the game event bus.
-use crate::unchained::commands::{Command, CommandHandler, ErasedCommand};
+use crate::unchained::commands::{Command, CommandDeclaration, CommandHandler, ErasedCommand, RpcRole};
 use crate::unchained::events::broadcast::BroadcastMessage;
 use crate::unchained::events::bus::{EventPublisher, Subscriber};
 use crate::unchained::events::models::{
@@ -101,11 +101,7 @@ impl CommandSubscriber {
         if fields.is_empty() {
             return;
         }
-        let mut footer_parts: Vec<_> = seen_sources.into_iter().map(|sources| sources.legend(show_emojis)).collect();
-        if show_all {
-            footer_parts.push(if show_emojis { "🔒-Admin only" } else { "[Admin]-Admin only" }.to_owned());
-        }
-        let footer = footer_parts.join(" | ");
+        let footer = seen_sources.into_iter().map(|sources| sources.legend(show_emojis)).collect::<Vec<_>>().join(" | ");
 
         match source {
             CommandSource::Discord => {
@@ -159,29 +155,6 @@ impl CommandSubscriber {
             let rejection_reason = format!("Command '{}' must be executed from {}, but request source was {}", req.name, allowed, req.source);
             if !executed_from_console {
                 self.broadcaster.publish(format!("Error: {rejection_reason}").into());
-            }
-            return Err(rejection_reason);
-        }
-
-        let required = match req.actor.identity {
-            // authorized_dispatch verified the native role verdict for this exact handler.
-            ActorIdentity::AuthorizedRpcPlayer { .. } => command.handler_permissions(),
-            _ => command.required_permissions(),
-        };
-        if !req.actor.permissions.flags.contains(required) {
-            let rejection_reason = format!(
-                "User '{}' is missing required permissions to execute '{}'",
-                req.actor.display_name, req.name
-            );
-
-            if !executed_from_console {
-                self.broadcaster.publish(
-                    format!(
-                        "Error: User '{}' is not allowed to execute command '{}'.",
-                        req.actor.display_name, req.name
-                    )
-                    .into(),
-                );
             }
             return Err(rejection_reason);
         }
@@ -243,19 +216,16 @@ impl Subscriber<GameEvent> for CommandSubscriber {
     }
 }
 
-fn authorized_dispatch(declaration: Option<&crate::unchained::commands::CommandDeclaration>, req: &CommandRequest) -> bool {
-    use crate::unchained::commands::RpcRole;
+fn authorized_dispatch(declaration: Option<&CommandDeclaration>, req: &CommandRequest) -> bool {
     let rpc = declaration.filter(|d| d.rpc.is_some());
     if let ActorIdentity::AuthorizedRpcPlayer { command_type, .. } = &req.actor.identity {
         return rpc.is_some_and(|d| (d.args)() == *command_type);
     }
     let Some(d) = rpc else { return true };
     match (&req.source, &req.actor.identity) {
-        (CommandSource::ServerConsole, ActorIdentity::ServerConsole) => req.actor.permissions.flags.is_all(),
-        // Discord supplies its own authenticated actor. Only roles mapped by the
-        // Discord integration can be checked without a native player controller.
-        (CommandSource::Discord, ActorIdentity::DiscordUser { .. }) => {
-            matches!(d.rpc, Some(RpcRole::Required("admin" | "moderator")))
+        (CommandSource::ServerConsole, ActorIdentity::ServerConsole) => true,
+        (CommandSource::Discord, ActorIdentity::DiscordUser { roles, .. }) => {
+            matches!(d.rpc, Some(RpcRole::Required(role)) if roles.contains(&role))
         }
         _ => false,
     }
@@ -264,9 +234,8 @@ fn authorized_dispatch(declaration: Option<&crate::unchained::commands::CommandD
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unchained::events::models::PermissionFlags;
     use crate::unchained::test_utils::{
-        mock_actor, mock_actor_elevated, mock_command_request, TestArgs, TestCommand,
+        mock_actor, mock_command_request, TestArgs, TestCommand,
     };
     use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
@@ -310,15 +279,10 @@ mod tests {
 
     struct SetBoolCommand {
         executed: Arc<AtomicBool>,
-        required: PermissionFlags,
     }
 
     #[async_trait]
     impl Command<SetBoolArgs> for SetBoolCommand {
-        fn required_permissions(&self) -> PermissionFlags {
-            self.required.clone()
-        }
-
         async fn execute(&self, _args: SetBoolArgs, _command: &CommandRequest) {
             self.executed.store(true, Ordering::SeqCst);
         }
@@ -328,7 +292,7 @@ mod tests {
     fn game_info_derives_admin_and_host_console_requirements() {
         use crate::unchained::modules::game_info::GameInfoCommand;
         let handler = CommandHandler::new(GameInfoCommand);
-        assert!(handler.required_permissions().contains(PermissionFlags::ADMIN));
+        assert_eq!(handler.declaration().unwrap().rpc, Some(RpcRole::Required("admin")));
         assert!(handler.sources().accepts(&CommandSource::ServerConsole));
         assert!(!handler.sources().accepts(&CommandSource::ClientConsole));
         assert!(!handler.sources().accepts(&CommandSource::GameChat));
@@ -339,7 +303,7 @@ mod tests {
     async fn remote_console_executes_only_the_server_authorized_handler() {
         use std::any::TypeId;
 
-        #[unchained_plugin_proc_macros::game_command(input(console), role = "admin", name = "rpc-test")]
+        #[unchained_plugin_proc_macros::game_command(input(console), role = "referee", name = "rpc-test")]
         #[derive(Parser)]
         struct RpcArgs {
             message: String,
@@ -363,7 +327,7 @@ mod tests {
         assert!(subscriber.handle_command(&handler, &req).await.is_err());
         assert!(!executed.load(Ordering::SeqCst));
         req.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id: 10, command_type: TypeId::of::<RpcArgs>() };
-        req.actor.permissions.flags = PermissionFlags::USER;
+        assert!(handler.help(false, false).contains("[referee]"));
         subscriber.handle_command(&handler, &req).await.unwrap();
         assert!(executed.load(Ordering::SeqCst));
     }
@@ -374,7 +338,6 @@ mod tests {
         let setbool_executed = Arc::new(AtomicBool::new(false));
         subscriber.register(SetBoolCommand {
             executed: setbool_executed.clone(),
-            required: PermissionFlags::START_VOTE,
         });
         assert!(subscriber.accepts("setbool", &CommandSource::ServerConsole));
         assert!(subscriber.accepts("setbool", &CommandSource::ClientConsole));
@@ -421,26 +384,33 @@ mod tests {
         assert!(ticked.load(Ordering::SeqCst));
     }
 
-    #[test_case::test_case(false, PermissionFlags::ADMIN, false; "user denied admin command")]
-    #[test_case::test_case(true, PermissionFlags::USER, true; "admin allowed user command")]
-    #[tokio::test]
-    async fn command_permissions(elevated: bool, required: PermissionFlags, allowed: bool) {
-        let (mut subscriber, _, _) = subscriber();
-        let executed = Arc::new(AtomicBool::new(false));
-        subscriber.register(SetBoolCommand { executed: executed.clone(), required });
-        let req = mock_command_request(mock_actor_elevated("User", elevated), "setbool", vec![]);
-        subscriber.on_event(&GameEvent::CommandRequestEvent(req)).await;
-        assert_eq!(executed.load(Ordering::SeqCst), allowed);
+    #[test]
+    fn discord_requires_the_declared_role_and_cannot_inherit_native_access() {
+        let handler = CommandHandler::new(crate::unchained::modules::cmd::CmdCommand);
+        let mut req = mock_command_request(mock_actor("Admin"), "cmd", vec![]);
+        req.source = CommandSource::Discord;
+        let discord = |roles| ActorIdentity::DiscordUser {
+            user_id: serenity::all::UserId::new(1),
+            display_name: "Admin".into(),
+            roles,
+        };
+        req.actor.identity = discord(&["moderator"]);
+        assert!(!authorized_dispatch(handler.declaration(), &req));
+        req.actor.identity = discord(&["admin"]);
+        let declaration = handler.declaration().unwrap();
+        assert!(authorized_dispatch(Some(declaration), &req));
+        let inherited = CommandDeclaration { rpc: Some(RpcRole::Inherit), ..*declaration };
+        assert!(!authorized_dispatch(Some(&inherited), &req));
     }
 
     #[test_case::test_case(CommandSource::GameChat; "game_chat")]
     #[test_case::test_case(CommandSource::Discord; "discord")]
     #[tokio::test]
-    async fn console_only_command_rejects_remote_sources_even_for_admins(source: CommandSource) {
+    async fn console_only_command_rejects_remote_sources(source: CommandSource) {
         use crate::unchained::modules::mod_list::{ListModsArgs, ListModsCommand};
         let (subscriber, _, _) = subscriber();
         let command = CommandHandler::<ListModsCommand, ListModsArgs>::new(ListModsCommand);
-        let mut request = mock_command_request(mock_actor_elevated("Console", true), "mod-list", vec![]);
+        let mut request = mock_command_request(mock_actor("Console"), "mod-list", vec![]);
         request.source = source;
         let reason = subscriber.handle_command(&command, &request).await.unwrap_err();
         assert!(reason.contains("must be executed from ServerConsole"));
@@ -451,15 +421,12 @@ mod tests {
     #[test_case::test_case(CommandSource::Discord, false; "discord does not broadcast")]
     #[tokio::test]
     async fn help_filters_commands_and_routes_output(source: CommandSource, show_all: bool) {
+        #[unchained_plugin_proc_macros::game_command(input(discord), name = "discord_only", about = "Discord only command")]
         #[derive(Parser, Debug)]
-        #[command(name = "discord_only", about = "Discord only command")]
         struct DiscordOnlyArgs {}
         struct DiscordOnlyCommand;
         #[async_trait]
         impl Command<DiscordOnlyArgs> for DiscordOnlyCommand {
-            fn required_source(&self) -> Option<CommandSource> {
-                Some(CommandSource::Discord)
-            }
             async fn execute(&self, _args: DiscordOnlyArgs, _command: &CommandRequest) {}
         }
         let (mut subscriber, mut messages, _) = subscriber();

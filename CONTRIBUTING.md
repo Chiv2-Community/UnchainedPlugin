@@ -371,7 +371,8 @@ Implement `Command<Args>` and register it with the command subscriber.
 - Derive `clap::Parser` for arguments; it also supplies `CommandFactory`.
 - Declare sources on the argument struct with `input(chat, discord)`, for example. Use `input(any)` alone for all sources.
   `console` accepts client and host consoles; `server_console` accepts only the host console.
-- Set `role = "admin"` to require admin access. A role implies RPC; a trusted host console can execute directly.
+- Set `role = "referee"` to require a named role. A role implies RPC. The host console can execute directly
+  when allowed by `input`.
 - For client console commands, `rpc = true` sends the original line through `ServerAdminCmd`.
   At engine startup the plugin indexes the seven native command lists and then applies command
   declarations. The client and server entries for a name are independent. An RPC override inherits
@@ -382,7 +383,7 @@ Implement `Command<Args>` and register it with the command subscriber.
   dispatching; clients receiving a chat message do not forward it. Discord uses its configured
   role mapping and cannot inherit a native player's authorization.
 - Register server commands in `unchained-plugin/src/unchained/features/events.rs::initialize_subscribers`.
-- Add client-safe commands separately in `initialize_client_commands`.
+- Register shared client and host diagnostics in `initialize_console_commands`.
 - Register Discord-dependent commands during Discord initialization in
   `unchained-plugin/src/unchained/features/discord.rs`.
 
@@ -392,7 +393,9 @@ use clap::Parser;
 use crate::unchained::commands::Command;
 use crate::unchained::events::models::CommandRequest;
 
-#[unchained_plugin_proc_macros::game_command(input(server_console), role = "admin", name = "example-log", about = "Write a diagnostic message")]
+#[unchained_plugin_proc_macros::game_command(
+    input(server_console), role = "admin", name = "example-log", about = "Write a diagnostic message"
+)]
 #[derive(Parser, Clone)]
 pub struct ExampleLogArgs {
     pub message: String,
