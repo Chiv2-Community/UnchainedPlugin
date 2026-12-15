@@ -3,7 +3,7 @@ use crate::unchained::{
     events::models::CommandSource,
     features::{
         administration::command_permissions::{CommandPermissions, Side},
-        console::publish,
+        console::dispatch_player,
     },
     tools::hook_globals::cli_args,
 };
@@ -34,18 +34,19 @@ unsafe fn lookup_role(command: *const FString, role: *mut FString, server: *mut 
 #[unchained_macros_core::bind_func_detour(ATBLPlayerController::ServerAdminCmd_Implementation, || cli_args().is_server())]
 unsafe fn dispatch(controller: *mut ATBLPlayerController, command: *const FString) {
     let Some(line) = (unsafe { command.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
+        swarn!("Rejected unreadable RPC command");
         return;
     };
     let Some(permissions) = CommandPermissions::get() else {
+        swarn!("Rejected RPC command: server role index unavailable");
         return;
     };
-    unsafe {
-        permissions.execute_if_authorized(controller, &line, CommandSource::ClientConsole, |permission| {
-            if let Some(declaration) = permission.declaration {
-                publish(controller, &line, declaration, CommandSource::ClientConsole);
-            } else {
-                controller.ServerAdminCmd_Implementation(command);
-            }
-        });
+    if permissions.server_permission(&line).is_some_and(|p| p.declaration.is_some()) {
+        unsafe { dispatch_player(controller, &line) };
+        return;
+    }
+    match unsafe { permissions.authorize(controller, &line, &CommandSource::ClientConsole) } {
+        Ok(_) => unsafe { controller.ServerAdminCmd_Implementation(command) },
+        Err(reason) => swarn!("Rejected native RPC command: {reason}"),
     }
 }

@@ -5,6 +5,9 @@ use unchained_plugin_proc_macros::game_command;
 
 mod unchained {
     pub mod commands {
+        pub trait CommandArgs {
+            const DECLARATION: CommandDeclaration;
+        }
         pub struct CommandDeclaration {
             pub name: fn() -> String,
             pub args: fn() -> std::any::TypeId,
@@ -50,13 +53,15 @@ struct HostOnly {}
 #[derive(Parser)]
 struct Anywhere {}
 
-fn declaration<T: 'static>(rpc: Option<RpcRole>) -> &'static CommandDeclaration {
+fn declaration<T: unchained::commands::CommandArgs + 'static>(rpc: Option<RpcRole>) -> &'static CommandDeclaration {
     let mut matches = inventory::iter::<CommandDeclaration>
         .into_iter()
         .filter(|d| (d.args)() == TypeId::of::<T>());
     let declaration = matches.next().unwrap();
     assert!(matches.next().is_none());
     assert_eq!(declaration.rpc, rpc);
+    assert_eq!(T::DECLARATION.rpc, rpc);
+    assert_eq!((T::DECLARATION.name)(), (declaration.name)());
     declaration
 }
 

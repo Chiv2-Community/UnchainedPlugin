@@ -18,12 +18,11 @@ pub struct DumpModsCommand;
 #[async_trait]
 impl Command<DumpModsArgs> for DumpModsCommand {
     const GROUP: &'static str = "Mod Management";
-    async fn execute(&self, args: DumpModsArgs, _command: &CommandRequest) {
+    async fn execute(&self, args: DumpModsArgs, _command: &CommandRequest) -> Result<(), String> {
         let target: &str = args.path.as_deref().unwrap_or("ingame_mod_registry.json");
-        let mm_lock = || globals().mod_manager.lock().unwrap();
-        if let Some(mm) = mm_lock().as_ref() {
-            let _ = mm.serialize_registry(target);
-        }
+        let manager = globals().mod_manager.lock().unwrap().clone().ok_or("Mod manager unavailable")?;
+        manager.serialize_registry(target).map_err(|error| error.to_string())?;
         sinfo!("Registry saved to \'{}\'", target);
+        Ok(())
     }
 }

@@ -175,6 +175,14 @@ impl VotingState {
     pub fn unregister_by_name(&mut self, name: &str) {
         self.registry.remove(&name.to_lowercase());
     }
+
+    fn help(&self) -> String {
+        let mut message = String::from("Available Votes:\n");
+        for logic in self.registry.values() {
+            message.push_str(&format!("{} - {}\n", logic.usage(), logic.description()));
+        }
+        message
+    }
 }
 
 use crate::unchained::features::native_chat::send_ingame_message;
@@ -225,36 +233,23 @@ impl VoteCommand {
 impl Command<VoteArgs> for VoteCommand {
     const GROUP: &'static str = "Voting";
 
-    async fn execute(&self, args: VoteArgs, command: &CommandRequest) {
+    async fn execute(&self, args: VoteArgs, command: &CommandRequest) -> Result<(), String> {
         let mut state = self.state.lock().await;
 
         let vote_name = args.vote_name.as_deref().unwrap_or("help").to_lowercase();
         if vote_name == "help" {
-            let mut message = String::from("Available Votes:\n");
-            for logic in state.registry.values() {
-                message.push_str(&format!("{} - {}\n", logic.usage(), logic.description()));
-            }
-
-            send_ingame_message(message, None);
-            return;
+            send_ingame_message(state.help(), None);
+            return Ok(());
         }
 
         if state.active_vote.is_some() {
-            send_ingame_message("Cannot Start Vote: A vote is already in progress.".to_string(), None);
-            return;
+            return Err("Cannot Start Vote: A vote is already in progress.".into());
         }
 
-        let Some(logic) = state.registry.get(&vote_name) else {
-            send_ingame_message(format!("Cannot Start Vote. Unknown vote type: {}. Type !vote help to see all options.", vote_name), None);
-            return;
-        };
-        let (description, target_args) = match logic.prepare(&args.args) {
-            Ok(vote) => vote,
-            Err(error) => {
-                send_ingame_message(format!("Cannot Start Vote. Error: {error}"), None);
-                return;
-            }
-        };
+        let logic = state.registry.get(&vote_name).ok_or_else(|| {
+            format!("Cannot Start Vote. Unknown vote type: {vote_name}. Type !vote help to see all options.")
+        })?;
+        let (description, target_args) = logic.prepare(&args.args).map_err(|e| format!("Cannot Start Vote. Error: {e}"))?;
         let message = BroadcastMessage::new()
             .title(format!("Vote for '{}' started by '{}'", command.raw_args, command.actor.display_name))
             .content(format!("Type !yes or !no in chat to vote. {description}"))
@@ -268,6 +263,7 @@ impl Command<VoteArgs> for VoteCommand {
             end_time: Instant::now() + Duration::from_secs(30),
         });
         self.broadcaster.publish(message);
+        Ok(())
     }
 
     async fn on_tick(&self) {
@@ -308,9 +304,11 @@ impl Command<VoteArgs> for VoteCommand {
                     .color(0x00FF00);
                 self.broadcaster.publish(message);
 
-                // Pause for a second so that the message can go through and people have time to read it
-                tokio::time::sleep(Duration::from_millis(1000)).await;
-                active.logic.on_success(active.target_args);
+                // Let players read the announcement without holding the event bus lock.
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    active.logic.on_success(active.target_args);
+                });
             } else {
                 let message = BroadcastMessage::new()
                     .title(format!("{} FAILED", active.description))
@@ -327,12 +325,12 @@ impl Command<VoteArgs> for VoteCommand {
 pub struct YesArgs {}
 
 pub struct YesCommand {
-    pub state: &'static SharedVotingState,
+    pub state: SharedVotingState,
     pub broadcaster: &'static EventPublisher<BroadcastMessage>,
 }
 
 impl YesCommand {
-    pub fn new(state: &'static SharedVotingState, broadcaster: &'static EventPublisher<BroadcastMessage>) -> Self {
+    pub fn new(state: SharedVotingState, broadcaster: &'static EventPublisher<BroadcastMessage>) -> Self {
         Self { state, broadcaster }
     }
 }
@@ -341,7 +339,7 @@ impl YesCommand {
 impl Command<YesArgs> for YesCommand {
     const GROUP: &'static str = "Voting";
 
-    async fn execute(&self, _args: YesArgs, command: &CommandRequest) {
+    async fn execute(&self, _args: YesArgs, command: &CommandRequest) -> Result<(), String> {
         let mut state = self.state.lock().await;
         if let Some(ref mut active) = state.active_vote {
             let voter = command.actor.display_name.clone();
@@ -349,6 +347,9 @@ impl Command<YesArgs> for YesCommand {
             active.yes_votes.insert(voter);
 
             self.broadcaster.publish(format!("{} voted YES", command.actor.display_name).into());
+            Ok(())
+        } else {
+            Err("No active vote".into())
         }
     }
 }
@@ -358,12 +359,12 @@ impl Command<YesArgs> for YesCommand {
 pub struct NoArgs {}
 
 pub struct NoCommand {
-    pub state: &'static SharedVotingState,
+    pub state: SharedVotingState,
     pub broadcaster: &'static EventPublisher<BroadcastMessage>,
 }
 
 impl NoCommand {
-    pub fn new(state: &'static SharedVotingState, broadcaster: &'static EventPublisher<BroadcastMessage>) -> Self {
+    pub fn new(state: SharedVotingState, broadcaster: &'static EventPublisher<BroadcastMessage>) -> Self {
         Self { state, broadcaster }
     }
 }
@@ -372,13 +373,16 @@ impl NoCommand {
 impl Command<NoArgs> for NoCommand {
     const GROUP: &'static str = "Voting";
 
-    async fn execute(&self, _args: NoArgs, command: &CommandRequest) {
+    async fn execute(&self, _args: NoArgs, command: &CommandRequest) -> Result<(), String> {
         let mut state = self.state.lock().await;
         if let Some(ref mut active) = state.active_vote {
             let voter = command.actor.display_name.clone();
             active.yes_votes.remove(&voter);
             active.no_votes.insert(voter);
             self.broadcaster.publish(format!("{} voted NO", command.actor.display_name).into());
+            Ok(())
+        } else {
+            Err("No active vote".into())
         }
     }
 }
@@ -393,12 +397,12 @@ pub struct CancelVoteCommand {
 
 #[async_trait]
 impl Command<CancelVoteArgs> for CancelVoteCommand {
-    async fn execute(&self, _args: CancelVoteArgs, command: &CommandRequest) {
-        let mut state = self.state.lock().await;
-        if state.active_vote.is_some() {
-            state.active_vote = None;
-            sinfo!("Vote cancelled by {}", command.actor.display_name);
-        }
+    const GROUP: &'static str = "Voting";
+
+    async fn execute(&self, _args: CancelVoteArgs, command: &CommandRequest) -> Result<(), String> {
+        self.state.lock().await.active_vote.take().ok_or("No active vote")?;
+        sinfo!("Vote cancelled by {}", command.actor.display_name);
+        Ok(())
     }
 }
 
@@ -470,11 +474,19 @@ mod tests {
         assert!(receiver.try_recv().is_err());
     }
 
-    #[tokio::test]
-    async fn test_voting_state_initialization() {
-        let state = VotingState::new();
-        assert!(state.active_vote.is_none());
-        assert!(state.registry.is_empty());
+    #[tokio::test(start_paused = true)]
+    async fn passing_vote_releases_the_bus_before_the_announcement_delay() {
+        let mut initial = VotingState::new();
+        initial.player_count_provider = Box::new(MockPlayerCountProvider(1));
+        initial.register(MockVote);
+        let state = Arc::new(Mutex::new(initial));
+        let (broadcaster, _) = mock_broadcaster();
+        let cmd = VoteCommand::new(state.clone(), broadcaster);
+        let request = mock_game_command(mock_actor("Player"), vec![]);
+        cmd.execute(VoteArgs { vote_name: Some("mockvote".into()), args: vec![] }, &request).await.unwrap();
+        state.lock().await.active_vote.as_mut().unwrap().end_time = Instant::now();
+        tokio::time::timeout(Duration::from_millis(100), cmd.on_tick()).await.unwrap();
+        assert!(state.lock().await.active_vote.is_none());
     }
 
     #[tokio::test]
@@ -489,7 +501,7 @@ mod tests {
         let game_cmd = mock_game_command(actor, vec!["TournamentGrounds".into()]);
         let args = VoteArgs { vote_name: Some("mockvote".into()), args: vec!["TournamentGrounds".into()] };
 
-        cmd.execute(args, &game_cmd).await;
+        cmd.execute(args, &game_cmd).await.unwrap();
 
         let state_lock = state.lock().await;
         assert!(state_lock.active_vote.is_some());
@@ -507,7 +519,7 @@ mod tests {
     async fn test_yes_no_commands() {
         let mut state_init = VotingState::new();
         state_init.register(MockVote);
-        let state: &'static SharedVotingState = Box::leak(Box::new(Arc::new(Mutex::new(state_init))));
+        let state = Arc::new(Mutex::new(state_init));
         
         // Setup active vote
         {
@@ -524,14 +536,14 @@ mod tests {
 
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let publisher: &'static EventPublisher<BroadcastMessage> = Box::leak(Box::new(EventPublisher::new(tx)));
-        let yes_cmd = YesCommand { state, broadcaster: publisher };
-        let no_cmd = NoCommand { state, broadcaster: publisher };
+        let yes_cmd = YesCommand::new(state.clone(), publisher);
+        let no_cmd = NoCommand::new(state.clone(), publisher);
 
         let voter1 = mock_actor("Voter1");
         let voter2 = mock_actor("Voter2");
 
-        yes_cmd.execute(YesArgs {}, &mock_game_command(voter1.clone(), vec![])).await;
-        no_cmd.execute(NoArgs {}, &mock_game_command(voter2.clone(), vec![])).await;
+        yes_cmd.execute(YesArgs {}, &mock_game_command(voter1.clone(), vec![])).await.unwrap();
+        no_cmd.execute(NoArgs {}, &mock_game_command(voter2.clone(), vec![])).await.unwrap();
 
         {
             let s = state.lock().await;
@@ -541,7 +553,7 @@ mod tests {
         }
 
         // Change vote: Voter2 changes to YES
-        yes_cmd.execute(YesArgs {}, &mock_game_command(voter2, vec![])).await;
+        yes_cmd.execute(YesArgs {}, &mock_game_command(voter2, vec![])).await.unwrap();
         {
             let s = state.lock().await;
             let active = s.active_vote.as_ref().unwrap();
@@ -588,9 +600,7 @@ mod tests {
         assert!(state.lock().await.active_vote.is_none());
     }
 
-    // TODO: inject send_ingame_message as a dependency so these tests work
     #[tokio::test]
-    #[ignore]
     async fn test_duplicate_vote_fails() {
         let mut state_init = VotingState::new();
         state_init.register(MockVote);
@@ -601,12 +611,13 @@ mod tests {
         // Start first vote
         let actor1 = mock_actor("User1");
         let game_cmd1 = mock_game_command(actor1, vec!["Target1".into()]);
-        cmd.execute(VoteArgs { vote_name: Some("mockvote".into()), args: vec!["Target1".into()] }, &game_cmd1).await;
+        cmd.execute(VoteArgs { vote_name: Some("mockvote".into()), args: vec!["Target1".into()] }, &game_cmd1).await.unwrap();
 
         // Try start second vote
         let actor2 = mock_actor("User2");
         let game_cmd2 = mock_game_command(actor2, vec!["Target2".into()]);
-        cmd.execute(VoteArgs { vote_name: Some("mockvote".into()), args: vec!["Target2".into()] }, &game_cmd2).await;
+        let error = cmd.execute(VoteArgs { vote_name: Some("mockvote".into()), args: vec!["Target2".into()] }, &game_cmd2).await.unwrap_err();
+        assert!(error.contains("already in progress"));
 
         let state_lock = state.lock().await;
         let active = state_lock.active_vote.as_ref().unwrap();
@@ -614,47 +625,16 @@ mod tests {
         assert_eq!(target_args.target, "Target1"); // Still Target1
     }
 
-    #[tokio::test]
-    #[ignore]
-    async fn test_vote_help_command() {
-        let mut state_init = VotingState::new();
-        state_init.register(MockVote);
-        let state = Arc::new(Mutex::new(state_init));
-        let (broadcaster, messages) = mock_broadcaster();
-        let cmd = VoteCommand { state: state.clone(), broadcaster };
-
-        let actor = mock_actor("User1");
-        let mut game_cmd = mock_game_command(actor, vec!["help".into()]);
-
-        // 1. Test Discord source (should have emojis)
-        game_cmd.source = CommandSource::Discord;
-        cmd.execute(VoteArgs { vote_name: Some("help".into()), args: vec![] }, &game_cmd).await;
-
-        tokio::time::sleep(Duration::from_millis(20)).await;
-
-        let msgs = messages.lock().await;
-        assert_eq!(msgs.len(), 1);
-        let msg = &msgs[0];
-        assert_eq!(msg.title.as_ref().map(|text| text.to_plain_text()), Some("🗳️ Vote Help".to_string()));
-        let field = &msg.fields[0];
-        assert_eq!(field.0.to_plain_text(), "Available Votes");
-        assert!(field.1.to_plain_text().contains("`!vote mockvote <target>`"));
-        drop(msgs);
-
-        // 2. Test GameChat source (should NOT have emojis)
-        game_cmd.source = CommandSource::GameChat;
-        cmd.execute(VoteArgs { vote_name: Some("help".into()), args: vec![] }, &game_cmd).await;
-
-        tokio::time::sleep(Duration::from_millis(20)).await;
-
-        let msgs = messages.lock().await;
-        assert_eq!(msgs.len(), 2);
-        let msg = &msgs[1];
-        assert_eq!(msg.title.as_ref().map(|text| text.to_plain_text()), Some("Vote Help".to_string()));
+    #[test]
+    fn vote_help_lists_registered_votes() {
+        let mut state = VotingState::new();
+        state.register(MockVote);
+        assert!(state.help().contains("!vote mockvote <target> - Mock description"));
+        state.unregister::<MockVoteArgs>();
+        assert!(!state.help().contains("mockvote"));
     }
 
     #[tokio::test]
-    #[ignore]
     async fn test_vote_unknown_type_suggests_help() {
         let mut state_init = VotingState::new();
         state_init.register(MockVote);
@@ -665,7 +645,8 @@ mod tests {
         let actor = mock_actor("User1");
         let game_cmd = mock_game_command(actor, vec!["invalid".into()]);
 
-        cmd.execute(VoteArgs { vote_name: Some("invalid".into()), args: vec![] }, &game_cmd).await;
+        let error = cmd.execute(VoteArgs { vote_name: Some("invalid".into()), args: vec![] }, &game_cmd).await.unwrap_err();
+        assert!(error.contains("!vote help"));
     }
 }
 

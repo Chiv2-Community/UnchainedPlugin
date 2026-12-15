@@ -139,11 +139,7 @@ async fn register_discord_subscribers(config: SharedDiscordConfig, outbox: Disco
             .subscribe(Box::new(admin_alert_module.clone()))
             .await;
 
-        EVENT_SYSTEM
-            .command_subscriber
-            .lock()
-            .await
-            .register(admin_alert_module);
+        EVENT_SYSTEM.command_subscriber.register(admin_alert_module);
     } else {
         swarn!("Discord admin alert subscriber not registered because admin notification channel is not configured.");
     }
@@ -170,11 +166,7 @@ async fn register_discord_subscribers(config: SharedDiscordConfig, outbox: Disco
     }
 
     // Register Discord Connection with Command Subscriber
-    EVENT_SYSTEM
-        .command_subscriber
-        .lock()
-        .await
-        .set_discord_connection(config, outbox);
+    EVENT_SYSTEM.command_subscriber.set_discord_connection(config, outbox);
 }
 
 async fn add_discord_chat_sink(discord_config: SharedDiscordConfig, outbox: DiscordOutbox) {

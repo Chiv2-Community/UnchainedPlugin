@@ -64,7 +64,8 @@ fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> 
     let args = &item.ident;
     Ok(quote! {
         #item
-        ::inventory::submit! {
+        impl crate::unchained::commands::CommandArgs for #args {
+            const DECLARATION: crate::unchained::commands::CommandDeclaration =
             crate::unchained::commands::CommandDeclaration {
                 name: || <#args as ::clap::CommandFactory>::command().get_name().to_owned(),
                 args: ::std::any::TypeId::of::<#args>,
@@ -75,7 +76,10 @@ fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> 
                     discord: #discord,
                 },
                 rpc: #rpc_role,
-            }
+            };
+        }
+        ::inventory::submit! {
+            <#args as crate::unchained::commands::CommandArgs>::DECLARATION
         }
     })
 }
