@@ -1,7 +1,7 @@
 //! Nonblocking Discord publication. Each channel has one batching worker, with
 //! reserved capacity for interactive messages and a bounded FIFO event-log lane.
 //! Dashboard updates replace pending state rather than building a backlog.
-use super::{diagnostics, SharedDiscordConfig};
+use super::diagnostics;
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::modules::discord::event_log::{
     batch::{Batch, MAX_CHARACTERS},
@@ -26,12 +26,8 @@ const SLOW_SEND: Duration = Duration::from_secs(10);
 const MESSAGE_BURST: usize = 4;
 const MAX_OUTSTANDING: usize = 64;
 
-#[derive(Clone)]
+/// One queue per channel, shared by all subscribers targeting that channel.
 pub struct DiscordOutbox {
-    channels: Arc<HashMap<ChannelId, ChannelSender>>,
-}
-
-struct ChannelSender {
     messages: mpsc::Sender<Queued<CreateMessage>>,
     events: mpsc::Sender<Queued<GameEvent>>,
     dashboard: watch::Sender<Option<CreateEmbed>>,
@@ -65,17 +61,17 @@ enum Delivery {
     Dashboard(Option<MessageId>, CreateEmbed),
 }
 
-fn channel() -> (ChannelSender, ChannelReceiver) {
+fn channel() -> (Arc<DiscordOutbox>, ChannelReceiver) {
     let (messages, message_rx) = mpsc::channel(MESSAGE_CAPACITY);
     let (events, event_rx) = mpsc::channel(EVENT_CAPACITY);
     let (dashboard, dashboard_rx) = watch::channel(None);
     (
-        ChannelSender {
+        Arc::new(DiscordOutbox {
             messages,
             events,
             dashboard,
             drops: Mutex::new((0, Instant::now() - Duration::from_secs(5))),
-        },
+        }),
         ChannelReceiver {
             worker: diagnostics::next_send(),
             messages: message_rx,
@@ -85,67 +81,41 @@ fn channel() -> (ChannelSender, ChannelReceiver) {
     )
 }
 
-impl DiscordOutbox {
-    pub fn new(http: Arc<Http>, config: SharedDiscordConfig) -> Self {
-        let mut channels = HashMap::new();
-        for id in [
-            config.general_chat_channel_id,
-            config.admin_notification_channel_id,
-            config.dashboard_channel_id,
-            config.event_log_channel_id,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            channels.entry(id).or_insert_with(|| {
-                let (sender, receiver) = channel();
-                sdebug!(
-                    "Discord worker configured: worker={} channel={}",
-                    receiver.worker,
-                    id
-                );
+pub(super) fn outboxes(http: Arc<Http>) -> impl FnMut(ChannelId) -> Arc<DiscordOutbox> {
+    let mut channels = HashMap::new();
+    move |id| {
+        channels.entry(id).or_insert_with(|| {
+            let (sender, receiver) = channel();
+            sdebug!("Discord worker configured: worker={} channel={}", receiver.worker, id);
+            let http = http.clone();
+            tokio::spawn(run(receiver, move |delivery| {
                 let http = http.clone();
-                let handle = tokio::runtime::Handle::try_current().unwrap_or_else(|_| {
-                    crate::unchained::features::tokio_runtime::TOKIO_RUNTIME.handle().clone()
-                });
-                handle.spawn(run(receiver, move |delivery| {
-                    let http = http.clone();
-                    async move { deliver(&http, id, delivery).await }
-                }));
-                sender
-            });
-        }
-        Self {
-            channels: Arc::new(channels),
-        }
-    }
-
-    /// Full queues drop new publications; never wait for HTTP or queue capacity.
-    pub fn send(&self, id: Option<ChannelId>, message: CreateMessage) {
-        if let Some(sender) = id.and_then(|id| self.channels.get(&id)) {
-            if sender.messages.try_send(Queued::new(message)).is_err() {
-                sender.dropped("messages");
-            }
-        }
-    }
-
-    pub fn log(&self, id: Option<ChannelId>, event: &GameEvent) {
-        if let Some(sender) = id.and_then(|id| self.channels.get(&id)) {
-            match sender.events.try_reserve() {
-                Ok(permit) => permit.send(Queued::new(event.clone())),
-                Err(_) => sender.dropped("events"),
-            }
-        }
-    }
-
-    pub fn dashboard(&self, id: Option<ChannelId>, embed: CreateEmbed) {
-        if let Some(sender) = id.and_then(|id| self.channels.get(&id)) {
-            sender.dashboard.send_replace(Some(embed));
-        }
+                async move { deliver(&http, id, delivery).await }
+            }));
+            sender
+        }).clone()
     }
 }
 
-impl ChannelSender {
+impl DiscordOutbox {
+    /// Full queues drop new publications; never wait for HTTP or queue capacity.
+    pub fn send(&self, message: CreateMessage) {
+        if self.messages.try_send(Queued::new(message)).is_err() {
+            self.dropped("messages");
+        }
+    }
+
+    pub fn log(&self, event: &GameEvent) {
+        match self.events.try_reserve() {
+            Ok(permit) => permit.send(Queued::new(event.clone())),
+            Err(_) => self.dropped("events"),
+        }
+    }
+
+    pub fn dashboard(&self, embed: CreateEmbed) {
+        self.dashboard.send_replace(Some(embed));
+    }
+
     fn dropped(&self, kind: &str) {
         let mut drops = self.drops.lock().unwrap();
         drops.0 = drops.0.saturating_add(1);
@@ -407,7 +377,7 @@ mod tests {
     }
 
     fn start() -> (
-        ChannelSender,
+        Arc<DiscordOutbox>,
         mpsc::UnboundedReceiver<serde_json::Value>,
         tokio::task::JoinHandle<()>,
     ) {
@@ -626,11 +596,7 @@ mod tests {
 
     #[tokio::test]
     async fn blocked_send_bounds_logs_and_reserves_interactive_capacity() {
-        let (sender, receiver) = channel();
-        let id = ChannelId::new(1);
-        let outbox = DiscordOutbox {
-            channels: Arc::new(HashMap::from([(id, sender)])),
-        };
+        let (outbox, receiver) = channel();
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let worker_gate = gate.clone();
         let (output, mut received) = mpsc::unbounded_channel();
@@ -646,26 +612,25 @@ mod tests {
                 Ok(MessageId::new(99))
             }
         }));
-        outbox.send(Some(id), CreateMessage::new().content("blocking"));
+        outbox.send(CreateMessage::new().content("blocking"));
         assert_eq!(received.recv().await.unwrap()["content"], "blocking");
         tokio::time::timeout(Duration::from_secs(1), async {
             for _ in 0..EVENT_CAPACITY + 5 {
-                outbox.log(Some(id), &event("queued"));
+                outbox.log(&event("queued"));
             }
             for _ in 0..MESSAGE_CAPACITY + 5 {
-                outbox.send(Some(id), CreateMessage::new().content("interactive"));
+                outbox.send(CreateMessage::new().content("interactive"));
             }
             for i in 0..100 {
-                outbox.dashboard(Some(id), CreateEmbed::new().title(i.to_string()));
+                outbox.dashboard(CreateEmbed::new().title(i.to_string()));
             }
         })
         .await
         .expect("publication must not wait for Discord");
-        let sender = &outbox.channels[&id];
-        assert_eq!(sender.events.capacity(), 0);
-        assert_eq!(sender.messages.capacity(), 0);
+        assert_eq!(outbox.events.capacity(), 0);
+        assert_eq!(outbox.messages.capacity(), 0);
         // The first drop is reported immediately; the remaining nine aggregate.
-        assert_eq!(sender.drops.lock().unwrap().0, 9);
+        assert_eq!(outbox.drops.lock().unwrap().0, 9);
         // Requests dispatch while the first HTTP future is still blocked.
         for _ in 0..32 {
             tokio::task::yield_now().await;
@@ -675,8 +640,8 @@ mod tests {
             dispatched += 1;
         }
         assert_eq!(dispatched, MAX_OUTSTANDING);
-        assert_eq!(sender.events.capacity(), EVENT_CAPACITY);
-        assert_eq!(sender.messages.capacity(), MESSAGE_CAPACITY);
+        assert_eq!(outbox.events.capacity(), EVENT_CAPACITY);
+        assert_eq!(outbox.messages.capacity(), MESSAGE_CAPACITY);
         gate.add_permits(EVENT_CAPACITY + MESSAGE_CAPACITY + 5);
         drop(outbox);
         task.await.unwrap();
@@ -858,40 +823,25 @@ mod tests {
         use crate::unchained::events::models::{
             AdminAlert, ChatSource, CommandSource, GameChatMessage,
         };
-        use crate::unchained::features::discord::DiscordConfig;
         use crate::unchained::modules::command::CommandSubscriber;
         use crate::unchained::modules::discord::{
             admin_alert::AdminAlertModule, dashboard::DashboardSubscriber,
         };
 
-        let id = ChannelId::new(1);
-        let config = Box::leak(Box::new(DiscordConfig {
-            bot_token: "unused".into(),
-            moderator_mention_role_id: Some(7),
-            role_map: vec![],
-            mention_on_admin: false,
-            general_chat_channel_id: Some(id),
-            admin_notification_channel_id: Some(id),
-            dashboard_channel_id: Some(id),
-            event_log_channel_id: Some(id),
-        }));
-        let (sender, receiver) = channel();
-        let outbox = DiscordOutbox {
-            channels: Arc::new(HashMap::from([(id, sender)])),
-        };
+        let (outbox, receiver) = channel();
         let (started, mut sending) = mpsc::unbounded_channel();
         let task = tokio::spawn(run(receiver, move |_| {
             started.send(()).unwrap();
             std::future::pending::<Result<MessageId, ()>>()
         }));
-        outbox.send(Some(id), CreateMessage::new().content("blocking"));
+        outbox.send(CreateMessage::new().content("blocking"));
         sending.recv().await.unwrap();
         let (publisher, _) = EventPublisher::channel();
         let (broadcast, mut general_messages) = EventPublisher::channel();
-        let mut relay = DiscordChat { channel: id, outbox: outbox.clone() };
-        let mut alerts = AdminAlertModule::new(outbox.clone(), config, &publisher);
-        let mut dashboard = DashboardSubscriber::new(outbox.clone(), config);
-        let mut logs = EventLogSubscriber::new(outbox.clone(), config);
+        let mut relay = DiscordChat(outbox.clone());
+        let mut alerts = AdminAlertModule { outbox: outbox.clone(), mention: None, events: publisher.clone() };
+        let mut dashboard = DashboardSubscriber::new(outbox.clone());
+        let mut logs = EventLogSubscriber(outbox.clone());
         let mut commands = CommandSubscriber::new(&broadcast, &publisher);
         commands.set_discord_connection(relay.clone());
         commands.register(crate::unchained::modules::say::SayCommand::new(&broadcast));
@@ -907,12 +857,12 @@ mod tests {
                 sender: "Member".into(),
                 message: "Do not echo".into(),
             })).await;
-            assert_eq!(outbox.channels[&id].messages.capacity(), MESSAGE_CAPACITY);
+            assert_eq!(outbox.messages.capacity(), MESSAGE_CAPACITY);
             relay
                 .on_event(&GameEvent::GameChatMessageEvent(GameChatMessage {
-                    chat_source: ChatSource::Native(crate::unchained::events::models::NativeChat::Player {
+                    chat_source: ChatSource::Player {
                         channel: unchained_sdk::Chivalry2::TBL::EChatType::EChatType::AllSay, faction: None,
-                    }),
+                    },
                     sender: "Player".into(),
                     message: "chat".into(),
                 }))
@@ -936,11 +886,11 @@ mod tests {
         assert!(general_messages.try_recv().is_err(), "Discord help leaked to general broadcasts");
         // All publication paths reached their queues while the first send stayed blocked.
         assert_eq!(
-            outbox.channels[&id].messages.capacity(),
+            outbox.messages.capacity(),
             MESSAGE_CAPACITY - 4
         );
-        assert_eq!(outbox.channels[&id].events.capacity(), EVENT_CAPACITY - 1);
-        assert!(outbox.channels[&id].dashboard.borrow().is_some());
+        assert_eq!(outbox.events.capacity(), EVENT_CAPACITY - 1);
+        assert!(outbox.dashboard.borrow().is_some());
         task.abort();
         let _ = task.await;
     }
@@ -978,34 +928,25 @@ mod tests {
     #[tokio::test]
     async fn native_private_chat_never_reaches_discord_chat_or_event_log_queues(channel: EChatType, system: bool) {
         use crate::unchained::events::bus::Subscriber;
-        use crate::unchained::events::models::{ChatSource, GameChatMessage, NativeChat};
-        use crate::unchained::features::discord::DiscordConfig;
+        use crate::unchained::events::models::{ChatSource, GameChatMessage};
         use crate::unchained::events::broadcast_message::discord::DiscordChat;
-        let id = ChannelId::new(1);
-        let config = Box::leak(Box::new(DiscordConfig {
-            bot_token: "unused".into(), moderator_mention_role_id: None, mention_on_admin: false,
-            role_map: vec![],
-            general_chat_channel_id: Some(id), event_log_channel_id: Some(id),
-            admin_notification_channel_id: None, dashboard_channel_id: None,
-        }));
-        let (sender, _receiver) = super::channel();
-        let outbox = DiscordOutbox { channels: Arc::new(HashMap::from([(id, sender)])) };
-        let mut relay = DiscordChat { channel: id, outbox: outbox.clone() };
-        let mut logs = EventLogSubscriber::new(outbox.clone(), config);
-        let (native, text) = if system {
-            (NativeChat::System { channel }, "system text")
+        let (outbox, _receiver) = super::channel();
+        let mut relay = DiscordChat(outbox.clone());
+        let mut logs = EventLogSubscriber(outbox.clone());
+        let (chat_source, text) = if system {
+            (ChatSource::System { channel }, "system text")
         } else {
-            (NativeChat::Player { channel, faction: None }, if channel == EChatType::AllSay { "!help" } else { "hello" })
+            (ChatSource::Player { channel, faction: None }, if channel == EChatType::AllSay { "!help" } else { "hello" })
         };
         let chat = GameChatMessage {
-            chat_source: ChatSource::Native(native),
+            chat_source,
             sender: "Player".into(), message: text.into(),
         };
         let event = GameEvent::GameChatMessageEvent(chat);
         relay.on_event(&event).await;
         logs.on_event(&event).await;
-        assert_eq!(outbox.channels[&id].messages.capacity(), MESSAGE_CAPACITY);
-        assert_eq!(outbox.channels[&id].events.capacity(), EVENT_CAPACITY);
+        assert_eq!(outbox.messages.capacity(), MESSAGE_CAPACITY);
+        assert_eq!(outbox.events.capacity(), EVENT_CAPACITY);
     }
 
     #[tokio::test]
@@ -1017,29 +958,20 @@ mod tests {
         use crate::unchained::modules::discord::admin_alert::AdminAlertModule;
         use crate::unchained::features::discord::DiscordConfig;
         for mentions in [false, true] {
-            let id = ChannelId::new(1);
-            let config = Box::leak(Box::new(DiscordConfig {
-                bot_token: "unused".into(),
+            let config = DiscordConfig {
                 moderator_mention_role_id: Some(7),
-                role_map: vec![],
                 mention_on_admin: mentions,
-                general_chat_channel_id: Some(id),
-                admin_notification_channel_id: Some(id),
-                dashboard_channel_id: None,
-                event_log_channel_id: None,
-            }));
-            let (sender, mut receiver) = channel();
-            let outbox = DiscordOutbox {
-                channels: Arc::new(HashMap::from([(id, sender)])),
+                ..Default::default()
             };
-            let mut chat = DiscordChat { channel: id, outbox: outbox.clone() };
+            let (outbox, mut receiver) = channel();
+            let mut chat = DiscordChat(outbox.clone());
             chat.on_event(&BroadcastMessage::new().content("<@&7>")).await;
             let public = serde_json::to_value(receiver.messages.try_recv().unwrap().value).unwrap();
             assert_eq!(public["allowed_mentions"]["parse"], serde_json::json!([]));
             assert_eq!(public["allowed_mentions"]["roles"], serde_json::json!([]));
 
             let (events, _) = EventPublisher::channel();
-            let mut alerts = AdminAlertModule::new(outbox, config, &events);
+            let mut alerts = AdminAlertModule { outbox, mention: config.admin_mention(), events };
             alerts.on_event(&GameEvent::AdminAlertEvent(AdminAlert {
                 reporter: "Player".into(), reason: "help".into(),
             })).await;

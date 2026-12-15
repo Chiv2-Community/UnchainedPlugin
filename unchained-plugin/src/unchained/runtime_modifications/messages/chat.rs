@@ -8,7 +8,6 @@ use unchained_sdk::Chivalry2::Engine::*;
 use unchained_sdk::Chivalry2::TBL::{ATBLGameMode, ATBLPlayerController, ATBLPlayerState, EChatType::EChatType};
 use crate::unchained::events::models::GameChatMessage;
 use crate::unchained::events::models::GameEvent;
-use crate::unchained::events::models::NativeChat;
 use crate::unchained::events::models::{
     ChatSource, CommandActor, CommandSource,
 };
@@ -68,7 +67,7 @@ pub(crate) unsafe fn client_message_detour(
                 .publish(GameEvent::GameChatMessageEvent(GameChatMessage {
                     sender: sender.unwrap_or_default().into(),
                     message: message.into(),
-                    chat_source: ChatSource::Native(NativeChat::System { channel: chat_type }),
+                    chat_source: ChatSource::System { channel: chat_type },
                 }));
         }
     }
@@ -122,10 +121,10 @@ fn capture_chat(player: &ATBLPlayerState, message: *const FString, chat_type: u3
         .publish(GameEvent::GameChatMessageEvent(GameChatMessage {
             sender,
             message,
-            chat_source: ChatSource::Native(NativeChat::Player {
+            chat_source: ChatSource::Player {
                 channel: chat_type,
                 faction: Some(player.faction),
-            }),
+            },
         }));
     if let Some(event) = command {
         EVENT_SYSTEM.game_event_publisher.publish(event);

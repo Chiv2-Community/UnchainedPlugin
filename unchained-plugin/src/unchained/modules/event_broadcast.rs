@@ -53,10 +53,6 @@ enum PresenceAction {
 
 #[async_trait]
 impl Subscriber<GameEvent> for EventBroadcastSubscriber {
-    fn identifier(&self) -> &'static str {
-        "EventBroadcastSubscriber"
-    }
-
     async fn on_event(&mut self, event: &GameEvent) {
         match event {
             GameEvent::JoinEvent(join) => {

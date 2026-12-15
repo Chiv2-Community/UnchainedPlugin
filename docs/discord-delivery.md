@@ -15,8 +15,8 @@ that ID to each intended game role.
 
 ## Delivery queues
 
-All outbound Discord traffic uses `features::discord::outbound::DiscordOutbox`.
-Subscribers format or enqueue publications; they never await Discord HTTP.
+Startup binds each subscriber to its channel's `DiscordOutbox`. Subscribers that share
+a channel share its queues and worker. They never await Discord HTTP.
 
 - Each configured channel has one batching worker sharing Serenity's HTTP client and rate limiter.
 - Interactive messages have 64 reserved queue slots. Event logs have 256 slots.

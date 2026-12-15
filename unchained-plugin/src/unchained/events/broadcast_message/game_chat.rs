@@ -52,10 +52,6 @@ impl InGameChatBroadcastSubscriber {
 
 #[async_trait]
 impl Subscriber<BroadcastMessage> for InGameChatBroadcastSubscriber {
-    fn identifier(&self) -> &'static str {
-        "InGameChatBroadcastSubscriber"
-    }
-
     async fn on_event(&mut self, event: &BroadcastMessage) {
         crate::unchained::features::native_chat::send_ingame_message(Self::encode(event), None);
     }
