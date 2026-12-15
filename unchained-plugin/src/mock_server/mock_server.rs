@@ -1,85 +1,70 @@
 use unchained_log4rs::sinfo;
-use UnchainedPlugin::unchained::features::discord::DiscordConfig;
-use UnchainedPlugin::unchained::events::combat::{CombatActor, DamageSource};
-use UnchainedPlugin::unchained::events::models::{GameChatMessage, Kill, GameEvent, ChatSource, ActorIdentity, CommandActor, CommandSource};
-use UnchainedPlugin::unchained::tools::command_parser::parse_command;
+use UnchainedPlugin::unchained::{
+    events::{
+        combat::{CombatActor, DamageSource},
+        models::{ActorIdentity, ChatSource, CommandActor, CommandSource, GameChatMessage, GameEvent, Kill},
+    },
+    features::{discord::{initialize_discord_system, DiscordConfig}, events::EVENT_SYSTEM},
+    logging::init_logging,
+    tools::command_parser::parse_command,
+};
 use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
-use UnchainedPlugin::unchained::features::events::EVENT_SYSTEM;
-use UnchainedPlugin::unchained::logging::init_logging;
 use std::io::{self, Write};
-use UnchainedPlugin::unchained::features::discord::initialize_discord_system;
 
 fn main() {
     init_logging(None, None).expect("Failed to initialize logging");
-    sinfo!("Discord Mock Server Starting!");
-    
-    let config = DiscordConfig {
-        bot_token: "YOUR_TOKEN_HERE".to_string(),
-        dashboard_channel_id: Some(serenity::all::ChannelId::new(1)),
-        general_chat_channel_id: Some(serenity::all::ChannelId::new(1)),
-        admin_notification_channel_id: Some(serenity::all::ChannelId::new(1)),
-        event_log_channel_id: Some(serenity::all::ChannelId::new(1)),
+    let channel = serenity::all::ChannelId::new(1);
+    initialize_discord_system(DiscordConfig {
+        bot_token: "YOUR_TOKEN_HERE".into(),
+        dashboard_channel_id: Some(channel),
+        general_chat_channel_id: Some(channel),
+        admin_notification_channel_id: Some(channel),
+        event_log_channel_id: Some(channel),
         ..Default::default()
-    };
-
-    initialize_discord_system(config);
+    });
 
     sinfo!("Discord Mock Server Started!");
     sinfo!("Commands: join <name>, kill <killer> <victim>, chat <msg>, dchat <command>, exit");
 
+    let mut input = String::new();
     loop {
         print!("> ");
         io::stdout().flush().unwrap();
-
-        let mut input = String::new();
+        input.clear();
         if io::stdin().read_line(&mut input).unwrap() == 0 { break; }
-        let parts: Vec<&str> = input.split_whitespace().collect();
-
-        match parts.as_slice() {
-            ["join", name] => {
-                EVENT_SYSTEM.game_event_publisher.publish(GameEvent::JoinEvent(name.to_string()));
-            }
-            ["kill", k, v] => {
-                EVENT_SYSTEM.game_event_publisher.publish(GameEvent::KillEvent(Kill {
-                    killer: CombatActor::new(k.to_string(), false),
-                    victim: CombatActor::new(v.to_string(), false),
-                    other_killers: vec![],
-                    kill_reason: "Damage",
-                    random_seed: 0,
-                    dead_character_id: 0,
-                    attach_to_projectile: false,
-                    damage: DamageSource {
-                        amount: 50.0,
-                        source: "MockSword".to_string(),
-                        attack_type: "Slash",
-                    },
-                }));
-            }
-            ["chat", ..] => {
-                let msg = parts[1..].join(" ");
-                EVENT_SYSTEM.game_event_publisher.publish(GameEvent::GameChatMessageEvent(GameChatMessage {
-                    chat_source: ChatSource::Player {
-                        channel: EChatType::Admin,
-                        faction: None,
-                    },
-                    sender: "MockPlayer".to_string(), 
-                    message: msg,
-                }));
-            }
+        let line = input.trim();
+        let words: Vec<_> = line.split_whitespace().collect();
+        let event = match words.as_slice() {
+            ["exit"] => break,
+            ["join", name] => GameEvent::JoinEvent(name.to_string()),
+            ["kill", killer, victim] => GameEvent::KillEvent(Kill {
+                killer: CombatActor::new(killer.to_string(), false),
+                victim: CombatActor::new(victim.to_string(), false),
+                other_killers: vec![],
+                kill_reason: "Damage",
+                random_seed: 0,
+                dead_character_id: 0,
+                attach_to_projectile: false,
+                damage: DamageSource { amount: 50.0, source: "MockSword".into(), attack_type: "Slash" },
+            }),
+            ["chat", message @ ..] => GameEvent::GameChatMessageEvent(GameChatMessage {
+                chat_source: ChatSource::Player { channel: EChatType::Admin, faction: None },
+                sender: "MockPlayer".into(),
+                message: message.join(" "),
+            }),
             ["dchat", ..] => {
-                let Some(command) = parse_command(input.trim()["dchat".len()..].trim_start()) else {
-                    continue;
-                };
+                let Some(command) = parse_command(line["dchat".len()..].trim_start()) else { continue };
                 let actor = CommandActor {
                     display_name: "MockDiscUser".into(),
-                    identity: ActorIdentity::DiscordUser { user_id: 1234, channel_id: 1, roles: vec![] },
+                    identity: ActorIdentity::DiscordUser { user_id: 1234, channel_id: channel.get(), roles: vec![] },
                 };
-                EVENT_SYSTEM.game_event_publisher.publish(GameEvent::CommandExecutedEvent(
-                    command.into_request(actor, CommandSource::Discord),
-                ));
+                GameEvent::CommandExecutedEvent(command.into_request(actor, CommandSource::Discord))
             }
-            ["exit"] => break,
-            _ => println!("Unknown command. Try 'join Arthur'"),
-        }
+            _ => {
+                println!("Unknown command. Try 'join Arthur'");
+                continue;
+            }
+        };
+        EVENT_SYSTEM.game_event_publisher.publish(event);
     }
 }
