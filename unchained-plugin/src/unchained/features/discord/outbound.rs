@@ -814,6 +814,34 @@ mod tests {
         fast_task.await.unwrap();
     }
 
+    #[cfg(feature = "server_registration")]
+    #[tokio::test]
+    async fn dashboard_keeps_server_details_across_live_map_and_player_updates() {
+        use crate::unchained::events::bus::Subscriber;
+        use crate::unchained::features::server_browser::server_metadata::ServerStatus;
+        use crate::unchained::modules::discord::dashboard::DashboardSubscriber;
+
+        let (outbox, _) = channel();
+        let mut dashboard = DashboardSubscriber::new(outbox.clone());
+        dashboard.on_event(&GameEvent::ServerStatusEvent(ServerStatus {
+            name: "Test server".into(), description: "Public".into(), password_protected: false,
+            current_map: "First".into(), player_count: 2, max_players: 16,
+            all_mods: vec![], active_mods: vec![],
+        })).await;
+        dashboard.on_tick().await;
+        dashboard.on_event(&GameEvent::MapChangeEvent("Second".into())).await;
+        dashboard.on_event(&event("Player")).await;
+        dashboard.on_tick().await;
+        let embed = serde_json::to_value(outbox.dashboard.borrow().as_ref().unwrap()).unwrap();
+        assert_eq!(embed["title"], "🛡️ Test server");
+        assert_eq!(embed["description"], "Public");
+        let fields = embed["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), 3);
+        for (name, value) in [("Map", "Second"), ("Players", "3/16"), ("Active Mods", "None")] {
+            assert!(fields.iter().any(|field| field["name"] == name && field["value"] == value));
+        }
+    }
+
     #[tokio::test]
     async fn discord_callbacks_never_wait_for_a_blocked_transport() {
         use crate::unchained::events::broadcast::BroadcastMessage;
