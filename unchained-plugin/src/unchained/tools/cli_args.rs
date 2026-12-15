@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU64;
-use clap::{CommandFactory, Parser};
+use clap::{parser::ValueSource, CommandFactory, FromArgMatches, Parser};
 
 pub type IniMap = HashMap<String, HashMap<String, HashMap<String, String>>>;
 
@@ -16,7 +16,7 @@ fn parse_discord_role(value: &str) -> Result<(NonZeroU64, String), &'static str>
 #[derive(Parser)]
 #[command(name = "Chivalry 2 Unchained", author = "Unchained Team", version, about, long_about = None)]
 pub struct CLIArgs {
-    #[arg(long = "server-mods", value_delimiter = ',', required = false)]
+    #[arg(long, value_delimiter = ',')]
     pub server_mods: Option<Vec<String>>,
 
     #[arg(skip)]
@@ -32,7 +32,7 @@ pub struct CLIArgs {
     pub apply_desync_patch: bool,
 
     #[cfg(feature="move-autonomous-desync")]
-    #[arg(long = "tick-actor-patch")]
+    #[arg(long)]
     pub tick_actor_patch: bool,
 
     #[arg(long = "nullrhi")]
@@ -41,17 +41,17 @@ pub struct CLIArgs {
     #[arg(long = "next-map-name")]
     pub next_map: Option<String>,
 
-    #[arg(long = "launched-profile")]
+    #[arg(long)]
     pub launched_profile: Option<String>,
 
-    #[arg(long = "unchained-profile-location")]
+    #[arg(long)]
     pub unchained_profile_location: Option<String>,
 
-    #[arg(long = "playable-listen")]
+    #[arg(long)]
     pub playable_listen: bool,
 
     /// Register the server with the server browser backend (servers only).
-    #[arg(long = "register")]
+    #[arg(long)]
     pub register: bool,
     /// Disable signed admission and authoritative PlayFab identity validation.
     #[arg(long)]
@@ -66,16 +66,13 @@ pub struct CLIArgs {
     #[arg(long, default_value = "300")]
     pub ban_list_check_interval_secs: std::num::NonZeroU32,
 
-    #[arg(
-        long = "server-browser-backend",
-        default_value = "https://servers.polehammer.net"
-    )]
+    #[arg(long, default_value = "https://servers.polehammer.net")]
     pub server_browser_backend: String,
 
     // Keep localhost as the default so local test servers remain visible in
     // normal IPv4 launches; IPv6 auto mode does not publish this default
     // unless --local-ip was explicitly supplied.
-    #[arg(long = "local-ip", default_value = "127.0.0.1")]
+    #[arg(long, default_value = "127.0.0.1")]
     pub local_ip: String,
 
     #[arg(skip)]
@@ -87,10 +84,10 @@ pub struct CLIArgs {
     #[arg(long = "use-ipv6")]
     pub use_ipv6: bool,
 
-    #[arg(long = "server-password")]
+    #[arg(long)]
     pub server_password: Option<String>,
 
-    #[arg(long = "platform")]
+    #[arg(long)]
     pub platform: Option<String>,
 
     #[arg(long = "saveddirsuffix")]
@@ -101,7 +98,7 @@ pub struct CLIArgs {
     pub log4rs_yaml: Option<String>,
 
     /// Reuse inherited stdout/stderr or attach to the parent console; console spawning is independent.
-    #[arg(long = "attach-stdio")]
+    #[arg(long)]
     pub attach_stdio: bool,
 
     /// Emit ANSI colors for styled console logs when stdout is redirected.
@@ -109,7 +106,7 @@ pub struct CLIArgs {
     pub force_colored_stdout: bool,
 
     /// Never create a console window; do not attach to the parent console.
-    #[arg(long = "no-spawn-console")]
+    #[arg(long)]
     pub no_spawn_console: bool,
 
     #[arg(long = "GameServerPingPort", default_value = "3075")]
@@ -123,42 +120,42 @@ pub struct CLIArgs {
 
     /// Number of mod package files handed to the Asset Registry per engine
     /// call during the startup registration (default 128).
-    #[arg(long = "mod-map-batch", default_value_t = 128)]
+    #[arg(long, default_value_t = 128)]
     pub mod_map_batch: usize,
 
     /// Test only the cooked ModAssetRegistry.bin merge path at startup. This
     /// disables legacy map/marker header discovery and registration.
-    #[arg(long = "mod-asset-registry-only")]
+    #[arg(long)]
     pub mod_asset_registry_only: bool,
 
-    #[arg(long = "discord-admin-channel-id")]
+    #[arg(long)]
     pub discord_admin_channel_id: Option<u64>,
 
-    #[arg(long = "discord-general-channel-id")]
+    #[arg(long)]
     pub discord_general_channel_id: Option<u64>,
 
-    #[arg(long = "discord-dashboard-channel-id")]
+    #[arg(long)]
     pub discord_dashboard_channel_id: Option<u64>,
 
-    #[arg(long = "discord-event-log-channel-id")]
+    #[arg(long)]
     pub discord_event_log_channel_id: Option<u64>,
 
     /// Discord role to mention for admin alerts. Grants no command access.
-    #[arg(long = "discord-moderator-mention-role-id")]
+    #[arg(long)]
     pub discord_moderator_mention_role_id: Option<u64>,
 
     /// Grant a game role to members of a Discord role. Repeat for each mapping.
     #[arg(long, value_name = "DISCORD_ROLE_ID:GAME_ROLE", value_parser = parse_discord_role)]
     pub discord_role_map: Vec<(NonZeroU64, String)>,
 
-    #[arg(long = "discord-bot-token")]
+    #[arg(long)]
     pub discord_bot_token: Option<String>,
 
-    #[arg(long = "discord-mention-admins", action = clap::ArgAction::Set,
+    #[arg(long, action = clap::ArgAction::Set,
           num_args = 0..=1, default_value = "true", default_missing_value = "true")]
     pub discord_mention_admins: bool,
 
-    #[arg(long = "motd")]
+    #[arg(long)]
     pub motd: Option<String>,
 
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -235,20 +232,12 @@ impl std::fmt::Debug for CLIArgs {
 impl CLIArgs {
     fn process_ini_map(raw_args: &[String]) -> IniMap {
         let mut map: IniMap = HashMap::new();
-        for arg in raw_args {
-            if let Some(stripped) = arg.strip_prefix("-ini:") {
-                // Split into File, Section, and Key=Value
-                let parts: Vec<&str> = stripped.splitn(3, ':').collect();
-                if let [file, section, kv_pair] = parts.as_slice() {
-                    if let Some((key, value)) = kv_pair.split_once('=') {
-                        map.entry(file.to_string())
-                            .or_default()
-                            .entry(section.to_string())
-                            .or_default()
-                            .insert(key.to_string(), value.to_string());
-                    }
-                }
-            }
+        for arg in raw_args.iter().filter_map(|arg| arg.strip_prefix("-ini:")) {
+            let Some((file, rest)) = arg.split_once(':') else { continue };
+            let Some((section, pair)) = rest.split_once(':') else { continue };
+            let Some((key, value)) = pair.split_once('=') else { continue };
+            map.entry(file.into()).or_default().entry(section.into()).or_default()
+                .insert(key.into(), value.into());
         }
         map
     }
@@ -267,90 +256,60 @@ impl CLIArgs {
 
     pub fn find_ini_value(&self, paths: &[(&str, &str, &str)]) -> Option<&str> {
         paths.iter().find_map(|(file, section, key)| {
-            self.ini_overrides
-                .get(*file)?
-                .get(*section)?
-                .get(*key)
-                .map(|s| s.as_str()) // Explicitly convert to &str before the closure returns
+            self.ini_overrides.get(*file)?.get(*section)?.get(*key).map(String::as_str)
         })
     }
 }
 
 pub fn load_cli() -> Result<CLIArgs, clap::error::Error> {
-    let args = std::env::args();
-    let parsed = normalize_and_filter_args(args);
-    let local_ip_explicit = parsed.iter().any(|arg| {
-        arg == "--local-ip" || arg.starts_with("--local-ip=")
-    });
-    let mut cli = CLIArgs::try_parse_from(parsed)?;
-    cli.local_ip_explicit = local_ip_explicit;
-    cli.ini_overrides = CLIArgs::process_ini_map(&cli.extra_args);
-    Ok(cli)
+    parse_game_args(std::env::args())
 }
 
-// We're using a mix of cli arg types, normalize them to --key value(s)
-// e.g. -rcon 9001, -epicsomething=blablabla, Port=7777, -saveddirsuffix=test
-// This function converts all of those to --convention. It also drops game_identifier
-// To parse it all with clap, it checks against entries in CLIArgs and filters out unhandled ones
-fn normalize_and_filter_args<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
-    let mut args = args.into_iter();
-    let bin_name = args.next().unwrap_or_else(|| "app".to_string());
-
-    let known_flags: Vec<String> = CLIArgs::command()
-        .get_arguments()
-        .filter_map(|a| a.get_long().map(|s| format!("--{s}")))
-        .collect();
-
-    let mut result = vec![bin_name];
+// Accept UE's -rcon 9001, Port=7777 and -saveddirsuffix=test alongside --long flags.
+fn parse_game_args(args: impl IntoIterator<Item = String>) -> Result<CLIArgs, clap::Error> {
+    let command = CLIArgs::command();
+    let known: HashSet<_> = command.get_arguments().filter_map(|arg| arg.get_long()).collect();
+    let mut args = args.into_iter().peekable();
+    let mut result = vec![args.next().unwrap_or_else(|| "app".into())];
     let mut ini_args = vec![];
-    let mut args = args.peekable();
-
     while let Some(arg) = args.next() {
-        // 1. Short-circuit INIs so they don't break flag/value pairs
         if arg.starts_with("-ini:") {
             ini_args.push(arg);
             continue;
         }
-
-        // 2. Split or Normalize
-        let (flag, value_opt): (String, Option<String>) = if let Some((k, v)) = arg.split_once('=') {
-            (format!("--{}", k.trim_start_matches('-')), Some(v.to_string()))
-        } else if arg.starts_with('-') && !arg.starts_with("--") && arg.len() > 2 {
-            (format!("--{}", &arg[1..]), None)
-        } else {
-            (arg.clone(), None)
+        let (name, value) = match arg.split_once('=') {
+            Some((key, value)) => (key.trim_start_matches('-'), Some(value)),
+            None if arg.starts_with('-') => (arg.strip_prefix("--").unwrap_or(&arg[1..]), None),
+            None => continue,
         };
-
-        // 3. Match against known flags
-        if known_flags.contains(&flag) {
-            result.push(flag);
-            if let Some(v) = value_opt {
-                result.push(v);
-            } else {
-                // Peek for the value if not provided via '='
-                while let Some(peek) = args.peek() {
-                    if !peek.starts_with('-') && !peek.contains('=') {
-                        result.push(args.next().unwrap());
-                    } else {
-                        break;
-                    }
-                }
+        if !known.contains(name) { continue; }
+        result.push(format!("--{name}"));
+        if let Some(value) = value {
+            result.push(value.into());
+        } else {
+            while let Some(value) = args.next_if(|v| !v.starts_with('-') && !v.contains('=')) {
+                result.push(value);
             }
         }
     }
-
-    // need to add -ini fields at the end, otherwise clap chokes
+    // Keep INI overrides last so they cannot consume subsequent plugin options.
     result.extend(ini_args);
-    result
+    let mut matches = command.try_get_matches_from(result)?;
+    let explicit = matches.value_source("local_ip") == Some(ValueSource::CommandLine);
+    let mut cli = CLIArgs::from_arg_matches_mut(&mut matches)?;
+    cli.local_ip_explicit = explicit;
+    cli.ini_overrides = CLIArgs::process_ini_map(&cli.extra_args);
+    Ok(cli)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn discord_role_map_accepts_repeated_mappings_and_rejects_invalid_entries() {
-        use super::*;
         let raw = ["app", "-discord-role-map=7:referee", "--discord-role-map", "7:scorekeeper"];
-        let cli = CLIArgs::try_parse_from(normalize_and_filter_args(raw.map(String::from))).unwrap();
+        let cli = parse_game_args(raw.map(String::from)).unwrap();
         let id = NonZeroU64::new(7).unwrap();
         assert_eq!(cli.discord_role_map, [(id, "referee".into()), (id, "scorekeeper".into())]);
         for invalid in ["7", "0:admin", "name:admin", "7:", "7:  "] {
@@ -360,11 +319,9 @@ mod tests {
 
     #[test]
     fn accepts_retired_launcher_banlist_flag() {
-        use clap::Parser;
-        let args = super::normalize_and_filter_args(
+        let args = parse_game_args(
             ["app", "-rcon", "9001", "--use-backend-banlist", "--register"].map(String::from),
-        );
-        let args = super::CLIArgs::try_parse_from(args).unwrap();
+        ).unwrap();
         assert!(args.legacy_backend_banlist);
         assert!(args.register);
         assert!(!args.no_validate_players);
@@ -372,7 +329,6 @@ mod tests {
 
     #[test]
     fn player_validation_defaults_on_with_a_single_opt_out() {
-        use clap::Parser;
         assert!(!CLIArgs::try_parse_from(["app"]).unwrap().no_validate_players);
         let args = CLIArgs::try_parse_from([
             "app", "--no-validate-players",
@@ -381,7 +337,6 @@ mod tests {
         assert!(args.no_validate_players);
         assert_eq!(args.server_browser_backend, "http://127.0.0.1:12345");
     }
-    use super::*;
 
     #[test_case::test_case(false, None, false; "client_without_motd")]
     #[test_case::test_case(false, Some("Welcome"), false; "client_with_motd")]
@@ -401,7 +356,7 @@ mod tests {
         assert!(!CLIArgs::try_parse_from(["app"]).unwrap().attach_stdio);
         for flag in ["--attach-stdio", "-attach-stdio"] {
             let raw = ["app", "TBL", flag, "--rcon", "9001", "-nullrhi"];
-            let cli = CLIArgs::try_parse_from(normalize_and_filter_args(raw.into_iter().map(str::to_owned))).unwrap();
+            let cli = parse_game_args(raw.map(String::from)).unwrap();
             assert!(cli.attach_stdio);
             assert!(!cli.no_spawn_console);
             assert_eq!(cli.rcon_port, Some(9001));
@@ -416,7 +371,7 @@ mod tests {
         assert!(!CLIArgs::try_parse_from(["app"]).unwrap().no_spawn_console);
         for flag in ["--no-spawn-console", "-no-spawn-console"] {
             let raw = ["app", "TBL", flag, "--rcon", "9001", "-nullrhi"];
-            let cli = CLIArgs::try_parse_from(normalize_and_filter_args(raw.into_iter().map(str::to_owned))).unwrap();
+            let cli = parse_game_args(raw.map(String::from)).unwrap();
             assert!(cli.no_spawn_console);
             assert!(!cli.attach_stdio);
             assert_eq!(cli.rcon_port, Some(9001));
@@ -518,8 +473,7 @@ mod tests {
     fn discord_mention_value_does_not_swallow_later_flags() {
         for mention in ["false", "true"] {
             let args = ["app", "--discord-mention-admins", mention, "--desync-patch", "-nullrhi"];
-            let normalized = normalize_and_filter_args(args.into_iter().map(str::to_owned));
-            let parsed = CLIArgs::try_parse_from(normalized).unwrap();
+            let parsed = parse_game_args(args.map(String::from)).unwrap();
             assert_eq!(parsed.discord_mention_admins, mention == "true");
             assert!(parsed.apply_desync_patch);
             assert!(parsed.is_headless);
@@ -531,19 +485,25 @@ mod tests {
 
     #[test]
     fn test_normalize_ue_style_args() {
-        let args = vec![
-            "app".to_string(),
-            "-rcon".to_string(), "9001".to_string(),
-            "Port=7777".to_string(),
-            "-nullrhi".to_string(),
-            "-ini:Game:/Script/Engine.GameSession:MaxPlayers=64".to_string(),
-            "UnknownArg=Value".to_string(),
-            "-UnknownFlag".to_string(),
-        ];
-        let normalized = normalize_and_filter_args(args);
-        
-        assert_eq!(normalized, ["app", "--rcon", "9001", "--Port", "7777", "--nullrhi",
-            "-ini:Game:/Script/Engine.GameSession:MaxPlayers=64"]);
+        let ini = "-ini:Game:/Script/Engine.GameSession:MaxPlayers=64";
+        let cli = parse_game_args([
+            "app", "-rcon", "9001", "Port=8123", "-nullrhi", ini, "UnknownArg=Value", "-UnknownFlag",
+        ].map(String::from)).unwrap();
+        assert_eq!(cli.rcon_port, Some(9001));
+        assert_eq!(cli.game_port, 8123);
+        assert!(cli.is_headless);
+        assert_eq!(cli.extra_args, [ini]);
+        assert_eq!(cli.find_ini_value(&[("Game", "/Script/Engine.GameSession", "MaxPlayers")]), Some("64"));
+    }
+
+    #[test]
+    fn explicit_local_ip_is_distinct_from_the_same_default() {
+        for args in [vec!["app"], vec!["app", "--local-ip", "127.0.0.1"], vec!["app", "-local-ip=127.0.0.1"]] {
+            let explicit = args.len() > 1;
+            let cli = parse_game_args(args.into_iter().map(String::from)).unwrap();
+            assert_eq!(cli.local_ip, "127.0.0.1");
+            assert_eq!(cli.local_ip_explicit, explicit);
+        }
     }
 
     #[test]
@@ -572,15 +532,7 @@ mod tests {
 
     #[test]
     fn test_find_ini_value() {
-        let mut ini_overrides = HashMap::new();
-        let mut engine_map = HashMap::new();
-        let mut log_map = HashMap::new();
-        log_map.insert("LogHttp".to_string(), "VeryVerbose".to_string());
-        engine_map.insert("[Core.Log]".to_string(), log_map);
-        ini_overrides.insert("Engine".to_string(), engine_map);
-
-        let mut cli = CLIArgs::try_parse_from(["app"]).unwrap();
-        cli.ini_overrides = ini_overrides;
+        let cli = parse_game_args(["app", "-ini:Engine:[Core.Log]:LogHttp=VeryVerbose"].map(String::from)).unwrap();
 
         let paths = [
             ("Engine", "[Core.Log]", "LogHttp"),
@@ -606,22 +558,19 @@ mod tests {
 
     #[test]
     fn test_normalize_mixed_order() {
-        let args = vec![
-            "app".to_string(),
-            "-ini:G:S:K=V".to_string(),
-            "--rcon".to_string(), "9001".to_string(),
-            "-unchained".to_string(),
-        ];
-        let normalized = normalize_and_filter_args(args);
-        
-        assert_eq!(normalized, ["app", "--rcon", "9001", "--unchained", "-ini:G:S:K=V"]);
+        let cli = parse_game_args([
+            "app", "-ini:G:S:K=V", "--rcon", "9001", "-unchained", "-ini:G:S:K=V:2=3",
+        ].map(String::from)).unwrap();
+        assert_eq!(cli.rcon_port, Some(9001));
+        assert!(cli.is_unchained);
+        assert_eq!(cli.extra_args, ["-ini:G:S:K=V", "-ini:G:S:K=V:2=3"]);
+        assert_eq!(cli.find_ini_value(&[("G", "S", "K")]), Some("V:2=3"));
     }
 
     #[test_case::test_case(vec!["app", "-saveddirsuffix=test"]; "equals")]
     #[test_case::test_case(vec!["app", "-saveddirsuffix", "test"]; "separate")]
     fn test_saved_dir_suffix(args: Vec<&str>) {
-        let normalized = normalize_and_filter_args(args.into_iter().map(str::to_owned));
-        let cli = CLIArgs::try_parse_from(normalized).unwrap();
+        let cli = parse_game_args(args.into_iter().map(String::from)).unwrap();
         assert_eq!(cli.saved_dir_suffix.as_deref(), Some("test"));
     }
 
@@ -635,14 +584,8 @@ mod tests {
 
     #[test]
     fn test_extra_args_handling() {
-        let args = vec![
-            "app".to_string(),
-            "--rcon".to_string(), "9001".to_string(),
-            "SomethingElse".to_string(),
-            "-UnknownFlag".to_string(),
-        ];
-        let normalized = normalize_and_filter_args(args);
-
-        assert_eq!(normalized, vec!["app".to_string(), "--rcon".to_string(), "9001".to_string(), "SomethingElse".to_string()]);
+        let cli = parse_game_args(["app", "--rcon", "9001", "SomethingElse", "-UnknownFlag"].map(String::from)).unwrap();
+        assert_eq!(cli.rcon_port, Some(9001));
+        assert_eq!(cli.extra_args, ["SomethingElse"]);
     }
 }
