@@ -6,7 +6,7 @@ use serenity::all::{CreateAllowedMentions, CreateMessage, RoleId};
 use serenity::builder::CreateEmbed;
 
 use crate::unchained::commands::Command;
-use crate::unchained::events::models::{AdminAlert, CommandRequest, GameEvent, PermissionFlags};
+use crate::unchained::events::models::{AdminAlert, CommandRequest, GameEvent};
 
 #[derive(Clone)]
 pub struct AdminAlertModule {
@@ -71,10 +71,6 @@ pub struct AdminAlertArgs {
 
 #[async_trait]
 impl Command<AdminAlertArgs> for AdminAlertModule {
-    fn required_permissions(&self) -> PermissionFlags {
-        PermissionFlags::empty()
-    }
-
     async fn execute(&self, args: AdminAlertArgs, command: &CommandRequest) {
         self.game_event_publisher
             .publish(GameEvent::AdminAlertEvent(AdminAlert {

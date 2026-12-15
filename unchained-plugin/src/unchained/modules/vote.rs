@@ -34,7 +34,8 @@ use crate::unchained::events::broadcast::BroadcastMessage;
 use crate::unchained::events::bus::EventPublisher;
 
 use crate::unchained::commands::Command;
-use crate::unchained::events::models::{CommandSource, CommandRequest, PermissionFlags};
+use crate::unchained::events::models::CommandRequest;
+use unchained_plugin_proc_macros::game_command;
 // use crate::unchained::features::events::EVENT_SYSTEM;
 
 /// Trait that defines a specific type of vote's behavior
@@ -198,8 +199,8 @@ use crate::unchained::features::native_chat::send_ingame_message;
 
 pub type SharedVotingState = Arc<Mutex<VotingState>>;
 
+#[game_command(input(chat), name = "vote", about = "Start a new vote")]
 #[derive(Parser, Debug)]
-#[command(name = "vote", about = "Start a new vote")]
 pub struct VoteArgs {
     /// The type of vote to start (e.g., map, kick)
     pub vote_name: Option<String>,
@@ -240,12 +241,6 @@ impl VoteCommand {
 
 #[async_trait]
 impl Command<VoteArgs> for VoteCommand {
-    fn required_permissions(&self) -> PermissionFlags {
-        PermissionFlags::START_VOTE
-    }
-    fn required_source(&self) -> Option<CommandSource> {
-        Some(CommandSource::GameChat)
-    }
     fn group(&self) -> String {
         "Voting".to_string()
     }
@@ -360,8 +355,8 @@ impl Command<VoteArgs> for VoteCommand {
     }
 }
 
+#[game_command(input(chat), name = "yes", about = "Vote YES on the active poll")]
 #[derive(Parser, Debug)]
-#[command(name = "yes", about = "Vote YES on the active poll")]
 pub struct YesArgs {}
 
 pub struct YesCommand {
@@ -377,13 +372,6 @@ impl YesCommand {
 
 #[async_trait]
 impl Command<YesArgs> for YesCommand {
-    fn required_permissions(&self) -> PermissionFlags {
-        PermissionFlags::START_VOTE
-    }
-
-    fn required_source(&self) -> Option<CommandSource> {
-        Some(CommandSource::GameChat)
-    }
     fn group(&self) -> String {
         "Voting".to_string()
     }
@@ -400,8 +388,8 @@ impl Command<YesArgs> for YesCommand {
     }
 }
 
+#[game_command(input(chat), name = "no", about = "Vote NO on the active poll")]
 #[derive(Parser, Debug)]
-#[command(name = "no", about = "Vote NO on the active poll")]
 pub struct NoArgs {}
 
 pub struct NoCommand {
@@ -417,13 +405,6 @@ impl NoCommand {
 
 #[async_trait]
 impl Command<NoArgs> for NoCommand {
-    fn required_permissions(&self) -> PermissionFlags {
-        PermissionFlags::START_VOTE   
-    }
-
-    fn required_source(&self) -> Option<CommandSource> {
-        Some(CommandSource::GameChat)
-    }
     fn group(&self) -> String {
         "Voting".to_string()
     }
@@ -439,8 +420,8 @@ impl Command<NoArgs> for NoCommand {
     }
 }
 
+#[game_command(input(any), role = "moderator", name = "cancel", about = "Cancel the current active vote")]
 #[derive(Parser, Debug)]
-#[command(name = "cancel", about = "Cancel the current active vote")]
 pub struct CancelVoteArgs {}
 
 pub struct CancelVoteCommand {
@@ -449,9 +430,6 @@ pub struct CancelVoteCommand {
 
 #[async_trait]
 impl Command<CancelVoteArgs> for CancelVoteCommand {
-    fn required_permissions(&self) -> PermissionFlags {
-        PermissionFlags::MODERATOR
-    }
     async fn execute(&self, _args: CancelVoteArgs, command: &CommandRequest) {
         let mut state = self.state.lock().await;
         if state.active_vote.is_some() {
@@ -465,8 +443,8 @@ impl Command<CancelVoteArgs> for CancelVoteCommand {
 mod tests {
     use super::*;
     use crate::unchained::events::bus::Subscriber;
-    use crate::unchained::events::models::{CommandActor, ActorIdentity, ActorPermissions, PermissionFlags, CommandSource, GameEvent};
-    use crate::unchained::test_utils::{mock_actor_elevated, mock_game_event_publisher};
+    use crate::unchained::events::models::{CommandActor, ActorIdentity, CommandSource, GameEvent};
+    use crate::unchained::test_utils::{mock_actor, mock_broadcaster, mock_game_event_publisher};
     use crate::unchained::modules::command::CommandSubscriber;
 
     #[derive(Parser, Clone, Debug, PartialEq)]
@@ -491,33 +469,6 @@ mod tests {
     struct MockPlayerCountProvider(usize);
     impl PlayerCountProvider for MockPlayerCountProvider {
         fn get_player_count(&self) -> usize { self.0 }
-    }
-
-    fn mock_broadcaster() -> (&'static EventPublisher<BroadcastMessage>, Arc<Mutex<Vec<BroadcastMessage>>>) {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let messages = Arc::new(Mutex::new(Vec::new()));
-        let messages_clone = Arc::clone(&messages);
-
-        tokio::spawn(async move {
-            while let Some(msg) = rx.recv().await {
-                messages_clone.lock().await.push(msg);
-            }
-        });
-
-        (Box::leak(Box::new(EventPublisher::new(tx))), messages)
-    }
-
-    fn mock_actor(name: &str, elevated: bool) -> CommandActor {
-        CommandActor {
-            display_name: name.to_string(),
-            identity: ActorIdentity::GamePlayer {
-                player_id: 123,
-                display_name: name.to_string(),
-            },
-            permissions: ActorPermissions {
-                flags: if elevated { PermissionFlags::ADMIN } else { PermissionFlags::USER },
-            },
-        }
     }
 
     fn mock_game_command(actor: CommandActor, args: Vec<String>) -> CommandRequest {
@@ -571,7 +522,7 @@ mod tests {
         let (broadcaster, _messages) = mock_broadcaster();
         let cmd = VoteCommand { state: state.clone(), broadcaster };
         
-        let actor = mock_actor("Initiator", false);
+        let actor = mock_actor("Initiator");
         let game_cmd = mock_game_command(actor, vec!["TournamentGrounds".into()]);
         let args = VoteArgs { vote_name: Some("mockvote".into()), args: vec!["TournamentGrounds".into()] };
 
@@ -612,8 +563,8 @@ mod tests {
         let yes_cmd = YesCommand { state, broadcaster: publisher };
         let no_cmd = NoCommand { state, broadcaster: publisher };
 
-        let voter1 = mock_actor("Voter1", false);
-        let voter2 = mock_actor("Voter2", false);
+        let voter1 = mock_actor("Voter1");
+        let voter2 = mock_actor("Voter2");
 
         yes_cmd.execute(YesArgs {}, &mock_game_command(voter1.clone(), vec![])).await;
         no_cmd.execute(NoArgs {}, &mock_game_command(voter2.clone(), vec![])).await;
@@ -636,7 +587,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cancel_vote_permissions() {
+    async fn chat_cancel_requires_server_authorization() {
         let (broadcaster, _messages) = mock_broadcaster();
         let (game_event_pub, _events) = mock_game_event_publisher();
         let mut subscriber = CommandSubscriber::new(broadcaster, game_event_pub);
@@ -660,37 +611,17 @@ mod tests {
             });
         }
 
-        // Regular user tries to cancel
-        let user = mock_actor_elevated("RegularUser", false);
-        let event = GameEvent::CommandRequestEvent(CommandRequest {
-            name: "cancel".to_string(),
-            args: vec![],
-            raw_args: "".to_string(),
-            actor: user,
-            source: CommandSource::GameChat,
-        });
-        subscriber.on_event(&event).await;
-        
-        {
-            let s = state.lock().await;
-            assert!(s.active_vote.is_some(), "Vote should NOT be cancelled by regular user");
-        }
+        let mut req = mock_game_command(mock_actor("Player"), vec![]);
+        req.name = "cancel".into();
+        subscriber.on_event(&GameEvent::CommandRequestEvent(req.clone())).await;
+        assert!(state.lock().await.active_vote.is_some());
 
-        // Admin tries to cancel
-        let admin = mock_actor_elevated("AdminUser", true);
-        let event = GameEvent::CommandRequestEvent(CommandRequest {
-            name: "cancel".to_string(),
-            args: vec![],
-            raw_args: "".to_string(),
-            actor: admin,
-            source: CommandSource::GameChat,
-        });
-        subscriber.on_event(&event).await;
-
-        {
-            let s = state.lock().await;
-            assert!(s.active_vote.is_none(), "Vote SHOULD be cancelled by admin");
-        }
+        req.actor.identity = ActorIdentity::AuthorizedRpcPlayer {
+            player_id: 123,
+            command_type: std::any::TypeId::of::<CancelVoteArgs>(),
+        };
+        subscriber.on_event(&GameEvent::CommandRequestEvent(req)).await;
+        assert!(state.lock().await.active_vote.is_none());
     }
 
     // TODO: inject send_ingame_message as a dependency so these tests work
@@ -704,12 +635,12 @@ mod tests {
         let cmd = VoteCommand { state: state.clone(), broadcaster };
 
         // Start first vote
-        let actor1 = mock_actor("User1", false);
+        let actor1 = mock_actor("User1");
         let game_cmd1 = mock_game_command(actor1, vec!["Target1".into()]);
         cmd.execute(VoteArgs { vote_name: Some("mockvote".into()), args: vec!["Target1".into()] }, &game_cmd1).await;
 
         // Try start second vote
-        let actor2 = mock_actor("User2", false);
+        let actor2 = mock_actor("User2");
         let game_cmd2 = mock_game_command(actor2, vec!["Target2".into()]);
         cmd.execute(VoteArgs { vote_name: Some("mockvote".into()), args: vec!["Target2".into()] }, &game_cmd2).await;
 
@@ -728,7 +659,7 @@ mod tests {
         let (broadcaster, messages) = mock_broadcaster();
         let cmd = VoteCommand { state: state.clone(), broadcaster };
 
-        let actor = mock_actor("User1", false);
+        let actor = mock_actor("User1");
         let mut game_cmd = mock_game_command(actor, vec!["help".into()]);
 
         // 1. Test Discord source (should have emojis)
@@ -767,7 +698,7 @@ mod tests {
         let (broadcaster, _messages) = mock_broadcaster();
         let cmd = VoteCommand { state: state.clone(), broadcaster };
 
-        let actor = mock_actor("User1", false);
+        let actor = mock_actor("User1");
         let game_cmd = mock_game_command(actor, vec!["invalid".into()]);
 
         cmd.execute(VoteArgs { vote_name: Some("invalid".into()), args: vec![] }, &game_cmd).await;

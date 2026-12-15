@@ -1,6 +1,6 @@
 ﻿
 use crate::unchained::commands::Command;
-use crate::unchained::events::models::{CommandRequest, PermissionFlags};
+use crate::unchained::events::models::CommandRequest;
 use crate::unchained::tools::hook_globals::globals;
 use async_trait::async_trait;
 use clap::Parser;
@@ -15,7 +15,6 @@ pub struct ListModsCommand;
 #[async_trait]
 impl Command<ListModsArgs> for ListModsCommand {
     fn group(&self) -> String { "Mod Management".into() }
-    fn required_permissions(&self) -> PermissionFlags { PermissionFlags::ADMIN }
     async fn execute(&self, _args: ListModsArgs, _command: &CommandRequest) {
         let mm_lock = || globals().mod_manager.lock().unwrap();
 

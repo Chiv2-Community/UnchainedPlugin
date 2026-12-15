@@ -1,11 +1,13 @@
 
 use crate::unchained::commands::Command;
-use crate::unchained::events::models::{CommandRequest, CommandSource, PermissionFlags};
+use crate::unchained::events::models::CommandRequest;
 use async_trait::async_trait;
 use clap::Parser;
 
+#[unchained_plugin_proc_macros::game_command(
+    input(console), name = "listmodmaps", about = "Lists mod assets currently known to the Asset Registry under /Game/Mods"
+)]
 #[derive(Parser, Clone)]
-#[command(name = "listmodmaps", about = "Lists mod assets currently known to the Asset Registry under /Game/Mods")]
 pub struct ListModMapsArgs {}
 
 pub struct ListModMapsCommand;
@@ -13,10 +15,6 @@ pub struct ListModMapsCommand;
 #[async_trait]
 impl Command<ListModMapsArgs> for ListModMapsCommand {
     fn group(&self) -> String { "Mod Management".into() }
-    fn required_permissions(&self) -> PermissionFlags { PermissionFlags::ADMIN }
-    // Not gated to a specific source so it also works on a client-hosted
-    // listen server / in-game chat, not just a dedicated server console.
-    fn required_source(&self) -> Option<CommandSource> { None }
     async fn execute(&self, _args: ListModMapsArgs, _command: &CommandRequest) {
         // Await the game-thread result with a tokio oneshot instead of a blocking
         // mpsc recv: execute() runs on a tokio worker, and a blocking recv() pins

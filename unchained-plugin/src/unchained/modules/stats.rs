@@ -8,7 +8,7 @@ use crate::unchained::events::broadcast::{BroadcastMessage, RichText};
 use crate::unchained::events::bus::{EventPublisher, Subscriber};
 
 use crate::unchained::commands::Command;
-use crate::unchained::events::models::{CommandRequest, GameEvent, PermissionFlags};
+use crate::unchained::events::models::{CommandRequest, GameEvent};
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 struct GlobalStats {
@@ -125,10 +125,6 @@ impl TopCommand {
 
 #[async_trait]
 impl Command<TopArgs> for TopCommand {
-    fn required_permissions(&self) -> PermissionFlags {
-        PermissionFlags::USER
-    }
-
     async fn execute(&self, _args: TopArgs, _command: &CommandRequest) {
         let state = self.state.lock().await;
         self.broadcaster.publish(BroadcastMessage::from(state.get_top_5_leaderboard()));
@@ -152,10 +148,6 @@ impl MyStatsCommand {
 
 #[async_trait]
 impl Command<MyStatsArgs> for MyStatsCommand {
-    fn required_permissions(&self) -> PermissionFlags {
-        PermissionFlags::USER
-    }
-
     async fn execute(&self, _args: MyStatsArgs, command: &CommandRequest) {
         let state = self.state.lock().await;
         let total = state.global_stats.total_kills.get(&command.actor.display_name).unwrap_or(&0);
