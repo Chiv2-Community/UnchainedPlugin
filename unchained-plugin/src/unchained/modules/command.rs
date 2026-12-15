@@ -302,7 +302,7 @@ mod tests {
         let mut req = mock_command_request(mock_actor("Admin"), "cmd", vec![]);
         req.source = CommandSource::Discord;
         let discord = |roles| ActorIdentity::DiscordUser {
-            user_id: serenity::all::UserId::new(1),
+            user_id: 1,
             roles,
         };
         req.actor.identity = discord(vec!["moderator".into()]);

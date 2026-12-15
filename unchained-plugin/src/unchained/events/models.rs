@@ -1,5 +1,3 @@
-use serenity::all::{RoleId, UserId};
-use crate::unchained::features::discord::DiscordConfig;
 use unchained_sdk::Chivalry2::TBL::{EChatType::EChatType, EFaction::EFaction};
 use strum::{Display, IntoStaticStr};
 
@@ -96,17 +94,6 @@ impl CommandActor {
             display_name: name.into(),
         })
     }
-
-    pub fn from_discord(user_id: UserId, username: String, user_roles: &[RoleId], config: &DiscordConfig) -> Self {
-        let roles = config.role_map.iter()
-            .filter(|(id, _)| user_roles.contains(&RoleId::new(id.get())))
-            .map(|(_, role)| role.clone())
-            .collect();
-        Self {
-            display_name: username,
-            identity: ActorIdentity::DiscordUser { user_id, roles },
-        }
-    }
 }
 
 #[derive(Debug, Clone, Display)]
@@ -117,7 +104,7 @@ pub enum ActorIdentity {
     ServerConsole,
     GamePlayer { player_id: u64 },
     DiscordUser {
-        user_id: UserId,
+        user_id: u64,
         roles: Vec<String>,
     },
 }
@@ -172,29 +159,4 @@ pub enum GameEvent {
     AttackEvent(Attack),
     DamageEvent(Damage),
     ServerRestartEvent
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test_case::test_case(&[7], &[]; "notification role grants nothing")]
-    #[test_case::test_case(&[8], &["admin"]; "admin does not imply moderator")]
-    #[test_case::test_case(&[8, 9], &["admin", "referee", "scorekeeper"]; "all matching mappings")]
-    #[test_case::test_case(&[], &[]; "no roles")]
-    fn discord_actor_roles(roles: &[u64], expected: &[&str]) {
-        use std::num::NonZeroU64;
-        let config = DiscordConfig {
-            moderator_mention_role_id: Some(7),
-            role_map: vec![
-                (NonZeroU64::new(8).unwrap(), "admin".into()),
-                (NonZeroU64::new(9).unwrap(), "referee".into()),
-                (NonZeroU64::new(9).unwrap(), "scorekeeper".into()),
-            ],
-            ..Default::default()
-        };
-        let roles = roles.iter().map(|id| RoleId::new(*id)).collect::<Vec<_>>();
-        let actor = CommandActor::from_discord(UserId::new(1), "Player".into(), &roles, &config);
-        assert!(matches!(actor.identity, ActorIdentity::DiscordUser { roles, .. } if roles == expected));
-    }
 }
