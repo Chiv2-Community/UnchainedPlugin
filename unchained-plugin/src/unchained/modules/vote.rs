@@ -25,18 +25,17 @@
 //! to communicate vote status and results to players.
 use std::any::Any;
 use std::sync::Arc;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use async_trait::async_trait;
-use clap::{Parser, CommandFactory};
+use clap::Parser;
 use crate::unchained::events::broadcast::BroadcastMessage;
 use crate::unchained::events::bus::EventPublisher;
 
-use crate::unchained::commands::Command;
+use crate::unchained::commands::{usage, Command};
 use crate::unchained::events::models::CommandRequest;
 use unchained_plugin_proc_macros::game_command;
-// use crate::unchained::features::events::EVENT_SYSTEM;
 
 /// Trait that defines a specific type of vote's behavior
 pub trait VoteType<T: Parser + Send + Sync + Clone>: Send + Sync {
@@ -52,26 +51,19 @@ pub trait VoteType<T: Parser + Send + Sync + Clone>: Send + Sync {
     fn on_success(&self, target_args: T);
 
     fn usage(&self) -> String {
-        let cmd = T::command();
-        let mut usage = format!("!vote {}", cmd.get_name());
-        for arg in cmd.get_positionals() {
-            usage.push_str(&format!(" <{}>", arg.get_id()));
-        }
-        usage
+        usage("!vote ", &T::command())
     }
 
     fn clone_box(&self) -> Box<dyn ErasedVoteType>;
 }
 
 pub trait ErasedVoteType: Send + Sync {
-    fn name(&self) -> String;
     fn title(&self) -> String;
     fn description(&self) -> String;
     fn usage(&self) -> String;
-    fn vote_description(&self, args: &[String]) -> String;
     fn min_yes_vote_ratio(&self) -> f32;
     fn min_votes_required_ratio(&self) -> f32;
-    fn check_prerequisites(&self, args: &[String]) -> Result<Box<dyn Any + Send>, String>;
+    fn prepare(&self, args: &[String]) -> Result<(String, Box<dyn Any + Send>), String>;
     fn on_success(&self, target_args: Box<dyn Any + Send>);
     fn clone_box(&self) -> Box<dyn ErasedVoteType>;
 }
@@ -83,8 +75,8 @@ pub struct VoteTypeHandler<T, V> {
 
 impl<T, V> VoteTypeHandler<T, V>
 where
-    T: Parser + CommandFactory + Send + Sync + Clone + 'static,
-    V: VoteType<T> + Send + Sync + 'static,
+    T: Parser + Send + Sync + Clone + 'static,
+    V: VoteType<T> + 'static,
 {
     pub fn new(logic: V) -> Self {
         Self {
@@ -96,33 +88,24 @@ where
 
 impl<T, V> ErasedVoteType for VoteTypeHandler<T, V>
 where
-    T: Parser + CommandFactory + Send + Sync + Clone + 'static,
-    V: VoteType<T> + Send + Sync + 'static,
+    T: Parser + Send + Sync + Clone + 'static,
+    V: VoteType<T> + 'static,
 {
-    fn name(&self) -> String { T::command().get_name().to_string() }
     fn title(&self) -> String { self.logic.title() }
     fn description(&self) -> String { self.logic.description() }
     fn usage(&self) -> String { self.logic.usage() }
-    fn vote_description(&self, args: &[String]) -> String {
-        let mut full_args = vec![self.name()]; // Use actual clap command name
-        full_args.extend(args.iter().cloned());
-        match T::try_parse_from(full_args) {
-            Ok(parsed) => self.logic.vote_description(parsed),
-            Err(_) => "Invalid arguments".to_string(),
-        }
-    }
     fn min_yes_vote_ratio(&self) -> f32 { self.logic.min_yes_vote_ratio() }
     fn min_votes_required_ratio(&self) -> f32 { self.logic.min_votes_required_ratio() }
-    fn check_prerequisites(&self, args: &[String]) -> Result<Box<dyn Any + Send>, String> {
-        let mut full_args = vec![self.name()];
-        full_args.extend(args.iter().cloned());
-        let parsed = T::try_parse_from(full_args).map_err(|error| format!("Invalid arguments: {error}"))?;
+    fn prepare(&self, args: &[String]) -> Result<(String, Box<dyn Any + Send>), String> {
+        let cmd = T::command();
+        let args = std::iter::once(cmd.get_name()).chain(args.iter().map(String::as_str));
+        let parsed = T::try_parse_from(args).map_err(|error| format!("Invalid arguments: {error}"))?;
         self.logic.check_prerequisites(parsed.clone())?;
-        Ok(Box::new(parsed))
+        Ok((self.logic.vote_description(parsed.clone()), Box::new(parsed)))
     }
     fn on_success(&self, target_args: Box<dyn Any + Send>) {
-        if let Some(args) = target_args.downcast_ref::<T>() {
-            self.logic.on_success(args.clone());
+        if let Ok(args) = target_args.downcast::<T>() {
+            self.logic.on_success(*args);
         }
     }
     fn clone_box(&self) -> Box<dyn ErasedVoteType> {
@@ -151,7 +134,7 @@ impl Clone for Box<dyn ErasedVoteType> {
 
 pub struct ActiveVote {
     pub logic: Box<dyn ErasedVoteType>,
-    pub raw_target_args: Vec<String>,
+    pub description: String,
     pub target_args: Box<dyn Any + Send>,
     pub yes_votes: HashSet<String>,
     pub no_votes: HashSet<String>,
@@ -160,7 +143,7 @@ pub struct ActiveVote {
 
 pub struct VotingState {
     pub active_vote: Option<ActiveVote>,
-    pub registry: HashMap<String, Box<dyn ErasedVoteType>>,
+    pub registry: BTreeMap<String, Box<dyn ErasedVoteType>>,
     pub player_count_provider: Box<dyn PlayerCountProvider>,
 }
 
@@ -168,30 +151,29 @@ impl VotingState {
     pub fn new() -> Self {
         Self {
             active_vote: None,
-            registry: HashMap::new(),
+            registry: BTreeMap::new(),
             player_count_provider: Box::new(GlobalPlayerCountProvider),
         }
     }
 
     pub fn register<T, V>(&mut self, logic: V)
     where
-        T: Parser + CommandFactory + Send + Sync + Clone + 'static,
-        V: VoteType<T> + Send + Sync + 'static,
+        T: Parser + Send + Sync + Clone + 'static,
+        V: VoteType<T> + 'static,
     {
-        let name = T::command().get_name().to_string();
-        self.registry.insert(name.to_lowercase(), Box::new(VoteTypeHandler::new(logic)));
+        let name = T::command().get_name().to_lowercase();
+        self.registry.insert(name, Box::new(VoteTypeHandler::new(logic)));
     }
 
     pub fn unregister<T>(&mut self)
     where
-        T: Parser + CommandFactory + Send + Sync + Clone + 'static,
+        T: Parser,
     {
-        let name = T::command().get_name().to_string();
-        self.registry.remove(&name);
+        self.unregister_by_name(T::command().get_name());
     }
 
     pub fn unregister_by_name(&mut self, name: &str) {
-        self.registry.remove(name);
+        self.registry.remove(&name.to_lowercase());
     }
 }
 
@@ -221,15 +203,15 @@ impl VoteCommand {
 
     pub async fn register<T, V>(&mut self, logic: V)
     where
-        T: Parser + CommandFactory + Send + Sync + Clone + 'static,
-        V: VoteType<T> + Send + Sync + 'static,
+        T: Parser + Send + Sync + Clone + 'static,
+        V: VoteType<T> + 'static,
     {
         self.state.lock().await.register(logic);
     }
 
     pub async fn unregister<T>(&mut self)
     where
-        T: Parser + CommandFactory + Send + Sync + Clone + 'static,
+        T: Parser,
     {
         self.state.lock().await.unregister::<T>();
     }
@@ -241,21 +223,15 @@ impl VoteCommand {
 
 #[async_trait]
 impl Command<VoteArgs> for VoteCommand {
-    fn group(&self) -> String {
-        "Voting".to_string()
-    }
+    const GROUP: &'static str = "Voting";
 
     async fn execute(&self, args: VoteArgs, command: &CommandRequest) {
         let mut state = self.state.lock().await;
 
-        let maybe_vote_name = args.vote_name.as_deref().map(|name| name.to_lowercase());
-
-        if maybe_vote_name.as_deref().is_none_or(|name| name == "help") {
-            let mut votes: Vec<_> = state.registry.iter().collect();
-            votes.sort_by_key(|(name, _)| *name);
-
+        let vote_name = args.vote_name.as_deref().unwrap_or("help").to_lowercase();
+        if vote_name == "help" {
             let mut message = String::from("Available Votes:\n");
-            for (_, logic) in votes {
+            for logic in state.registry.values() {
                 message.push_str(&format!("{} - {}\n", logic.usage(), logic.description()));
             }
 
@@ -263,44 +239,35 @@ impl Command<VoteArgs> for VoteCommand {
             return;
         }
 
-        let vote_name = maybe_vote_name.unwrap();
-
         if state.active_vote.is_some() {
             send_ingame_message("Cannot Start Vote: A vote is already in progress.".to_string(), None);
             return;
         }
 
-        if let Some(logic) = state.registry.get(&vote_name) {
-            match logic.check_prerequisites(&args.args) {
-                Ok(target_args) => {
-                    let logic = logic.clone_box();
-                    let initiator = command.actor.display_name.clone();
-                    let description = logic.vote_description(&args.args);
-
-                    state.active_vote = Some(ActiveVote {
-                        logic,
-                        raw_target_args: args.args,
-                        target_args,
-                        yes_votes: HashSet::from([initiator]),
-                        no_votes: HashSet::new(),
-                        end_time: Instant::now() + Duration::from_secs(30),
-                    });
-
-                    let message =
-                        BroadcastMessage::new()
-                            .title(format!("Vote for '{}' started by '{}'", command.raw_args, command.actor.display_name))
-                            .content(format!("Type !yes or !no in chat to vote. {}", description))
-                            .color(0x00FF00);
-
-                    self.broadcaster.publish(message);
-                }
-                Err(e) => {
-                    send_ingame_message(format!("Cannot Start Vote. Error: {}", e), None);
-                }
-            }
-        } else {
+        let Some(logic) = state.registry.get(&vote_name) else {
             send_ingame_message(format!("Cannot Start Vote. Unknown vote type: {}. Type !vote help to see all options.", vote_name), None);
-        }
+            return;
+        };
+        let (description, target_args) = match logic.prepare(&args.args) {
+            Ok(vote) => vote,
+            Err(error) => {
+                send_ingame_message(format!("Cannot Start Vote. Error: {error}"), None);
+                return;
+            }
+        };
+        let message = BroadcastMessage::new()
+            .title(format!("Vote for '{}' started by '{}'", command.raw_args, command.actor.display_name))
+            .content(format!("Type !yes or !no in chat to vote. {description}"))
+            .color(0x00FF00);
+        state.active_vote = Some(ActiveVote {
+            logic: logic.clone(),
+            description,
+            target_args,
+            yes_votes: HashSet::from([command.actor.display_name.clone()]),
+            no_votes: HashSet::new(),
+            end_time: Instant::now() + Duration::from_secs(30),
+        });
+        self.broadcaster.publish(message);
     }
 
     async fn on_tick(&self) {
@@ -336,7 +303,7 @@ impl Command<VoteArgs> for VoteCommand {
             let active = state.active_vote.take().unwrap();
             if success {
                 let message = BroadcastMessage::new()
-                    .title(format!("{} SUCCEEDED", active.logic.vote_description(active.raw_target_args.as_slice())))
+                    .title(format!("{} SUCCEEDED", active.description))
                     .content(format!("Result: {} Yes, {} No. The action is now being executed.", active.yes_votes.len(), active.no_votes.len()))
                     .color(0x00FF00);
                 self.broadcaster.publish(message);
@@ -346,7 +313,7 @@ impl Command<VoteArgs> for VoteCommand {
                 active.logic.on_success(active.target_args);
             } else {
                 let message = BroadcastMessage::new()
-                    .title(format!("{} FAILED", active.logic.vote_description(active.raw_target_args.as_slice())))
+                    .title(format!("{} FAILED", active.description))
                     .content(format!("Result: {} Yes, {} No. {}", active.yes_votes.len(), active.no_votes.len(), failure_reason))
                     .color(0xFF0000);
                 self.broadcaster.publish(message);
@@ -372,9 +339,7 @@ impl YesCommand {
 
 #[async_trait]
 impl Command<YesArgs> for YesCommand {
-    fn group(&self) -> String {
-        "Voting".to_string()
-    }
+    const GROUP: &'static str = "Voting";
 
     async fn execute(&self, _args: YesArgs, command: &CommandRequest) {
         let mut state = self.state.lock().await;
@@ -405,9 +370,7 @@ impl NoCommand {
 
 #[async_trait]
 impl Command<NoArgs> for NoCommand {
-    fn group(&self) -> String {
-        "Voting".to_string()
-    }
+    const GROUP: &'static str = "Voting";
 
     async fn execute(&self, _args: NoArgs, command: &CommandRequest) {
         let mut state = self.state.lock().await;
@@ -489,7 +452,7 @@ mod tests {
         initial.player_count_provider = Box::new(MockPlayerCountProvider(players));
         initial.active_vote = Some(ActiveVote {
             logic: Box::new(VoteTypeHandler::new(MockVote)),
-            raw_target_args: vec!["TestTarget".into()],
+            description: "Mock: TestTarget".into(),
             target_args: Box::new(MockVoteArgs { target: "TestTarget".into() }),
             yes_votes: (0..yes).map(|i| format!("Y{i}")).collect(),
             no_votes: (0..no).map(|i| format!("N{i}")).collect(),
@@ -534,6 +497,7 @@ mod tests {
         
         let target_args = active.target_args.downcast_ref::<MockVoteArgs>().unwrap();
         assert_eq!(target_args.target, "TournamentGrounds");
+        assert_eq!(active.description, "Mock: TournamentGrounds");
         
         assert_eq!(active.yes_votes.len(), 1);
         assert!(active.yes_votes.contains("Initiator"));
@@ -550,7 +514,7 @@ mod tests {
             let mut s = state.lock().await;
             s.active_vote = Some(ActiveVote {
                 logic: Box::new(VoteTypeHandler::new(MockVote)),
-                raw_target_args: vec!["TestTarget".into()],
+                description: "Mock: TestTarget".into(),
                 target_args: Box::new(MockVoteArgs { target: "TestTarget".into() }),
                 yes_votes: HashSet::new(),
                 no_votes: HashSet::new(),
@@ -603,7 +567,7 @@ mod tests {
             let mut s = state.lock().await;
             s.active_vote = Some(ActiveVote {
                 logic: Box::new(VoteTypeHandler::new(MockVote)),
-                raw_target_args: vec!["TestTarget".into()],
+                description: "Mock: TestTarget".into(),
                 target_args: Box::new(MockVoteArgs { target: "TestTarget".into() }),
                 yes_votes: HashSet::new(),
                 no_votes: HashSet::new(),
