@@ -1,8 +1,7 @@
-use serenity::all::UserId;
 use unchained_log4rs::sinfo;
 use UnchainedPlugin::unchained::features::discord::DiscordConfig;
 use UnchainedPlugin::unchained::events::combat::{CombatActor, DamageSource};
-use UnchainedPlugin::unchained::events::models::{GameChatMessage, Kill, GameEvent, ChatSource, CommandActor, CommandSource};
+use UnchainedPlugin::unchained::events::models::{GameChatMessage, Kill, GameEvent, ChatSource, ActorIdentity, CommandActor, CommandSource};
 use UnchainedPlugin::unchained::tools::command_parser::parse_command;
 use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
 use UnchainedPlugin::unchained::features::events::EVENT_SYSTEM;
@@ -23,7 +22,7 @@ fn main() {
         ..Default::default()
     };
 
-    let config = initialize_discord_system(config);
+    initialize_discord_system(config);
 
     sinfo!("Discord Mock Server Started!");
     sinfo!("Commands: join <name>, kill <killer> <victim>, chat <msg>, dchat <command>, exit");
@@ -33,8 +32,8 @@ fn main() {
         io::stdout().flush().unwrap();
 
         let mut input = String::new();
-        io::stdin().read_line(&mut input).unwrap();
-        let parts: Vec<&str> = input.trim().split_whitespace().collect();
+        if io::stdin().read_line(&mut input).unwrap() == 0 { break; }
+        let parts: Vec<&str> = input.split_whitespace().collect();
 
         match parts.as_slice() {
             ["join", name] => {
@@ -69,7 +68,10 @@ fn main() {
                 let Some(command) = parse_command(input.trim()["dchat".len()..].trim_start()) else {
                     continue;
                 };
-                let actor = CommandActor::from_discord(UserId::new(1234), "MockDiscUser".into(), &[], config);
+                let actor = CommandActor {
+                    display_name: "MockDiscUser".into(),
+                    identity: ActorIdentity::DiscordUser { user_id: 1234, roles: vec![] },
+                };
                 EVENT_SYSTEM.game_event_publisher.publish(GameEvent::CommandExecutedEvent(
                     command.into_request(actor, CommandSource::Discord),
                 ));
