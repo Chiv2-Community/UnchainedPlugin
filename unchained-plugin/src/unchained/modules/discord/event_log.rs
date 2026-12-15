@@ -4,7 +4,7 @@
 //! Event-log batches preserve FIFO order; interactive traffic has reserved capacity.
 
 use crate::unchained::events::bus::Subscriber;
-use crate::unchained::events::models::{Args, CommandSource, GameEvent};
+use crate::unchained::events::models::{Args, CommandRequest, GameEvent};
 use crate::unchained::features::discord::{outbound::DiscordOutbox, SharedDiscordConfig};
 use async_trait::async_trait;
 use itertools::Itertools;
@@ -21,16 +21,10 @@ pub struct EventLogSubscriber {
     discord_config: SharedDiscordConfig,
 }
 
-fn command_description(
-    name: &str,
-    source: &CommandSource,
-    actor: &str,
-    args: Args<'_>,
-    raw_args: &str,
-) -> String {
+fn command_description(command: &CommandRequest) -> String {
     format!(
         "**Name:** {}\n**Source:** {:?}\n**Actor:** {}\n**Args:** {}\n**Raw:** `{}`",
-        name, source, actor, args, raw_args
+        command.name, command.source, command.actor.display_name, Args(&command.args), command.raw_args
     )
 }
 
@@ -109,42 +103,19 @@ impl EventLogSubscriber {
             GameEvent::CommandRequestEvent(command) => (
                 "📝",
                 "Command Requested",
-                command_description(
-                    &command.name,
-                    &command.source,
-                    &command.actor.display_name,
-                    Args(&command.args),
-                    &command.raw_args,
-                ),
+                command_description(command),
                 0x3498DB,
             ),
             GameEvent::CommandExecutedEvent(command) => (
                 "✅",
                 "Command Executed",
-                command_description(
-                    &command.name,
-                    &command.source,
-                    &command.actor.display_name,
-                    Args(&command.args),
-                    &command.raw_args,
-                ),
+                command_description(command),
                 0x2ECC71,
             ),
             GameEvent::CommandRejectedEvent(command) => (
                 "⛔",
                 "Command Rejected",
-                {
-                    let mut description = command_description(
-                        &command.name,
-                        &command.source,
-                        &command.actor.display_name,
-                        Args(&command.args),
-                        &command.raw_args,
-                    );
-                    description.push_str("\n**Reason:** ");
-                    description.push_str(&command.rejection_reason);
-                    description
-                },
+                format!("{}\n**Reason:** {}", command_description(&command.request), command.rejection_reason),
                 0xE74C3C,
             ),
             #[cfg(feature = "server_registration")]
@@ -252,35 +223,24 @@ mod tests {
 
     #[test]
     fn command_embeds_include_command_information() {
-        use crate::unchained::events::models::{
-            CommandExecuted, CommandRejected, CommandRequest, CommandSource,
-        };
+        use crate::unchained::events::models::{CommandRejected, CommandSource};
         let actor = crate::unchained::test_utils::mock_actor("Admin");
         for args in [
             vec![],
             vec!["first-arg".into(), "second-arg 🩸".into()],
         ] {
+            let request = CommandRequest {
+                name: "test-command".into(),
+                source: CommandSource::ServerConsole,
+                actor: actor.clone(),
+                args: args.clone(),
+                raw_args: "raw-input".into(),
+            };
             let events = [
-                GameEvent::CommandRequestEvent(CommandRequest {
-                    name: "test-command".into(),
-                    source: CommandSource::ServerConsole,
-                    actor: actor.clone(),
-                    args: args.clone(),
-                    raw_args: "raw-input".into(),
-                }),
-                GameEvent::CommandExecutedEvent(CommandExecuted {
-                    name: "test-command".into(),
-                    source: CommandSource::ServerConsole,
-                    actor: actor.clone(),
-                    args: args.clone(),
-                    raw_args: "raw-input".into(),
-                }),
+                GameEvent::CommandRequestEvent(request.clone()),
+                GameEvent::CommandExecutedEvent(request.clone()),
                 GameEvent::CommandRejectedEvent(CommandRejected {
-                    name: "test-command".into(),
-                    source: CommandSource::ServerConsole,
-                    actor: actor.clone(),
-                    args: args.clone(),
-                    raw_args: "raw-input".into(),
+                    request,
                     rejection_reason: "Denied".into(),
                 }),
             ];
