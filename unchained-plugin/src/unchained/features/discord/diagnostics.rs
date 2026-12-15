@@ -31,13 +31,7 @@ pub(crate) struct HttpObservation {
 /// Observe statuses before Serenity consumes/retries 429s. Do not retry message
 /// bodies here: Serenity alone owns Discord's rate-limit backoff/retry policy.
 /// The current native-TLS HTTP/1 client has no protocol-NACK retries to preserve.
-pub(crate) fn response_policy(
-    observe: impl Fn(HttpObservation) + Send + Sync + 'static,
-) -> discord_http::retry::Builder {
-    response_policy_for_host("discord.com", observe)
-}
-
-fn response_policy_for_host(
+pub(super) fn response_policy(
     host: &'static str,
     observe: impl Fn(HttpObservation) + Send + Sync + 'static,
 ) -> discord_http::retry::Builder {
@@ -60,18 +54,11 @@ pub(crate) fn log_http(observation: HttpObservation) {
     let (send, elapsed) = ACTIVE_SEND
         .try_with(|&(id, start)| (Some(id), Some(start.elapsed())))
         .unwrap_or((None, None));
-    if observation.status == Some(429) {
-        swarn!("Discord HTTP 429: rate limited; send={:?} method={} elapsed={:?}; Serenity will apply backoff", send, observation.method, elapsed);
-    } else if let Some(status) = observation.status {
-        sdebug!(
-            "Discord HTTP response headers received: send={:?} method={} status={} elapsed={:?}",
-            send,
-            observation.method,
-            status,
-            elapsed
-        );
-    } else {
-        swarn!("Discord HTTP transport failure: send={:?} method={} elapsed={:?} timeout={} connect_error={} body_error={} (not an HTTP 429)", send, observation.method, elapsed, observation.timeout, observation.connect_error, observation.body_error);
+    let HttpObservation { status, method, timeout, connect_error, body_error } = observation;
+    match status {
+        Some(429) => swarn!("Discord HTTP 429: rate limited; send={send:?} method={method} elapsed={elapsed:?}; Serenity will apply backoff"),
+        Some(status) => sdebug!("Discord HTTP response headers received: send={send:?} method={method} status={status} elapsed={elapsed:?}"),
+        None => swarn!("Discord HTTP transport failure: send={send:?} method={method} elapsed={elapsed:?} timeout={timeout} connect_error={connect_error} body_error={body_error} (not an HTTP 429)"),
     }
 }
 
@@ -94,19 +81,11 @@ pub(crate) fn log_bucket(http: &Http, route: Route<'_>, send: u64, phase: &str) 
     };
     let routes = limiter.routes();
     let Ok(routes) = routes.try_read() else {
-        sdebug!(
-            "Discord rate-limit snapshot: send={} phase={} route_table_busy=true",
-            send,
-            phase
-        );
+        sdebug!("Discord rate-limit snapshot: send={send} phase={phase} route_table_busy=true");
         return;
     };
     let Some(bucket) = routes.get(&route.ratelimiting_bucket()).cloned() else {
-        sdebug!(
-            "Discord rate-limit snapshot: send={} phase={} headers_not_seen=true",
-            send,
-            phase
-        );
+        sdebug!("Discord rate-limit snapshot: send={send} phase={phase} headers_not_seen=true");
         return;
     };
     drop(routes);
@@ -143,7 +122,7 @@ mod tests {
         let observations = Arc::new(Mutex::new(Vec::new()));
         let output = observations.clone();
         let client = discord_http::Client::builder()
-            .retry(response_policy_for_host("127.0.0.1", move |o| {
+            .retry(response_policy("127.0.0.1", move |o| {
                 output.lock().unwrap().push(o)
             }))
             .timeout(Duration::from_secs(2))

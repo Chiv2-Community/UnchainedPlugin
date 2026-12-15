@@ -23,7 +23,7 @@ fn http_client(timeout: Duration) -> discord_http::Result<discord_http::Client> 
         .use_native_tls()
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout)
-        .retry(diagnostics::response_policy(diagnostics::log_http))
+        .retry(diagnostics::response_policy("discord.com", diagnostics::log_http))
         .build()
 }
 
@@ -76,10 +76,7 @@ async fn run(config: Arc<DiscordConfig>) {
     // rate-limit wait and retrying could bypass Discord's required backoff.
     let http_client = match http_client(Duration::from_secs(30)) {
         Ok(client) => client,
-        Err(error) => {
-            swarn!("Failed to create Discord HTTP client: {}", error);
-            return;
-        }
+        Err(error) => return swarn!("Failed to create Discord HTTP client: {error}"),
     };
     let http = HttpBuilder::new(&config.bot_token)
         .client(http_client)
@@ -88,11 +85,8 @@ async fn run(config: Arc<DiscordConfig>) {
         .event_handler_arc(config.clone())
         .await
     {
-        Ok(c) => c,
-        Err(e) => {
-            swarn!("Failed to create Discord client: {}", e);
-            return;
-        }
+        Ok(client) => client,
+        Err(error) => return swarn!("Failed to create Discord client: {error}"),
     };
 
     register_discord_subscribers(&config, client.http.clone()).await;
@@ -167,28 +161,21 @@ impl DiscordHandler for DiscordConfig {
             return;
         }
 
-        if let Some(content) = msg.content.strip_prefix('!') {
-            let Some(command) = parse_command(content) else {
-                return;
-            };
-
-            let user_roles = msg
-                .member
-                .as_ref()
-                .map(|m| m.roles.as_slice())
-                .unwrap_or_default();
+        let event = if let Some(content) = msg.content.strip_prefix('!') {
+            let Some(command) = parse_command(content) else { return };
+            let user_roles = msg.member.as_ref().map_or(&[][..], |m| &m.roles);
             let actor = self.actor(msg.author.id.get(), msg.channel_id.get(), msg.author.name, user_roles);
-
-            EVENT_SYSTEM.game_event_publisher
-                .publish(GameEvent::CommandRequestEvent(command.into_request(actor, CommandSource::Discord)));
+            GameEvent::CommandRequestEvent(command.into_request(actor, CommandSource::Discord))
         } else if self.general_chat_channel_id == Some(msg.channel_id) {
-            EVENT_SYSTEM.game_event_publisher
-                .publish(GameEvent::GameChatMessageEvent(GameChatMessage {
-                    chat_source: ChatSource::Discord,
-                    sender: msg.author.name,
-                    message: msg.content,
-                }));
-        }
+            GameEvent::GameChatMessageEvent(GameChatMessage {
+                chat_source: ChatSource::Discord,
+                sender: msg.author.name,
+                message: msg.content,
+            })
+        } else {
+            return;
+        };
+        EVENT_SYSTEM.game_event_publisher.publish(event);
     }
 }
 

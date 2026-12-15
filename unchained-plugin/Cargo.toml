@@ -91,7 +91,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
 tracing = { workspace = true }
-futures = { workspace = true }
 paste = { workspace = true }
 memmap2 = { workspace = true }
 widestring = { workspace = true }
@@ -144,6 +143,7 @@ unicode-segmentation = { workspace = true }
 winapi-util.workspace = true
 
 [dev-dependencies]
+futures.workspace = true
 log4rs.workspace = true
 object = { workspace = true }
 test-case = { workspace = true }
