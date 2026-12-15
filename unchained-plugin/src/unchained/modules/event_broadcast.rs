@@ -88,6 +88,15 @@ impl Subscriber<GameEvent> for EventBroadcastSubscriber {
                 };
                 self.broadcaster.publish(BroadcastMessage::new().title(title).content(body).color(0x5865F2));
             }
+            GameEvent::MatchEndEvent(result) => {
+                self.broadcaster.publish(
+                    BroadcastMessage::new()
+                        .title("🏁 Match Ended")
+                        .field("Winner", result.winner_team.as_str())
+                        .field("Score", result.final_score.as_str())
+                        .color(0x5865F2)
+                );
+            }
             GameEvent::ServerRestartEvent => {
                 self.broadcaster.publish(
                     BroadcastMessage::new()

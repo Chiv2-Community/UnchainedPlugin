@@ -432,8 +432,8 @@ Implement `Subscriber<T>` to consume events or periodic ticks.
 
 When commands read live state, register them on the same subscriber. For example,
 [`StatsTrackerSubscriber`](unchained-plugin/src/unchained/modules/stats.rs) tracks kills for
-`!top`, `!mystats` and streak announcements. Map changes and server restarts save changed
-totals to `stats.json`. Streaks stay in memory.
+`!top`, `!mystats` and streak announcements. Match ends, map changes and server restarts save
+changed totals to `stats.json`. Streaks and match counts stay in memory.
 
 - Add a module under `unchained-plugin/src/unchained/modules/` and declare it in `mod.rs`.
 - Use `GameEvent` for gameplay events or
