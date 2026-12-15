@@ -3,9 +3,7 @@ use std::time::Duration;
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::events::broadcast::BroadcastMessage;
 use crate::unchained::events::bus::{EventBus, EventPublisher};
-use crate::unchained::modules::vote::{Voting, VotingState};
-use crate::unchained::modules::votes::votemap::MapVote;
-use crate::unchained::modules::votes::votebots::{AddBotsVote, NoBotsVote};
+use crate::unchained::modules::vote::Voting;
 use crate::unchained::events::broadcast_message::console::ConsoleChatBroadcastSubscriber;
 use crate::unchained::events::broadcast_message::game_chat::InGameChatBroadcastSubscriber;
 use crate::unchained::modules::command::CommandSubscriber;
@@ -16,15 +14,11 @@ use crate::unchained::modules::stats::StatsTrackerSubscriber;
 use crate::unchained::modules::duel::DuelManagerSubscriber;
 use crate::unchained::modules::say::SayCommand;
 use crate::unchained::modules::cmd::CmdCommand;
-use crate::unchained::modules::votes::votespeed::SpeedVote;
-use crate::unchained::modules::votes::votemod::ModVote;
 
 use crate::unchained::modules::mod_dump::DumpModsCommand;
 use crate::unchained::modules::game_info::GameInfoCommand;
 use crate::unchained::modules::mod_list::ListModsCommand;
 use crate::unchained::modules::mod_list_maps::ListModMapsCommand;
-use crate::unchained::modules::votes::endmap::EndMapVote;
-use crate::unchained::modules::votes::voterestartserver::RestartServerVote;
 
 pub struct UnchainedEventSystem {
     pub game_event_bus: Arc<EventBus<GameEvent>>,
@@ -64,7 +58,8 @@ pub async fn initialize_subscribers() {
     let messages = &EVENT_SYSTEM.message_broadcast_event_bus;
     let broadcast = &EVENT_SYSTEM.message_broadcast_event_publisher;
     let commands = &EVENT_SYSTEM.command_subscriber;
-    let voting = initialize_vote_commands(commands, broadcast, &EVENT_SYSTEM.game_event_publisher);
+    let voting = Voting::new(&EVENT_SYSTEM.game_event_publisher, broadcast);
+    voting.register_commands(commands);
     let stats = StatsTrackerSubscriber::new("stats.json", broadcast);
     stats.register_commands(commands);
     commands.register(CmdCommand);
@@ -103,20 +98,6 @@ pub(crate) async fn initialize_console_commands() {
     }
 }
 
-fn initialize_vote_commands(commands: &CommandSubscriber, broadcast: &EventPublisher<BroadcastMessage>, game_event_publisher: &EventPublisher<GameEvent>) -> Voting {
-    let mut state = VotingState::default();
-    state.register(EndMapVote);
-    state.register(MapVote);
-    state.register(AddBotsVote);
-    state.register(NoBotsVote);
-    state.register(SpeedVote);
-    state.register(ModVote);
-    state.register(RestartServerVote::new(game_event_publisher));
-    let voting = Voting::new(state, broadcast);
-    voting.register_commands(commands);
-    voting
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,7 +109,7 @@ mod tests {
         let (broadcast, _) = EventPublisher::channel();
         let (publisher, mut events) = EventPublisher::channel();
         let mut commands = CommandSubscriber::new(&broadcast, &publisher);
-        initialize_vote_commands(&commands, &broadcast, &publisher);
+        Voting::new(&publisher, &broadcast).register_commands(&commands);
         let vote = mock_command_request(mock_actor("Player"), "vote", vec!["next-map".into()]);
         commands.on_event(&GameEvent::CommandRequestEvent(vote)).await;
         assert!(matches!(events.try_recv(), Ok(GameEvent::CommandExecutedEvent(_))));

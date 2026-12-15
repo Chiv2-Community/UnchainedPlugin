@@ -16,53 +16,31 @@ impl Command {
 pub fn parse_command(content: &str) -> Option<Command> {
     let mut parts = shlex::split(content)?.into_iter();
     let name = parts.next()?.to_lowercase();
-    let args = parts.collect();
-    let mut raw_args = "";
-    let mut started = false;
-    let mut comment = false;
-    let mut quote = None;
-    let mut escaped = false;
+    Some(Command { name, args: parts.collect(), raw_args: raw_arguments(content).to_owned() })
+}
 
-    for (offset, ch) in content.char_indices() {
-        if !started {
-            if comment {
-                if ch == '\n' {
-                    comment = false;
-                }
-                continue;
-            }
-            match ch {
-                ' ' | '\t' | '\n' => continue,
-                '#' => {
-                    comment = true;
-                    continue;
-                }
-                _ => started = true,
-            }
-        }
-        if quote == Some('\'') {
-            if ch == '\'' {
-                quote = None;
-            }
-            continue;
-        }
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' => escaped = true,
-            '"' => quote = if quote.is_some() { None } else { Some('"') },
-            '\'' if quote.is_none() => quote = Some('\''),
-            ' ' | '\t' | '\n' if quote.is_none() => {
-                // Keep everything after the command name, trimming surrounding whitespace.
-                raw_args = content[offset..].trim();
-                break;
-            }
+// shlex validates and decodes the words but doesn't expose their original spans.
+fn raw_arguments(mut line: &str) -> &str {
+    const SPACE: [char; 3] = [' ', '\t', '\n'];
+    line = line.trim_start_matches(SPACE);
+    while line.starts_with('#') {
+        let Some((_, rest)) = line.split_once('\n') else { return "" };
+        line = rest.trim_start_matches(SPACE);
+    }
+
+    let mut chars = line.chars();
+    let mut quote = None;
+    while let Some(ch) = chars.next() {
+        match (quote, ch) {
+            (Some(q), c) if q == c => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => { chars.next(); }
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, c) if SPACE.contains(&c) => return chars.as_str().trim(),
             _ => {}
         }
     }
-    Some(Command { name, args, raw_args: raw_args.to_owned() })
+    ""
 }
 
 #[cfg(test)]
