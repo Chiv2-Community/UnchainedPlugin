@@ -165,9 +165,9 @@ impl CommandActor {
         })
     }
 
-    pub fn from_discord(user_id: UserId, username: String, roles: &[RoleId], config: &DiscordConfig) -> Self {
+    pub fn from_discord(user_id: UserId, username: String, user_roles: &[RoleId], config: &DiscordConfig) -> Self {
         let roles = config.role_map.iter()
-            .filter(|(id, _)| roles.contains(&RoleId::new(id.get())))
+            .filter(|(id, _)| user_roles.contains(&RoleId::new(id.get())))
             .map(|(_, role)| role.clone())
             .collect();
         Self {
