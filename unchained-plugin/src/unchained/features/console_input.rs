@@ -31,20 +31,20 @@ fn route_with_raw_args(line: &str, is_server: bool, is_plugin_command: impl Fn(&
     if line.is_empty() || line.starts_with('#') {
         return (ConsoleRoute::Ignore, String::new());
     }
-    let Some((name, mut args, raw_args)) = parse_command(line) else {
-        let route = if is_server { ConsoleRoute::Ignore } else { ConsoleRoute::Native(line.into()) };
-        return (route, String::new());
-    };
-    let key = name.to_lowercase();
-    if key == "help" {
-        (ConsoleRoute::Command { name: key, args }, raw_args)
-    } else if is_plugin_command(&key) {
-        (ConsoleRoute::Command { name, args }, raw_args)
-    } else if is_server {
-        args.insert(0, name);
-        (ConsoleRoute::Command { name: "cmd".into(), args }, line.into())
-    } else {
-        (ConsoleRoute::Native(line.into()), String::new())
+
+    match parse_command(line) {
+        Some((name, args, raw_args)) if name.eq_ignore_ascii_case("help") => {
+            (ConsoleRoute::Command { name: "help".into(), args }, raw_args)
+        }
+        Some((name, args, raw_args)) if is_plugin_command(&name.to_lowercase()) => {
+            (ConsoleRoute::Command { name, args }, raw_args)
+        }
+        Some((name, mut args, _)) if is_server => {
+            args.insert(0, name);
+            (ConsoleRoute::Command { name: "cmd".into(), args }, line.into())
+        }
+        None if is_server => (ConsoleRoute::Ignore, String::new()),
+        _ => (ConsoleRoute::Native(line.into()), String::new()),
     }
 }
 
