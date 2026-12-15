@@ -27,11 +27,9 @@ impl Command<RefreshAuthKeysArgs> for RefreshAuthKeys {
 #[cfg(test)]
 #[test]
 fn refresh_requires_the_admin_console_and_accepts_no_issuer_override() {
-    use crate::unchained::commands::{CommandHandler, ErasedCommand, RpcRole};
-    use crate::unchained::events::models::CommandSource;
-    let handler = CommandHandler::new(RefreshAuthKeys);
-    assert!(handler.sources().allowed().eq([CommandSource::ServerConsole]));
-    assert_eq!(handler.declaration().rpc, Some(RpcRole::Required("admin")));
+    use crate::unchained::commands::{CommandArgs, CommandSource, RpcRole};
+    assert_eq!(RefreshAuthKeysArgs::DECLARATION.sources, [CommandSource::ServerConsole]);
+    assert_eq!(RefreshAuthKeysArgs::DECLARATION.rpc, Some(RpcRole::Required("admin")));
     assert!(RefreshAuthKeysArgs::try_parse_from(["refresh-auth-keys"]).is_ok());
     assert!(RefreshAuthKeysArgs::try_parse_from(["refresh-auth-keys", "https://other.example"]).is_err());
 }

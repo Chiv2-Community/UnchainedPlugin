@@ -4,33 +4,12 @@
 //! [subscriber](crate::unchained::modules::command::CommandSubscriber) as an [`ErasedCommand`].
 use std::marker::PhantomData;
 use async_trait::async_trait;
-use clap::Parser;
-use crate::unchained::events::models::{CommandRequest, CommandSource};
+use crate::unchained::events::models::CommandRequest;
 
 pub use crate::unchained::runtime_modifications::unchained_integration::game_thread::queue_native_command;
 
-/// Routing metadata emitted by `#[game_command]`.
-#[derive(Debug)]
-pub struct CommandDeclaration {
-    pub name: fn() -> String,
-    pub args: fn() -> std::any::TypeId,
-    pub sources: CommandSources,
-    /// `None` is local execution. Every RPC has a server-side role policy.
-    pub rpc: Option<RpcRole>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum RpcRole {
-    /// Use the native validator's requirement for the original command.
-    Inherit,
-    Required(&'static str),
-}
-
-inventory::collect!(CommandDeclaration);
-
-pub trait CommandArgs: Parser + Send + Sync + 'static {
-    const DECLARATION: CommandDeclaration;
-}
+mod declaration;
+pub use declaration::*;
 
 pub type CommandResult = Result<(), String>;
 
@@ -40,42 +19,18 @@ pub enum CommandError {
     Failed(String),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CommandSources {
-    pub console: bool,
-    pub server_console: bool,
-    pub chat: bool,
-    pub discord: bool,
-}
-
-impl CommandSources {
-    const ALL: Self = Self { console: true, server_console: true, chat: true, discord: true };
-
-    pub fn accepts(&self, source: &CommandSource) -> bool {
-        match source {
-            CommandSource::ServerConsole => self.server_console,
-            CommandSource::ClientConsole => self.console,
-            CommandSource::GameChat => self.chat,
-            CommandSource::Discord => self.discord,
-        }
-    }
-
-    pub fn allowed(self) -> impl Iterator<Item = CommandSource> {
-        [CommandSource::ServerConsole, CommandSource::ClientConsole, CommandSource::GameChat, CommandSource::Discord]
-            .into_iter().filter(move |source| self.accepts(source))
-    }
-
-    fn label(self) -> String {
-        if self == Self::ALL {
+impl CommandDeclaration {
+    fn source_label(&self) -> String {
+        if self.sources == CommandSource::ALL {
             return "Global".into();
         }
-        self.allowed()
-            .filter(|source| !(self.console && *source == CommandSource::ServerConsole))
-            .map(|source| match source {
-                CommandSource::ServerConsole => "Server Console",
-                CommandSource::ClientConsole => "Console",
-                CommandSource::GameChat => "Game",
-                CommandSource::Discord => "Discord",
+        self.sources.iter()
+            .filter_map(|source| match source {
+                CommandSource::ServerConsole if self.sources.contains(&CommandSource::ClientConsole) => None,
+                CommandSource::ServerConsole => Some("Server Console"),
+                CommandSource::ClientConsole => Some("Console"),
+                CommandSource::GameChat => Some("Game"),
+                CommandSource::Discord => Some("Discord"),
             })
             .collect::<Vec<_>>().join("+")
     }
@@ -99,22 +54,15 @@ pub trait Command<Args: CommandArgs>: Send + Sync {
 pub trait ErasedCommand: Send + Sync {
     fn group(&self) -> &'static str;
     fn declaration(&self) -> &'static CommandDeclaration;
-    fn sources(&self) -> CommandSources { self.declaration().sources }
     fn help(&self, source: CommandSource, show_all: bool) -> String;
     async fn execute(&self, command: &CommandRequest) -> Result<(), CommandError>;
 }
 
-pub struct CommandHandler<T, Args> {
-    command: T,
-    _phantom: PhantomData<Args>,
-}
+pub struct CommandHandler<T, Args>(T, PhantomData<Args>);
 
 impl<T: Command<Args>, Args: CommandArgs> CommandHandler<T, Args> {
     pub fn new(command: T) -> Self {
-        Self {
-            command,
-            _phantom: PhantomData,
-        }
+        Self(command, PhantomData)
     }
 }
 
@@ -134,7 +82,7 @@ where
 
     fn help(&self, source: CommandSource, show_all: bool) -> String {
         let prefix = if source.is_console() { "" } else { "!" };
-        let source_tag = if show_all { format!("[{}] ", self.sources().label()) } else { String::new() };
+        let source_tag = if show_all { format!("[{}] ", self.declaration().source_label()) } else { String::new() };
         let role = match &self.declaration().rpc {
             Some(RpcRole::Required(role)) => format!("[{role}] "),
             Some(RpcRole::Inherit) => "[native role] ".into(),
@@ -148,6 +96,6 @@ where
     async fn execute(&self, command: &CommandRequest) -> Result<(), CommandError> {
         let args = std::iter::once(&command.name).chain(&command.args);
         let parsed = Args::try_parse_from(args).map_err(|error| CommandError::Rejected(error.to_string()))?;
-        self.command.execute(parsed, command).await.map_err(CommandError::Failed)
+        self.0.execute(parsed, command).await.map_err(CommandError::Failed)
     }
 }
