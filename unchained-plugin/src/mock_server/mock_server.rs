@@ -2,7 +2,7 @@ use serenity::all::UserId;
 use unchained_log4rs::sinfo;
 use UnchainedPlugin::unchained::features::discord::DiscordConfig;
 use UnchainedPlugin::unchained::events::combat::{CombatActor, DamageSource};
-use UnchainedPlugin::unchained::events::models::{GameChatMessage, Join, Kill, GameEvent, ChatSource, CommandActor, CommandSource, Damage};
+use UnchainedPlugin::unchained::events::models::{GameChatMessage, Kill, GameEvent, ChatSource, CommandActor, CommandSource};
 use UnchainedPlugin::unchained::tools::command_parser::parse_command;
 use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
 use UnchainedPlugin::unchained::features::events::EVENT_SYSTEM;
@@ -38,28 +38,20 @@ fn main() {
 
         match parts.as_slice() {
             ["join", name] => {
-                EVENT_SYSTEM.game_event_publisher.publish(GameEvent::JoinEvent(Join { name: name.to_string() }));
+                EVENT_SYSTEM.game_event_publisher.publish(GameEvent::JoinEvent(name.to_string()));
             }
             ["kill", k, v] => {
                 EVENT_SYSTEM.game_event_publisher.publish(GameEvent::KillEvent(Kill {
                     killer: CombatActor::new(k.to_string(), false),
                     victim: CombatActor::new(v.to_string(), false),
-                    killers: vec![CombatActor::new(k.to_string(), false)],
-                    kill_reason: "Damage".to_string(),
-                    random_seed: 0,
-                    dead_character_id: 0,
+                    other_killers: vec![],
+                    kill_reason: "Damage",
                     attach_to_projectile: false,
-                    source: Damage {
-                        attacker: k.to_string(),
-                        victim: v.to_string(),
-                        attacker_actor: CombatActor::new(k.to_string(), false),
-                        victim_actor: CombatActor::new(v.to_string(), false),
-                        damage: DamageSource {
-                            amount: 50.0,
-                            source: "MockSword".to_string(),
-                            attack_type: "Slash",
-                        },
-                    }
+                    damage: DamageSource {
+                        amount: 50.0,
+                        source: "MockSword".to_string(),
+                        attack_type: "Slash",
+                    },
                 }));
             }
             ["chat", ..] => {

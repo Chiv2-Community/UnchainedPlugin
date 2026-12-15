@@ -30,16 +30,16 @@ fn command_description(command: &CommandRequest) -> String {
 impl EventLogSubscriber {
     pub(crate) fn build_embed(event: &GameEvent) -> batch::LogEmbed {
         let (emoji, title, description, color) = match event {
-            GameEvent::JoinEvent(join) => (
+            GameEvent::JoinEvent(name) => (
                 "📥",
                 "Player Joined",
-                format!("**{}** joined the server.", join.name),
+                format!("**{name}** joined the server."),
                 0x57F287,
             ),
-            GameEvent::LeaveEvent(leave) => (
+            GameEvent::LeaveEvent(name) => (
                 "📤",
                 "Player Left",
-                format!("**{}** left the server.", leave.name),
+                format!("**{name}** left the server."),
                 0xED4245,
             ),
             GameEvent::CrashEvent(crash) => (
@@ -59,29 +59,20 @@ impl EventLogSubscriber {
                     "**Killer:** {}\n**Victim:** {}\n**All Killers:** {}\n**Kill Reason:** {}\n**Weapon:** {}\n**Attack Type:** {}\n**Damage:** {:.2}\n**Attach To Projectile:** {}",
                     kill.killer,
                     kill.victim,
-                    kill.killers.iter().format(", "),
+                    std::iter::once(&kill.killer).chain(&kill.other_killers).format(", "),
                     kill.kill_reason,
-                    kill.source.damage.source,
-                    kill.source.damage.attack_type,
-                    kill.source.damage.amount,
+                    kill.damage.source,
+                    kill.damage.attack_type,
+                    kill.damage.amount,
                     kill.attach_to_projectile
                 ),
                 0xC53030,
             ),
-            GameEvent::MapChangeEvent(map_change) => (
+            GameEvent::MapChangeEvent(url) => (
                 "🗺️",
                 "Map Change",
-                format!("Map changed to **{}**.", map_change.new_map_url),
+                format!("Map changed to **{url}**."),
                 0x5865F2,
-            ),
-            GameEvent::MatchEndEvent(match_end) => (
-                "🏁",
-                "Match End",
-                format!(
-                    "**Winner:** {}\n**Final Score:** {}",
-                    match_end.winner_team, match_end.final_score
-                ),
-                0xFEE75C,
             ),
             GameEvent::GameChatMessageEvent(chat) => (
                 "💬",
@@ -139,31 +130,13 @@ impl EventLogSubscriber {
                 ),
                 0xFF6B6B,
             ),
-            GameEvent::DuelStartEvent(duel) => (
-                "🤺",
-                "Duel Start",
-                format!(
-                    "**Challenger:** {}\n**Opponent:** {}",
-                    duel.challenger, duel.opponent
-                ),
-                0x9B59B6,
-            ),
-            GameEvent::AttackEvent(attack) => (
-                "🗡️",
-                "Attack Event",
-                format!(
-                    "**Attacker:** {}\n**Type:** {}\n**Parried:** {}",
-                    attack.attacker, attack.attack_type, attack.was_parried
-                ),
-                0xE67E22,
-            ),
             GameEvent::DamageEvent(damage) => (
                 "🩸",
                 "Damage Event",
                 format!(
                     "**Attacker:** {}\n**Victim:** {}\n**Damage:** {:.2}\n**Source:** {}\n**Attack Type:** {}",
-                    damage.attacker_actor,
-                    damage.victim_actor,
+                    damage.attacker,
+                    damage.victim,
                     damage.damage.amount,
                     damage.damage.source,
                     damage.damage.attack_type
@@ -268,10 +241,8 @@ mod tests {
         let killer = CombatActor::new("Knight".into(), false);
         let victim = CombatActor::new("Training Bot".into(), true);
         let damage = Damage {
-            attacker: killer.name.clone(),
-            victim: victim.name.clone(),
-            attacker_actor: killer.clone(),
-            victim_actor: victim.clone(),
+            attacker: killer.clone(),
+            victim: victim.clone(),
             damage: DamageSource {
                 amount: 42.5,
                 source: "Longsword".into(),
@@ -289,17 +260,15 @@ mod tests {
             let kill = Kill {
                 killer: killer.clone(),
                 victim: victim.clone(),
-                killers: killers.clone(),
-                kill_reason: "Fatal hit".into(),
-                random_seed: 0,
-                dead_character_id: 0,
+                other_killers: killers.clone(),
+                kill_reason: "Fatal hit",
                 attach_to_projectile: true,
-                source: damage.clone(),
+                damage: damage.damage.clone(),
             };
             let text =
                 description(&EventLogSubscriber::build_embed(&GameEvent::KillEvent(kill)).embed);
             for value in [
-                "Knight",
+                "**All Killers:** Knight",
                 "Training Bot",
                 "Fatal hit",
                 "Longsword",

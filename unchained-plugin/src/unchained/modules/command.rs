@@ -69,7 +69,7 @@ impl CommandSubscriber {
         let title = if show_all { "All available commands".into() } else { format!("Available commands for {source}") };
         let mut help = BroadcastMessage::new().title(title).color(0x3498db);
         for (group, lines) in groups {
-            help = help.field(group, format!("\n{}", lines.join("\n")));
+            help = help.field(group, lines.join("\n"));
         }
         Some(help)
     }
@@ -79,7 +79,7 @@ impl CommandSubscriber {
         match source {
             CommandSource::Discord => {
                 if let Some(chat) = self.discord.get() {
-                    chat.send(help.into());
+                    chat.send((&help).into());
                 }
             }
             CommandSource::GameChat => crate::unchained::features::native_chat::send_ingame_message(help.to_plain_text(), None),
@@ -343,6 +343,7 @@ mod tests {
         subscriber.register(TestCommand);
         subscriber.register(crate::unchained::modules::cmd::CmdCommand);
         let text = subscriber.help(source, show_all).unwrap().to_plain_text();
+        assert!(!text.contains("\n\n"));
         assert!(text.contains("test <message> <flag>"));
         assert_eq!(text.contains("!test"), source != CommandSource::ClientConsole);
         assert_eq!(text.contains("!cmd"), show_all || source == CommandSource::Discord);

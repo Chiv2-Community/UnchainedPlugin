@@ -1,9 +1,7 @@
 pub mod chat;
 pub mod command;
-pub mod killstreak;
 pub mod event_broadcast;
 pub mod stats;
-pub mod duel;
 pub mod say;
 pub mod cmd;
 #[cfg(feature = "server_registration")]

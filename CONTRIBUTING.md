@@ -430,6 +430,11 @@ the arguments and its doc comment appears in `!vote help`. See `Speed` for an ex
 
 Implement `Subscriber<T>` to consume events or periodic ticks.
 
+When commands read live state, register them on the same subscriber. For example,
+[`StatsTrackerSubscriber`](unchained-plugin/src/unchained/modules/stats.rs) tracks kills for
+`!top`, `!mystats` and streak announcements. Map changes and server restarts save changed
+totals to `stats.json`. Streaks stay in memory.
+
 - Add a module under `unchained-plugin/src/unchained/modules/` and declare it in `mod.rs`.
 - Use `GameEvent` for gameplay events or
   `crate::unchained::events::broadcast::BroadcastMessage` for outgoing messages.
@@ -449,8 +454,8 @@ pub struct MapLogSubscriber;
 #[async_trait]
 impl Subscriber<GameEvent> for MapLogSubscriber {
     async fn on_event(&mut self, event: &GameEvent) {
-        if let GameEvent::MapChangeEvent(change) = event {
-            sinfo!("Map changed to {}", change.new_map_name);
+        if let GameEvent::MapChangeEvent(url) = event {
+            sinfo!("Map changed to {url}");
         }
     }
 }

@@ -5,48 +5,27 @@ use strum::{Display, IntoStaticStr};
 
 use super::combat::{CombatActor, DamageSource};
 
-/// Triggered when a player joins the game server
-#[derive(Debug, Clone)]
-pub struct Join {
-    pub name: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct Leave {
-    pub name: String,
-}
-
 #[derive(Debug, Clone)]
 pub struct Crash {
     pub event_type: String,
     pub event_trace: Vec<String>,
 }
 
-/// Triggered when a kill occurs (Data-heavy event)
 #[derive(Debug, Clone)]
 pub struct Kill {
     pub killer: CombatActor,
     pub victim: CombatActor,
-    pub killers: Vec<CombatActor>,
-    pub kill_reason: String,
-    pub random_seed: i32,
-    pub dead_character_id: u8,
+    pub other_killers: Vec<CombatActor>,
+    pub kill_reason: &'static str,
     pub attach_to_projectile: bool,
-    pub source: Damage,
+    pub damage: DamageSource,
 }
 
-/// Triggered when the server changes maps
 #[derive(Debug, Clone)]
-pub struct MapChange {
-    pub new_map_url: String,
-    pub new_map_name: String,
-}
-
-/// Triggered when a match finishes (before the map change)
-#[derive(Debug, Clone)]
-pub struct MatchEnd {
-    pub winner_team: String,
-    pub final_score: String,
+pub struct Damage {
+    pub attacker: CombatActor,
+    pub victim: CombatActor,
+    pub damage: DamageSource,
 }
 
 
@@ -173,29 +152,13 @@ pub struct AdminAlert {
     pub reason: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct DuelStart { pub challenger: String, pub opponent: String }
-#[derive(Debug, Clone)]
-pub struct Attack { pub attacker: String, pub attack_type: String, pub was_parried: bool }
-#[derive(Debug, Clone)]
-pub struct Damage {
-    pub attacker: String,
-    pub victim: String,
-    pub attacker_actor: CombatActor,
-    pub victim_actor: CombatActor,
-    pub damage: DamageSource
-}
-
-// --- The Unified GameEvent Enum ---
-
 #[derive(Debug, Clone, IntoStaticStr, Display)]
 pub enum GameEvent {
-    JoinEvent(Join),
-    LeaveEvent(Leave),
+    JoinEvent(String),
+    LeaveEvent(String),
     CrashEvent(Crash),
     KillEvent(Kill),
-    MapChangeEvent(MapChange),
-    MatchEndEvent(MatchEnd), // Never dispatched
+    MapChangeEvent(String),
     GameChatMessageEvent(GameChatMessage),
     CommandRequestEvent(CommandRequest),
     CommandExecutedEvent(CommandRequest),
@@ -204,8 +167,6 @@ pub enum GameEvent {
     #[cfg(feature = "server_registration")]
     ServerStatusEvent(ServerStatus),
     AdminAlertEvent(AdminAlert),
-    DuelStartEvent(DuelStart), // Never dispatched
-    AttackEvent(Attack), // Never dispatched
     DamageEvent(Damage),
     ServerRestartEvent
 }
