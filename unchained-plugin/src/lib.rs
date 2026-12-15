@@ -12,8 +12,6 @@ use unchained::seh;
 use std::env;
 use std::sync::{Mutex, OnceLock};
 use tokio::sync::Notify;
-#[cfg(feature="server_registration")]
-use crate::unchained::features::server_browser::registration::Registration;
 use crate::unchained::tools::hook_globals::{cli_args, globals, init_globals, CLI_ARGS};
 use serenity::all::ChannelId;
 use windows::Win32::Foundation::HMODULE;
@@ -64,7 +62,7 @@ async fn initialize_services() {
     }
 
     #[cfg(all(feature="server_registration", not(feature="mod_management")))]
-    start_server_registration(Vec::new(), Vec::new());
+    features::server_browser::registration::start();
 
     features::events::initialize_subscribers().await;
     if let Some(bot_token) = args.discord_bot_token.clone() {
@@ -91,7 +89,7 @@ async fn initialize_services() {
             manager.scan_asset_registry();
             manager.update_save_game();
             #[cfg(feature="server_registration")]
-            start_server_registration(manager.available_mods(), manager.get_active_mod_metadata());
+            features::server_browser::registration::start();
         });
     }
 }
@@ -266,27 +264,6 @@ fn postinit_rustlib() {
     unsafe { seh::install() };
 
     TOKIO_RUNTIME.spawn(initialize_services());
-}
-
-#[cfg(feature="server_registration")]
-fn start_server_registration(all_mods: Vec<features::Mod>, active_mods: Vec<features::Mod>) {
-    let args = cli_args();
-    if !args.is_server() || (!args.register && args.no_validate_players) {
-        return;
-    }
-    let advertised_local_ip = if args.use_ipv6 && !args.local_ip_explicit {
-        None
-    } else {
-        Some(args.local_ip.as_str())
-    };
-    let reg = Registration::new(
-        (std::net::Ipv4Addr::LOCALHOST, args.game_server_query_port).into(),
-        advertised_local_ip,
-        all_mods,
-        active_mods,
-    );
-    *globals().registration.lock().unwrap() = Some(reg);
-    sinfo!("Started server registration manager");
 }
 
 #[cfg(test)]
