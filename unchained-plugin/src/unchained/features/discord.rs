@@ -216,10 +216,7 @@ impl DiscordHandler for Discord {
                 .as_ref()
                 .map(|m| m.roles.as_slice())
                 .unwrap_or_default();
-            let mut actor = CommandActor::from_discord(
-                msg.author.id, msg.author.display_name().into(), user_roles, config,
-            );
-            actor.display_name = msg.author.name;
+            let actor = CommandActor::from_discord(msg.author.id, msg.author.name, user_roles, config);
 
             self.event_publisher
                 .publish(GameEvent::CommandRequestEvent(command.into_request(actor, CommandSource::Discord)));

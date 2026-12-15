@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use clap::Parser;
 use crate::unchained::commands::Command;
 use crate::unchained::events::models::{
-    CommandActor, ActorIdentity,
+    CommandActor,
     CommandRequest, CommandSource, GameEvent
 };
 use crate::unchained::events::broadcast::BroadcastMessage;
@@ -27,13 +27,7 @@ impl Command<TestArgs> for TestCommand {
 }
 
 pub fn mock_actor(name: &str) -> CommandActor {
-    CommandActor {
-        display_name: name.to_string(),
-        identity: ActorIdentity::GamePlayer {
-            player_id: 123,
-            display_name: name.to_string(),
-        },
-    }
+    CommandActor::player(123, name.into())
 }
 
 pub fn mock_broadcaster() -> (&'static EventPublisher<BroadcastMessage>, Arc<Mutex<Vec<BroadcastMessage>>>) {

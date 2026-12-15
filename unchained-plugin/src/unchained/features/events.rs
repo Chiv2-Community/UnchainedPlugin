@@ -1,11 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 use std::sync::LazyLock;
-use tokio::sync::Mutex;
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::events::broadcast::BroadcastMessage;
 use crate::unchained::events::bus::{EventBus, EventPublisher};
-use crate::unchained::modules::vote::{CancelVoteCommand, NoCommand, VoteCommand, VotingState, YesCommand};
+use crate::unchained::modules::vote::{Voting, VotingState};
 use crate::unchained::modules::votes::votemap::MapVote;
 use crate::unchained::modules::votes::votebots::{AddBotsVote, NoBotsVote};
 use crate::unchained::events::broadcast_message::console::ConsoleChatBroadcastSubscriber;
@@ -14,7 +13,7 @@ use crate::unchained::modules::command::CommandSubscriber;
 use crate::unchained::modules::chat::{ChatRelaySubscriber, GameChatSink, LoggingChatSink};
 use crate::unchained::modules::killstreak::KillstreakSubscriber;
 use crate::unchained::modules::event_broadcast::EventBroadcastSubscriber;
-use crate::unchained::modules::stats::{StatsTrackerSubscriber, StatsTrackerState};
+use crate::unchained::modules::stats::StatsTrackerSubscriber;
 use crate::unchained::modules::duel::DuelManagerSubscriber;
 use crate::unchained::modules::say::SayCommand;
 use crate::unchained::modules::cmd::CmdCommand;
@@ -79,9 +78,11 @@ pub async fn initialize_subscribers() {
     let broadcast_message_publisher = &EVENT_SYSTEM.message_broadcast_event_publisher;
 
     let commands = &EVENT_SYSTEM.command_subscriber;
-    initialize_vote_commands(commands, broadcast_message_publisher, game_event_publisher);
-    let stats_state = Arc::new(Mutex::new(StatsTrackerState::new("stats.json")));
-    let stats = StatsTrackerSubscriber::new(stats_state, broadcast_message_publisher);
+    let voting = initialize_vote_commands(commands, broadcast_message_publisher, game_event_publisher);
+    if let Err(error) = game_event_bus.subscribe(Box::new(voting)).await {
+        serror!("Cannot subscribe vote timer: {error}");
+    }
+    let stats = StatsTrackerSubscriber::new("stats.json", broadcast_message_publisher);
     stats.register_commands(commands);
     commands.register(CmdCommand);
     #[cfg(feature = "server_registration")]
@@ -113,15 +114,15 @@ pub(crate) async fn initialize_console_commands() {
         return;
     }
     #[cfg(feature = "cli_commands")]
-    crate::unchained::commands::spawn_cli_handler();
+    super::console_input::spawn_cli_handler();
     #[cfg(feature = "rcon_commands")]
     if crate::cli_args().is_server() {
         std::thread::spawn(crate::unchained::features::rcon::handle_rcon);
     }
 }
 
-fn initialize_vote_commands(commands: &CommandSubscriber, broadcast: &'static EventPublisher<BroadcastMessage>, game_event_publisher: &'static EventPublisher<GameEvent>) {
-    let mut state = VotingState::new();
+fn initialize_vote_commands(commands: &CommandSubscriber, broadcast: &EventPublisher<BroadcastMessage>, game_event_publisher: &'static EventPublisher<GameEvent>) -> Voting {
+    let mut state = VotingState::default();
     state.register(EndMapVote);
     state.register(MapVote);
     state.register(AddBotsVote);
@@ -129,11 +130,9 @@ fn initialize_vote_commands(commands: &CommandSubscriber, broadcast: &'static Ev
     state.register(SpeedVote);
     state.register(ModVote);
     state.register(RestartServerVote::new(game_event_publisher));
-    let state = Arc::new(Mutex::new(state));
-    commands.register(YesCommand::new(state.clone(), broadcast));
-    commands.register(NoCommand::new(state.clone(), broadcast));
-    commands.register(CancelVoteCommand { state: state.clone() });
-    commands.register(VoteCommand::new(state, broadcast));
+    let voting = Voting::new(state, broadcast);
+    voting.register_commands(commands);
+    voting
 }
 
 #[cfg(test)]
