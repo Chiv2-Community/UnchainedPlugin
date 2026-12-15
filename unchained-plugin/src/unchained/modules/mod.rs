@@ -6,8 +6,10 @@ pub mod say;
 pub mod cmd;
 #[cfg(feature = "server_registration")]
 pub mod refresh_auth_keys;
+#[cfg(feature = "mod_management")]
 pub mod mod_dump;
 pub mod game_info;
+#[cfg(feature = "mod_management")]
 pub mod mod_list;
 pub mod mod_list_maps;
 pub mod vote;

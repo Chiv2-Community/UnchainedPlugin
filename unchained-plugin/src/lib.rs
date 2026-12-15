@@ -9,10 +9,9 @@ use unchained::{features, resolver_cache::{self, BuildInfo}, tools};
 #[cfg(windows)]
 use unchained::seh;
 
-use std::time::Duration;
-use std::{env, thread};
+use std::env;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Arc;
+use tokio::sync::Notify;
 #[cfg(feature="server_registration")]
 use crate::unchained::features::server_browser::registration::Registration;
 use crate::unchained::tools::hook_globals::{cli_args, globals, init_globals, CLI_ARGS};
@@ -64,70 +63,50 @@ pub unsafe extern "system" fn DllMain(
     1
 }
 
-pub fn world_init() {
-    let args = &cli_args();
-    sinfo!("Server: {}, Discord: {}", args.is_server(), args.discord_enabled());
+async fn initialize_services() {
+    let args = cli_args();
+    let startup = RuntimeStartup::global();
+    loop {
+        match startup.status() {
+            StartupStatus::Failed => return,
+            StartupStatus::Ready if !args.is_server() || globals().world().is_some() => break,
+            _ => startup.changed.notified().await,
+        }
+    }
+    if !args.is_server() {
+        features::events::initialize_console_commands().await;
+        return;
+    }
 
     #[cfg(all(feature="server_registration", not(feature="mod_management")))]
     start_server_registration(Vec::new(), Vec::new());
 
-    // Mod manager requires world
-    while globals().world().is_none() {
-        thread::sleep(Duration::from_millis(500));
+    features::events::initialize_subscribers().await;
+    if let Some(bot_token) = args.discord_bot_token.clone() {
+        features::discord::initialize_discord_system(DiscordConfig {
+            bot_token,
+            dashboard_channel_id: args.discord_dashboard_channel_id.map(ChannelId::new),
+            general_chat_channel_id: args.discord_general_channel_id.map(ChannelId::new),
+            admin_notification_channel_id: args.discord_admin_channel_id.map(ChannelId::new),
+            event_log_channel_id: args.discord_event_log_channel_id.map(ChannelId::new),
+            moderator_mention_role_id: args.discord_moderator_mention_role_id,
+            role_map: args.discord_role_map.clone(),
+            mention_on_admin: args.discord_mention_admins,
+        });
+        sinfo!("Started Discord initialization");
     }
-
-    TOKIO_RUNTIME.spawn(async {
-        features::events::initialize_subscribers().await;
-        sinfo!("Initialized event system");
-        let args = cli_args();
-        if let Some(bot_token) = args.discord_bot_token.clone() {
-            features::discord::initialize_discord_system(DiscordConfig {
-                bot_token,
-                dashboard_channel_id: args.discord_dashboard_channel_id.map(ChannelId::new),
-                general_chat_channel_id: args.discord_general_channel_id.map(ChannelId::new),
-                admin_notification_channel_id: args.discord_admin_channel_id.map(ChannelId::new),
-                event_log_channel_id: args.discord_event_log_channel_id.map(ChannelId::new),
-                moderator_mention_role_id: args.discord_moderator_mention_role_id,
-                role_map: args.discord_role_map.clone(),
-                mention_on_admin: args.discord_mention_admins,
-            });
-            sinfo!("Started Discord initialization");
-        }
-    });
 
     #[cfg(feature="mod_management")]
     {
-        thread::sleep(Duration::from_millis(200));
-        use crate::unchained::features::mod_management::ModManager;
-
-        let mm = Arc::new(ModManager::new());
-        let mut global_mm = globals().mod_manager.lock().unwrap();
-        *global_mm = Some(Arc::clone(&mm));
-        drop(global_mm);
-
-        // Server fallback: register every mod asset into the Asset Registry once.
-        // The primary trigger is LoadFrontEndMap (fires after the paks are
-        // mounted, on both client and server); this covers the case where a
-        // dedicated server never loads the frontend. The sync registration must
-        // run on the game thread, and the helper's one-shot guard makes it
-        // idempotent regardless of which site fires first.
-        // Jobs run in queue order, so this is queued before the mod scan below:
-        // the scan must see the markers this registers.
         use crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread;
+        // Dedicated servers may skip the frontend hook. Register assets before scanning markers.
+        run_on_game_thread(features::mod_maps::auto_register_all_assets);
         run_on_game_thread(|| {
-            crate::unchained::features::mod_maps::auto_register_all_assets();
-        });
-
-        run_on_game_thread(move || {
-            sinfo!("Mod scans in progress");
-            mm.scan_asset_registry();
-            mm.update_save_game();
-            sinfo!("Started mod manager");
+            let manager = &globals().mod_manager;
+            manager.scan_asset_registry();
+            manager.update_save_game();
             #[cfg(feature="server_registration")]
-            start_server_registration(
-                mm.get_available().into_values().collect(),
-                mm.get_active_mod_metadata(),
-            );
+            start_server_registration(manager.available_mods(), manager.get_active_mod_metadata());
         });
     }
 }
@@ -156,7 +135,7 @@ fn rust_main(input: BuildInfo) {
         Ok(_) => (),
     }
 
-    init_rustlib();
+    init_globals();
     postinit_rustlib();
     sinfo!("Unchained Sleuth initialized.");
 }
@@ -211,11 +190,6 @@ fn preinit_rustlib() -> BuildInfo {
     info
 }
 
-// Initialize plugin globals on the worker thread.
-fn init_rustlib() {
-    init_globals();
-}
-
 impl tools::cli_args::CLIArgs {
     fn validate_cli_args(&mut self) -> Result<(), &'static str> {
         if self.legacy_backend_banlist {
@@ -249,6 +223,7 @@ impl tools::cli_args::CLIArgs {
 
 struct RuntimeStartup {
     status: AtomicU8,
+    changed: Notify,
     callback: std::sync::Mutex<Option<unchained_sdk::PostEngineInitCallback>>,
 }
 
@@ -283,6 +258,7 @@ impl RuntimeStartup {
     const fn new() -> Self {
         Self {
             status: AtomicU8::new(StartupStatus::Starting as u8),
+            changed: Notify::const_new(),
             callback: std::sync::Mutex::new(None),
         }
     }
@@ -297,11 +273,13 @@ impl RuntimeStartup {
     }
 
     fn advance(&self, next: impl Fn(StartupStatus) -> Option<StartupStatus>) -> bool {
-        self.status
+        let changed = self.status
             .try_update(Ordering::AcqRel, Ordering::Acquire, |status| {
                 next(StartupStatus::decode(status)).map(|status| status as u8)
             })
-            .is_ok()
+            .is_ok();
+        if changed { self.changed.notify_one(); }
+        changed
     }
 
     fn install_callback(callback: unchained_sdk::PostEngineInitCallback) {
@@ -355,39 +333,7 @@ fn postinit_rustlib() {
     }
     unsafe { seh::install() };
 
-    #[cfg(feature="cli_commands")]
-    {
-        // The console accepts commands for every instance; only servers run world_init.
-        thread::spawn(move || {
-            sinfo!("waiting for engine to start..");
-
-            loop {
-                match RuntimeStartup::global().status() {
-                    StartupStatus::Failed => return,
-                    StartupStatus::Ready => break,
-                    _ => {}
-                }
-                thread::sleep(Duration::from_millis(500));
-            }
-
-            if !cli_args().is_server() {
-                sinfo!("Not a server, skipping server initialization");
-                // Clients get a mod manager so `mod-list` can scan the mod
-                // markers on demand; nothing is scanned at startup.
-                #[cfg(feature="mod_management")]
-                {
-                    use crate::unchained::features::mod_management::ModManager;
-                    let mut mod_manager = globals().mod_manager.lock().unwrap();
-                    if mod_manager.is_none() {
-                        *mod_manager = Some(Arc::new(ModManager::new()));
-                    }
-                }
-                TOKIO_RUNTIME.spawn(features::events::initialize_console_commands());
-            } else {
-                world_init();
-            }
-        });
-    }
+    TOKIO_RUNTIME.spawn(initialize_services());
 }
 
 #[cfg(feature="server_registration")]

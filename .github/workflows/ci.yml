@@ -95,7 +95,7 @@ jobs:
         if: matrix.build_type == 'debug'
         run: >-
           cargo check --locked --lib --no-default-features
-          --features serde-resolvers,dev,verbose_hooks,cli_commands,rcon_commands,mod_management,discord_integration,syslog-client
+          --features serde-resolvers,dev,verbose_hooks,rcon_commands,mod_management,discord_integration,syslog-client
 
       # Upload artifacts after build and tests succeed
       - name: Upload artifacts
