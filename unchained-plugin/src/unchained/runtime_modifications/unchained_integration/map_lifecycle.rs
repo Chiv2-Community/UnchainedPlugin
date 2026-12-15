@@ -5,7 +5,7 @@ use crate::{
     unchained::events::models::GameEvent,
     unchained::features::events::EVENT_SYSTEM,
     unchained::tools::hook_globals::globals,
-    RuntimeStartup,
+    STARTUP,
 };
 
 #[unchained_macros_core::bind_func_detour(UTBLGameInstance::OnPreLoadMap)]
@@ -22,7 +22,7 @@ pub(crate) unsafe fn on_pre_load_map_detour(
     sinfo!("{}", name);
     globals().set_world(std::ptr::null_mut());
     sdebug!("Reset globals.world to nullptr; world-dependent actions are skipped until post-load");
-    if RuntimeStartup::mark_map_seen() {
+    if STARTUP.record_map_seen() {
         sinfo!("Engine signaled for initialization");
     }
     unsafe {
@@ -51,5 +51,5 @@ pub(crate) unsafe fn on_post_load_map_detour(
     unsafe {
         this.OnPostLoadMap(world);
     }
-    RuntimeStartup::global().changed.notify_one();
+    STARTUP.changed.notify_one();
 }
