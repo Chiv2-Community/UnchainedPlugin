@@ -224,36 +224,12 @@ pub struct CommandRequest {
     pub source: CommandSource,
 }
 
-#[derive(Debug, Clone)]
-pub struct CommandExecuted {
-    pub name: String,
-    pub args: Vec<String>,
-    pub raw_args: String,
-    pub actor: CommandActor,
-    pub source: CommandSource,
-}
+pub type CommandExecuted = CommandRequest;
 
 #[derive(Debug, Clone)]
 pub struct CommandRejected {
-    pub name: String,
-    pub args: Vec<String>,
-    pub raw_args: String,
-    pub actor: CommandActor,
-    pub source: CommandSource,
+    pub request: CommandRequest,
     pub rejection_reason: String,
-}
-
-impl CommandRequest {
-    pub(crate) fn rejected(&self, reason: impl Into<String>) -> CommandRejected {
-        CommandRejected {
-            name: self.name.clone(),
-            args: self.args.clone(),
-            raw_args: self.raw_args.clone(),
-            actor: self.actor.clone(),
-            source: self.source.clone(),
-            rejection_reason: reason.into(),
-        }
-    }
 }
 
 #[cfg(feature = "server_registration")]
