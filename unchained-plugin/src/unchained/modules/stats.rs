@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use async_trait::async_trait;
 use clap::Parser;
+use itertools::Itertools;
 use crate::unchained::events::broadcast::{BroadcastMessage, RichText};
 use crate::unchained::events::bus::{EventPublisher, Subscriber};
 
@@ -69,12 +70,10 @@ impl Stats {
             return "The history books are empty. No kills recorded yet!".into();
         }
 
-        let mut entries: Vec<_> = self.total_kills.iter().collect();
-        entries.sort_unstable_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-
+        let leaders = self.total_kills.iter()
+            .k_smallest_by(5, |a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
         let mut message = format!("{:<4} {:<20} {:<10}\n{}\n", "#", "Player", "Kills", "-".repeat(36));
-
-        for (i, (name, kills)) in entries.iter().take(5).enumerate() {
+        for (i, (name, kills)) in leaders.enumerate() {
             message.push_str(&format!("{:<4} {:<20.18} {:<10}\n", i + 1, name, kills));
         }
 
@@ -185,6 +184,17 @@ mod tests {
             attach_to_projectile: false,
             damage: DamageSource { amount: 50.0, source: "Test".into(), attack_type: "Damage" },
         })
+    }
+
+    #[test]
+    fn leaderboard_breaks_ties_by_name_at_the_cutoff() {
+        let mut stats = Stats::default();
+        for (name, kills) in [("Zed", 9), ("Bob", 5), ("Ada", 5), ("Dan", 5), ("Eve", 5), ("Cal", 5)] {
+            stats.total_kills.insert(name.into(), kills);
+        }
+        let text = stats.leaderboard().to_plain_text();
+        let names: Vec<_> = text.lines().skip(3).map(|row| row.split_whitespace().nth(1).unwrap()).collect();
+        assert_eq!(names, ["Zed", "Ada", "Bob", "Cal", "Dan"]);
     }
 
     #[test]
