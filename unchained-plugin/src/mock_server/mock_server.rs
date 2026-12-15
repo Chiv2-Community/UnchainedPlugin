@@ -2,7 +2,8 @@ use serenity::all::UserId;
 use unchained_log4rs::sinfo;
 use UnchainedPlugin::unchained::features::discord::DiscordConfig;
 use UnchainedPlugin::unchained::events::combat::{CombatActor, DamageSource};
-use UnchainedPlugin::unchained::events::models::{GameChatMessage, Join, Kill, GameEvent, ChatSource, NativeChat, CommandActor, CommandSource, CommandExecuted, Damage};
+use UnchainedPlugin::unchained::events::models::{GameChatMessage, Join, Kill, GameEvent, ChatSource, NativeChat, CommandActor, CommandSource, Damage};
+use UnchainedPlugin::unchained::tools::command_parser::parse_command;
 use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
 use UnchainedPlugin::unchained::features::events::EVENT_SYSTEM;
 use UnchainedPlugin::unchained::logging::init_logging;
@@ -27,7 +28,7 @@ fn main() {
     let config = initialize_discord_system(config);
 
     sinfo!("Discord Mock Server Started!");
-    sinfo!("Commands: join <name>, kill <killer> <victim>, chat <msg>, exit");
+    sinfo!("Commands: join <name>, kill <killer> <victim>, chat <msg>, dchat <command>, exit");
 
     loop {
         print!("> ");
@@ -75,23 +76,13 @@ fn main() {
                 }));
             }
             ["dchat", ..] => {
-                let msg = parts[1..].join(" ");
-                let parts: Vec<String> = msg.split_whitespace().map(|s| s.to_string()).collect();
-                let name = parts.get(0).cloned().unwrap_or_default();
-                let args = if parts.len() > 1 { parts[1..].to_vec() } else { vec![] };
-                
-                EVENT_SYSTEM.game_event_publisher.publish(GameEvent::CommandExecutedEvent(CommandExecuted {
-                    name,
-                    args,
-                    raw_args: msg,
-                    actor: CommandActor::from_discord(
-                        UserId::new(std::num::NonZeroU64::new(1234).unwrap().into()),
-                        "MockDiscUser".into(),
-                        &[],
-                        config
-                    ),
-                    source: CommandSource::Discord,
-                }));
+                let Some(command) = parse_command(input.trim()["dchat".len()..].trim_start()) else {
+                    continue;
+                };
+                let actor = CommandActor::from_discord(UserId::new(1234), "MockDiscUser".into(), &[], config);
+                EVENT_SYSTEM.game_event_publisher.publish(GameEvent::CommandExecutedEvent(
+                    command.into_request(actor, CommandSource::Discord),
+                ));
             }
             ["exit"] => break,
             _ => println!("Unknown command. Try 'join Arthur'"),

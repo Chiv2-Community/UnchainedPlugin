@@ -1,4 +1,4 @@
-use crate::unchained::modules::vote::{VoteType, ErasedVoteType, VoteTypeHandler};
+use crate::unchained::modules::vote::VoteType;
 use clap::Parser;
 use tokio::spawn;
 use crate::unchained::events::bus::EventPublisher;
@@ -21,9 +21,8 @@ impl RestartServerVote {
 }
 
 impl VoteType<RestartServerVoteArgs> for RestartServerVote {
-    fn title(&self) -> String { "Restart Server".into() }
     fn description(&self) -> String { "Vote to restart the server.".into() }
-    fn vote_description(&self, _args: RestartServerVoteArgs) -> String {
+    fn vote_description(&self, _args: &RestartServerVoteArgs) -> String {
         "Vote to restart the server".into()
     }
     fn min_yes_vote_ratio(&self) -> f32 { 0.75 }
@@ -39,8 +38,5 @@ impl VoteType<RestartServerVoteArgs> for RestartServerVote {
             // Exit code -67 tells the launcher to restart
             std::process::exit(-67);
         });
-    }
-    fn clone_box(&self) -> Box<dyn ErasedVoteType> {
-        Box::new(VoteTypeHandler::new(self.clone()))
     }
 }

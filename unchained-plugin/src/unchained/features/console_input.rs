@@ -22,17 +22,17 @@ impl ConsoleInput {
 
 /// Where one console line goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConsoleRoute {
+enum ConsoleRoute {
     /// Nothing to do (empty line, or a server line that cannot be tokenized).
     Ignore,
     /// Forward the line verbatim to the native engine console.
-    Native(String),
+    Native,
     /// Publish a plugin command request.
     Command(Command),
 }
 
 /// Both consoles forward unknown commands to the engine. Only clients forward malformed input.
-pub fn route_console_line(line: &str, is_server: bool, is_plugin_command: impl Fn(&str) -> bool) -> ConsoleRoute {
+fn route_console_line(line: &str, is_server: bool, is_plugin_command: impl Fn(&str) -> bool) -> ConsoleRoute {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
         return ConsoleRoute::Ignore;
@@ -43,12 +43,12 @@ pub fn route_console_line(line: &str, is_server: bool, is_plugin_command: impl F
             ConsoleRoute::Command(command)
         }
         None if is_server => ConsoleRoute::Ignore,
-        _ => ConsoleRoute::Native(line.into()),
+        _ => ConsoleRoute::Native,
     }
 }
 
 #[cfg(feature = "cli_commands")]
-pub fn spawn_cli_handler() {
+pub(super) fn spawn_cli_handler() {
     std::thread::spawn(|| {
         for buffer in std::io::stdin().lines().map_while(Result::ok) {
             submit_console_line(&buffer, ConsoleInput::Stdin);
@@ -58,12 +58,12 @@ pub fn spawn_cli_handler() {
 
 pub(crate) fn submit_console_line(line: &str, input: ConsoleInput) {
     if let Some(native) = dispatch_console_line(line, input) {
-        NATIVE_COMMAND_QUEUE.lock().unwrap().push(native);
+        NATIVE_COMMAND_QUEUE.lock().unwrap().push(native.to_owned());
     }
 }
 
 /// Return the native fallback to the caller: stdin queues it, the engine runs it directly.
-pub(crate) fn dispatch_console_line(line: &str, input: ConsoleInput) -> Option<String> {
+pub(crate) fn dispatch_console_line(line: &str, input: ConsoleInput) -> Option<&str> {
     let is_server = crate::cli_args().is_server();
     let line = line.trim();
     if !is_server && try_forward_console(line) {
@@ -74,7 +74,7 @@ pub(crate) fn dispatch_console_line(line: &str, input: ConsoleInput) -> Option<S
         .is_some_and(|d| d.sources.accepts(&source) && input.allows(name, d));
     match route_console_line(line, is_server, registered) {
         ConsoleRoute::Ignore => None,
-        ConsoleRoute::Native(line) => Some(line),
+        ConsoleRoute::Native => Some(line),
         ConsoleRoute::Command(command) => {
             EVENT_SYSTEM.game_event_publisher.publish(GameEvent::CommandRequestEvent(command.into_request(actor, source)));
             None
@@ -133,7 +133,7 @@ mod tests {
         for line in ["say it's me\n", "open \"Some Map", "exec foo\\"] {
             assert_eq!(
                 route_console_line(line, false, known),
-                ConsoleRoute::Native(line.trim().to_string())
+                ConsoleRoute::Native
             );
         }
         assert_eq!(route_console_line("say it's me", true, known), ConsoleRoute::Ignore);
@@ -159,7 +159,7 @@ mod tests {
         );
         let native = r#"Open  "Some Map" -Flag"#;
         for is_server in [false, true] {
-            assert_eq!(route_console_line(native, is_server, known), ConsoleRoute::Native(native.into()));
+            assert_eq!(route_console_line(native, is_server, known), ConsoleRoute::Native);
         }
     }
 }

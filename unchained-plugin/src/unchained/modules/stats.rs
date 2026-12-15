@@ -15,7 +15,7 @@ struct GlobalStats {
     total_kills: HashMap<String, u32>,
 }
 
-pub struct StatsTrackerState {
+struct StatsTrackerState {
     session_kills: HashMap<String, u32>,
     global_stats: GlobalStats,
     storage_path: String,
@@ -62,19 +62,21 @@ impl StatsTrackerState {
     }
 }
 
+#[derive(Clone)]
 pub struct StatsTrackerSubscriber {
     state: Arc<Mutex<StatsTrackerState>>,
-    broadcaster: &'static EventPublisher<BroadcastMessage>,
+    broadcaster: EventPublisher<BroadcastMessage>,
 }
 
 impl StatsTrackerSubscriber {
     pub(crate) fn register_commands(&self, commands: &crate::unchained::modules::command::CommandSubscriber) {
-        commands.register(TopCommand::new(self.state.clone(), self.broadcaster));
-        commands.register(MyStatsCommand::new(self.state.clone(), self.broadcaster));
+        commands.register::<_, TopArgs>(self.clone());
+        commands.register::<_, MyStatsArgs>(self.clone());
     }
 
-    pub fn new(state: Arc<Mutex<StatsTrackerState>>, broadcaster: &'static EventPublisher<BroadcastMessage>) -> Self {
-        Self { state, broadcaster }
+    pub fn new(path: &str, broadcaster: &EventPublisher<BroadcastMessage>) -> Self {
+        let state = Arc::new(Mutex::new(StatsTrackerState::new(path)));
+        Self { state, broadcaster: broadcaster.clone() }
     }
 }
 
@@ -84,10 +86,10 @@ async fn stats_commands_read_live_tracker_state() {
     use crate::unchained::modules::command::CommandSubscriber;
     use crate::unchained::test_utils::{mock_actor, mock_command_request, mock_game_event_publisher};
     let (tx, mut messages) = tokio::sync::mpsc::unbounded_channel();
-    let broadcast = Box::leak(Box::new(EventPublisher::new(tx)));
+    let broadcast = EventPublisher::new(tx);
     let (publisher, _) = mock_game_event_publisher();
-    let mut commands = CommandSubscriber::new(broadcast, publisher);
-    let tracker = StatsTrackerSubscriber::new(Arc::new(Mutex::new(StatsTrackerState::new(""))), broadcast);
+    let mut commands = CommandSubscriber::new(&broadcast, publisher);
+    let tracker = StatsTrackerSubscriber::new("", &broadcast);
     tracker.register_commands(&commands);
     let player = "12345678901234567😀";
     tracker.state.lock().await.global_stats.total_kills.insert(player.into(), 42);
@@ -106,14 +108,14 @@ impl Subscriber<GameEvent> for StatsTrackerSubscriber {
     }
 
     async fn on_event(&mut self, event: &GameEvent) {
-        let mut state = self.state.lock().await;
-        
         match event {
             GameEvent::KillEvent(kill) => {
+                let mut state = self.state.lock().await;
                 *state.session_kills.entry(kill.killer.name.clone()).or_insert(0) += 1;
                 *state.global_stats.total_kills.entry(kill.killer.name.clone()).or_insert(0) += 1;
             }
             GameEvent::MatchEndEvent(_) => {
+                let mut state = self.state.lock().await;
                 let mvp = state.session_kills.iter().max_by_key(|entry| entry.1);
 
                 let mut report = crate::rich_text!("🏁 **Match Concluded!**\n");
@@ -129,27 +131,14 @@ impl Subscriber<GameEvent> for StatsTrackerSubscriber {
             _ => {}
         }
     }
-
-    async fn on_tick(&mut self) {}
 }
 
 #[unchained_plugin_proc_macros::game_command(input(any), name = "top", about = "Show the top 5 killers")]
 #[derive(Parser, Clone)]
 pub struct TopArgs {}
 
-pub struct TopCommand {
-    state: Arc<Mutex<StatsTrackerState>>,
-    broadcaster: &'static EventPublisher<BroadcastMessage>,
-}
-
-impl TopCommand {
-    pub fn new(state: Arc<Mutex<StatsTrackerState>>, broadcaster: &'static EventPublisher<BroadcastMessage>) -> Self {
-        Self { state, broadcaster }
-    }
-}
-
 #[async_trait]
-impl Command<TopArgs> for TopCommand {
+impl Command<TopArgs> for StatsTrackerSubscriber {
     async fn execute(&self, _args: TopArgs, _command: &CommandRequest) -> Result<(), String> {
         let state = self.state.lock().await;
         self.broadcaster.publish(BroadcastMessage::from(state.get_top_5_leaderboard()));
@@ -161,19 +150,8 @@ impl Command<TopArgs> for TopCommand {
 #[derive(Parser, Clone)]
 pub struct MyStatsArgs {}
 
-pub struct MyStatsCommand {
-    state: Arc<Mutex<StatsTrackerState>>,
-    broadcaster: &'static EventPublisher<BroadcastMessage>,
-}
-
-impl MyStatsCommand {
-    pub fn new(state: Arc<Mutex<StatsTrackerState>>, broadcaster: &'static EventPublisher<BroadcastMessage>) -> Self {
-        Self { state, broadcaster }
-    }
-}
-
 #[async_trait]
-impl Command<MyStatsArgs> for MyStatsCommand {
+impl Command<MyStatsArgs> for StatsTrackerSubscriber {
     async fn execute(&self, _args: MyStatsArgs, command: &CommandRequest) -> Result<(), String> {
         let state = self.state.lock().await;
         let total = state.global_stats.total_kills.get(&command.actor.display_name).unwrap_or(&0);

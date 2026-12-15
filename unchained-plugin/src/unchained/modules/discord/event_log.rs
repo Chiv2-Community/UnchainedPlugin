@@ -4,7 +4,7 @@
 //! Event-log batches preserve FIFO order; interactive traffic has reserved capacity.
 
 use crate::unchained::events::bus::Subscriber;
-use crate::unchained::events::models::{Args, CommandRequest, GameEvent};
+use crate::unchained::events::models::{CommandRequest, GameEvent};
 use crate::unchained::features::discord::{outbound::DiscordOutbox, SharedDiscordConfig};
 use async_trait::async_trait;
 use itertools::Itertools;
@@ -22,9 +22,10 @@ pub struct EventLogSubscriber {
 }
 
 fn command_description(command: &CommandRequest) -> String {
+    let args = if command.args.is_empty() { "<none>".into() } else { command.args.join(" ") };
     format!(
         "**Name:** {}\n**Source:** {:?}\n**Actor:** {}\n**Args:** {}\n**Raw:** `{}`",
-        command.name, command.source, command.actor.display_name, Args(&command.args), command.raw_args
+        command.name, command.source, command.actor.display_name, args, command.raw_args
     )
 }
 
