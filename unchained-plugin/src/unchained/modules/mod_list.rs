@@ -7,7 +7,7 @@ use clap::Parser;
 use crate::unchained::runtime_modifications::unchained_integration::game_thread::query_game_thread;
 
 #[unchained_plugin_proc_macros::game_command(input(console), name = "mod-list", about = "Lists all available and active mods")]
-#[derive(Parser, Clone)]
+#[derive(Parser)]
 pub struct ListModsArgs {}
 
 pub struct ListModsCommand;
