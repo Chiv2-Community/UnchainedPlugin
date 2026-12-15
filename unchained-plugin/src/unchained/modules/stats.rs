@@ -84,11 +84,10 @@ impl StatsTrackerSubscriber {
 #[tokio::test]
 async fn stats_commands_read_live_tracker_state() {
     use crate::unchained::modules::command::CommandSubscriber;
-    use crate::unchained::test_utils::{mock_actor, mock_command_request, mock_game_event_publisher};
-    let (tx, mut messages) = tokio::sync::mpsc::unbounded_channel();
-    let broadcast = EventPublisher::new(tx);
-    let (publisher, _) = mock_game_event_publisher();
-    let mut commands = CommandSubscriber::new(&broadcast, publisher);
+    use crate::unchained::test_utils::{mock_actor, mock_command_request};
+    let (broadcast, mut messages) = EventPublisher::channel();
+    let (publisher, _) = EventPublisher::channel();
+    let mut commands = CommandSubscriber::new(&broadcast, &publisher);
     let tracker = StatsTrackerSubscriber::new("", &broadcast);
     tracker.register_commands(&commands);
     let player = "12345678901234567😀";

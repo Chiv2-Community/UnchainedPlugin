@@ -2,7 +2,8 @@ mod mod_metadata;
 pub use mod_metadata::Mod;
 
 pub(crate) mod console_input;
-pub mod rcon;
+#[cfg(feature = "rcon_commands")]
+mod rcon;
 #[cfg(feature = "server_registration")]
 pub(crate) mod auth;
 pub(crate) mod server_browser;

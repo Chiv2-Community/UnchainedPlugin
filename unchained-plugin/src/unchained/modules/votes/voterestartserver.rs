@@ -11,12 +11,12 @@ pub struct RestartServerVoteArgs {
 
 #[derive(Clone)]
 pub struct RestartServerVote {
-    event_publisher: &'static EventPublisher<GameEvent>,
+    event_publisher: EventPublisher<GameEvent>,
 }
 
 impl RestartServerVote {
-    pub fn new(event_publisher: &'static EventPublisher<GameEvent>) -> Self {
-        Self { event_publisher }
+    pub fn new(event_publisher: &EventPublisher<GameEvent>) -> Self {
+        Self { event_publisher: event_publisher.clone() }
     }
 }
 

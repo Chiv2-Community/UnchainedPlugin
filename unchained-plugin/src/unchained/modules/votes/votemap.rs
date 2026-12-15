@@ -1,4 +1,4 @@
-use crate::unchained::commands::NATIVE_COMMAND_QUEUE;
+use crate::unchained::commands::queue_native_command;
 use crate::unchained::modules::vote::VoteType;
 use clap::Parser;
 
@@ -18,7 +18,6 @@ impl VoteType<MapVoteArgs> for MapVote {
     fn min_yes_vote_ratio(&self) -> f32 { 0.5 }
     fn min_votes_required_ratio(&self) -> f32 { 0.3 }
     fn on_success(&self, args: MapVoteArgs) {
-        let mut queue = NATIVE_COMMAND_QUEUE.lock().unwrap();
-        queue.push(format!("servertravel {}", args.map_name));
+        queue_native_command(format!("servertravel {}", args.map_name));
     }
 }

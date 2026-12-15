@@ -14,12 +14,12 @@ pub struct SayArgs {
 }
 
 pub struct SayCommand {
-    broadcaster: &'static EventPublisher<BroadcastMessage>,
+    broadcaster: EventPublisher<BroadcastMessage>,
 }
 
 impl SayCommand {
-    pub fn new(broadcaster: &'static EventPublisher<BroadcastMessage>) -> Self {
-        Self { broadcaster }
+    pub fn new(broadcaster: &EventPublisher<BroadcastMessage>) -> Self {
+        Self { broadcaster: broadcaster.clone() }
     }
 }
 
@@ -48,8 +48,8 @@ mod tests {
     #[test_case::test_case(CommandSource::GameChat, None, None; "game_chat")]
     #[tokio::test]
     async fn say_presentation_follows_source(source: CommandSource, title: Option<&str>, color: Option<u32>) {
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let command = SayCommand::new(Box::leak(Box::new(EventPublisher::new(sender))));
+        let (publisher, mut receiver) = EventPublisher::channel();
+        let command = SayCommand::new(&publisher);
         let mut request = mock_command_request(mock_actor("Admin"), "say", vec![]);
         request.source = source;
         command.execute(SayArgs { message: vec!["<hello>".into(), "**world**".into()] }, &request).await.unwrap();

@@ -1,8 +1,6 @@
 ﻿use async_trait::async_trait;
 use clap::Parser;
-use crate::unchained::commands::NATIVE_COMMAND_QUEUE;
-
-use crate::unchained::commands::Command;
+use crate::unchained::commands::{queue_native_command, Command};
 use crate::unchained::events::models::CommandRequest;
 
 #[unchained_plugin_proc_macros::game_command(input(server_console, discord), role = "admin", name = "cmd", about = "Execute a console command")]
@@ -19,7 +17,7 @@ impl Command<CmdArgs> for CmdCommand {
     const GROUP: &'static str = "Administration";
 
     async fn execute(&self, args: CmdArgs, _command: &CommandRequest) -> Result<(), String> {
-        NATIVE_COMMAND_QUEUE.lock().unwrap().push(args.command.join(" "));
+        queue_native_command(args.command.join(" "));
         Ok(())
     }
 }

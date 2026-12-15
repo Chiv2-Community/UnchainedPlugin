@@ -1,4 +1,4 @@
-﻿use crate::unchained::commands::NATIVE_COMMAND_QUEUE;
+﻿use crate::unchained::commands::queue_native_command;
 use crate::unchained::modules::vote::VoteType;
 use clap::Parser;
 
@@ -21,8 +21,7 @@ impl VoteType<ModVoteArgs> for ModVote {
     fn min_yes_vote_ratio(&self) -> f32 { 0.6 }
     fn min_votes_required_ratio(&self) -> f32 { 0.5 }
     fn on_success(&self, args: ModVoteArgs) {
-        let mut queue = NATIVE_COMMAND_QUEUE.lock().unwrap();
         let cmd = if args.enable { "enablemod" } else { "disablemod" };
-        queue.push(format!("{} {}", cmd, args.mod_name));
+        queue_native_command(format!("{} {}", cmd, args.mod_name));
     }
 }
