@@ -369,10 +369,14 @@ Implement `Command<Args>` and register it with the command subscriber.
 
 - Add the implementation under `unchained-plugin/src/unchained/modules/`; declare it in `unchained-plugin/src/unchained/modules/mod.rs`.
 - Derive `clap::Parser` for arguments; it also supplies `CommandFactory`.
-- Choose the minimum `PermissionFlags` required.
-- Override `required_source` when a command must be source-restricted.
+- Declare sources on the argument struct with `input(chat, discord)`, for example. Use `input(any)` alone for all sources.
+  `console` accepts client and host consoles; `server_console` accepts only the host console.
+- Set `role = "referee"` to require a named role. A role implies RPC. Use `rpc = true` without a role to inherit
+  the native server command's role. The host console can execute directly when allowed by `input`.
+- Player requests for RPC commands require server authorization for that exact handler. Discord uses its configured
+  role mapping and cannot inherit a native player's authorization.
 - Register server commands in `unchained-plugin/src/unchained/features/events.rs::initialize_subscribers`.
-- Add client-safe commands separately in `initialize_client_commands`.
+- Register shared client and host diagnostics in `initialize_console_commands`.
 - Register Discord-dependent commands during Discord initialization in
   `unchained-plugin/src/unchained/features/discord.rs`.
 
@@ -380,10 +384,12 @@ Implement `Command<Args>` and register it with the command subscriber.
 use async_trait::async_trait;
 use clap::Parser;
 use crate::unchained::commands::Command;
-use crate::unchained::events::models::{CommandRequest, PermissionFlags};
+use crate::unchained::events::models::CommandRequest;
 
+#[unchained_plugin_proc_macros::game_command(
+    input(server_console), role = "admin", name = "example-log", about = "Write a diagnostic message"
+)]
 #[derive(Parser, Clone)]
-#[command(name = "example-log", about = "Write a diagnostic message")]
 pub struct ExampleLogArgs {
     pub message: String,
 }
@@ -392,10 +398,6 @@ pub struct ExampleLogCommand;
 
 #[async_trait]
 impl Command<ExampleLogArgs> for ExampleLogCommand {
-    fn required_permissions(&self) -> PermissionFlags {
-        PermissionFlags::ADMIN
-    }
-
     async fn execute(&self, args: ExampleLogArgs, _request: &CommandRequest) {
         sinfo!("{}", args.message);
     }

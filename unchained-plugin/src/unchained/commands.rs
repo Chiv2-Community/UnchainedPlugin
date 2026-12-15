@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use std::sync::Mutex;
 use async_trait::async_trait;
 use clap::Parser;
-use crate::unchained::events::models::{CommandRequest, CommandSource, GameEvent, PermissionFlags};
+use crate::unchained::events::models::{CommandRequest, CommandSource, GameEvent};
 
 pub type CommandResult = anyhow::Result<()>;
 
@@ -45,16 +45,6 @@ pub struct CommandSources {
 
 impl CommandSources {
     const ALL: Self = Self { console: true, server_console: true, chat: true, discord: true };
-
-    fn from_required(source: Option<CommandSource>) -> Self {
-        let Some(source) = source else { return Self::ALL };
-        Self {
-            console: source == CommandSource::ClientConsole,
-            server_console: source == CommandSource::ServerConsole,
-            chat: source == CommandSource::GameChat,
-            discord: source == CommandSource::Discord,
-        }
-    }
 
     pub fn accepts(&self, source: &CommandSource) -> bool {
         match source {
@@ -123,10 +113,6 @@ pub trait Command<Args: Parser + Send + Sync>: Send + Sync {
     fn group(&self) -> String {
         "General".to_string()
     }
-    fn required_permissions(&self) -> PermissionFlags { PermissionFlags::USER }
-    fn required_source(&self) -> Option<CommandSource> {
-        None
-    }
 
     async fn execute(&self, args: Args, command: &CommandRequest);
     async fn on_tick(&self) {}
@@ -141,8 +127,6 @@ pub trait ErasedCommand: Send + Sync {
     fn group(&self) -> String;
     fn sources(&self) -> CommandSources;
     fn declaration(&self) -> Option<&'static CommandDeclaration>;
-    fn handler_permissions(&self) -> PermissionFlags;
-    fn required_permissions(&self) -> PermissionFlags;
     fn help(&self, show_emojis: bool, show_key: bool) -> String;
     async fn execute(&self, command: &CommandRequest);
     async fn on_tick(&self);
@@ -197,35 +181,18 @@ where
     }
 
     fn sources(&self) -> CommandSources {
-        self.declaration.map_or_else(|| CommandSources::from_required(self.command.required_source()), |d| d.sources)
-    }
-
-    fn handler_permissions(&self) -> PermissionFlags {
-        self.command.required_permissions()
-    }
-
-    fn required_permissions(&self) -> PermissionFlags {
-        let mut permissions = self.handler_permissions();
-        if let Some(RpcRole::Required(role)) = self.declaration.and_then(|d| d.rpc.as_ref()) {
-            match *role {
-                "admin" => permissions.insert(PermissionFlags::ADMIN),
-                "moderator" => permissions.insert(PermissionFlags::MODERATOR),
-                _ => (), // Other named roles are checked by the RPC authorization path.
-            }
-        }
-        permissions
+        self.declaration.map_or(CommandSources::ALL, |d| d.sources)
     }
 
     fn help(&self, show_emojis: bool, show_key: bool) -> String {
         let source_tag = if show_key { self.sources().tag(show_emojis) } else { String::new() };
 
-        let lock = if self.required_permissions().contains(PermissionFlags::ADMIN) { 
-            if show_emojis { "🔒" } else { "[Admin]" }
-        } else { 
-            "" 
+        let role = match self.declaration.and_then(|d| d.rpc.as_ref()) {
+            Some(RpcRole::Required(role)) => format!("[{role}]"),
+            Some(RpcRole::Inherit) => "[native role]".into(),
+            None => String::new(),
         };
-
-        format!("`{}` - {}{} *{}*", self.usage(), source_tag, lock, self.description())
+        format!("`{}` - {}{} *{}*", self.usage(), source_tag, role, self.description())
     }
 
     async fn execute(&self, command: &CommandRequest) {

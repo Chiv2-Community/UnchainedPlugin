@@ -1,8 +1,7 @@
 use crate::unchained::events::broadcast_message::discord::DiscordBroadcastSubscriber;
 use crate::unchained::events::bus::EventPublisher;
 use crate::unchained::events::models::{
-    ActorIdentity, ActorPermissions, ChatSource, ChatType, CommandActor, CommandRequest,
-    CommandSource, GameChatMessage, GameEvent, PermissionFlags,
+    ChatSource, ChatType, CommandActor, CommandRequest, CommandSource, GameChatMessage, GameEvent,
 };
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
@@ -11,7 +10,7 @@ use crate::unchained::modules::discord::admin_alert::AdminAlertModule;
 use crate::unchained::modules::discord::dashboard::DashboardSubscriber;
 use crate::unchained::modules::discord::event_log::EventLogSubscriber;
 use crate::unchained::tools::command_parser::parse_command;
-use serenity::all::{ChannelId, Context, GatewayIntents, Message, RoleId};
+use serenity::all::{ChannelId, Context, GatewayIntents, Message};
 use serenity::client::ClientBuilder;
 use serenity::client::EventHandler as DiscordHandler;
 use serenity::http::{HttpBuilder, RatelimitInfo};
@@ -225,25 +224,8 @@ impl DiscordHandler for Discord {
                 .as_ref()
                 .map(|m| m.roles.as_slice())
                 .unwrap_or_default();
-            let is_admin = config
-                .admin_role_id
-                .map(|id| roles.contains(&RoleId::new(id)))
-                .unwrap_or(false);
-            let identity_display_name = msg.author.display_name().to_string();
-            let actor = CommandActor {
-                display_name: msg.author.name,
-                identity: ActorIdentity::DiscordUser {
-                    user_id: msg.author.id,
-                    display_name: identity_display_name,
-                },
-                permissions: ActorPermissions {
-                    flags: if is_admin {
-                        PermissionFlags::ADMIN | PermissionFlags::MODERATOR | PermissionFlags::USER
-                    } else {
-                        PermissionFlags::USER
-                    },
-                },
-            };
+            let mut actor = CommandActor::from_discord(msg.author.id, msg.author.display_name().into(), roles, config);
+            actor.display_name = msg.author.name;
 
             self.event_publisher
                 .publish(GameEvent::CommandRequestEvent(CommandRequest {

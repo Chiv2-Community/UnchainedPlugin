@@ -97,7 +97,6 @@ futures = { workspace = true }
 paste = { workspace = true }
 memmap2 = { workspace = true }
 widestring = { workspace = true }
-bitflags = { workspace = true }
 log = { workspace = true, features = ["kv"] }
 parking_lot = { workspace = true }
 inventory = { workspace = true }
