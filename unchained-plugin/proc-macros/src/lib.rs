@@ -42,7 +42,7 @@ pub fn game_command(args: proc_macro::TokenStream, item: proc_macro::TokenStream
 fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> {
     let mut item: ItemStruct = syn::parse2(item)?;
     let command = GameCommand::from_list(&NestedMeta::parse_meta_list(args)?)?;
-    let rpc = match (command.rpc.map(|flag| flag.value), command.role) {
+    let rpc_role = match (command.rpc.map(|flag| flag.value), command.role) {
         (Some(false), Some(role)) => {
             return Err(Error::custom("Role-based command restrictions are only valid for RPCs").with_span(&role));
         }
@@ -80,7 +80,7 @@ fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> 
                     chat: #chat,
                     discord: #discord,
                 },
-                rpc: #rpc,
+                rpc: #rpc_role,
             }
         }
     })
