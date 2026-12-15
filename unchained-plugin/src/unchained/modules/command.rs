@@ -196,13 +196,6 @@ impl Subscriber<GameEvent> for CommandSubscriber {
             }
         });
     }
-
-    async fn on_tick(&mut self) {
-        let commands: Vec<_> = self.commands.read().unwrap().values().cloned().collect();
-        for command in commands {
-            command.on_tick().await;
-        }
-    }
 }
 
 fn authorized_dispatch(d: &CommandDeclaration, req: &CommandRequest) -> bool {
@@ -350,31 +343,6 @@ mod tests {
         assert!(events.try_recv().is_err());
     }
 
-    #[tokio::test]
-    async fn shared_subscriber_forwards_ticks() {
-        #[unchained_plugin_proc_macros::game_command(input(any), name = "tick")]
-        #[derive(Parser, Debug)]
-        struct TickArgs {}
-
-        struct TickCommand {
-            ticked: Arc<AtomicBool>,
-        }
-        #[async_trait]
-        impl Command<TickArgs> for TickCommand {
-            async fn execute(&self, _args: TickArgs, _command: &CommandRequest) -> CommandResult { Ok(()) }
-            async fn on_tick(&self) {
-                self.ticked.store(true, Ordering::SeqCst);
-            }
-        }
-
-        let ticked = Arc::new(AtomicBool::new(false));
-        let (mut subscriber, _, _) = subscriber();
-        subscriber.register(TickCommand { ticked: ticked.clone() });
-
-        subscriber.on_tick().await;
-        assert!(ticked.load(Ordering::SeqCst));
-    }
-
     #[test]
     fn discord_requires_the_declared_role_and_cannot_inherit_native_access() {
         let handler = CommandHandler::new(crate::unchained::modules::cmd::CmdCommand);
@@ -382,7 +350,6 @@ mod tests {
         req.source = CommandSource::Discord;
         let discord = |roles| ActorIdentity::DiscordUser {
             user_id: serenity::all::UserId::new(1),
-            display_name: "Admin".into(),
             roles,
         };
         req.actor.identity = discord(vec!["moderator".into()]);

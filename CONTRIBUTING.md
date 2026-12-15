@@ -428,8 +428,8 @@ and may be shown in chat, so omit secrets. `Ok(())` produces `CommandExecutedEve
 Implement `VoteType<Args>` and register it with `VotingState`.
 
 - Add the implementation under `unchained-plugin/src/unchained/modules/votes/`; update its `mod.rs`.
-- Derive `Parser` and `Clone` for arguments; derive `Clone` for vote logic.
-- Implement the title, description, thresholds, success action, and `clone_box`.
+- Derive `Parser` for arguments and `Clone` for vote logic.
+- Implement the descriptions, thresholds and success action. The vote retains the parsed arguments until completion.
 - Use `check_prerequisites` to reject invalid requests before starting a vote.
 - Register with `state.register(MyVote)` in
   `unchained-plugin/src/unchained/features/events.rs::initialize_vote_commands`.
@@ -441,9 +441,9 @@ Existing end-map vote pattern:
 ```rust
 use clap::Parser;
 use crate::unchained::commands::NATIVE_COMMAND_QUEUE;
-use crate::unchained::modules::vote::{ErasedVoteType, VoteType, VoteTypeHandler};
+use crate::unchained::modules::vote::VoteType;
 
-#[derive(Parser, Clone)]
+#[derive(Parser)]
 #[command(name = "example-next-map")]
 pub struct ExampleNextMapArgs;
 
@@ -451,18 +451,14 @@ pub struct ExampleNextMapArgs;
 pub struct ExampleNextMapVote;
 
 impl VoteType<ExampleNextMapArgs> for ExampleNextMapVote {
-    fn title(&self) -> String { "End match".into() }
     fn description(&self) -> String { "End the current match".into() }
-    fn vote_description(&self, _args: ExampleNextMapArgs) -> String {
+    fn vote_description(&self, _args: &ExampleNextMapArgs) -> String {
         self.description()
     }
     fn min_yes_vote_ratio(&self) -> f32 { 0.6 }
     fn min_votes_required_ratio(&self) -> f32 { 0.5 }
     fn on_success(&self, _args: ExampleNextMapArgs) {
         NATIVE_COMMAND_QUEUE.lock().unwrap().push("tbsendgame 1".into());
-    }
-    fn clone_box(&self) -> Box<dyn ErasedVoteType> {
-        Box::new(VoteTypeHandler::new(self.clone()))
     }
 }
 ```

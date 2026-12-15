@@ -1,6 +1,7 @@
 //! Client console forwarding and server-side dispatch of declared commands.
-use crate::unchained::features::administration::command_permissions::CommandPermissions;
+use crate::unchained::features::administration::command_permissions::{CommandPermissions, RequiredPermission};
 use crate::unchained::{
+    commands::CommandDeclaration,
     events::models::{ActorIdentity, CommandActor, CommandRejected, CommandRequest, CommandSource, GameEvent},
     features::events::EVENT_SYSTEM,
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
@@ -36,14 +37,16 @@ pub(crate) fn try_forward_console(line: &str) -> bool {
 
 /// The chat hook already parsed the authoritative player's message.
 pub(crate) fn handle_chat(player: &ATBLPlayerState, line: &str, request: CommandRequest) -> GameEvent {
-    if !EVENT_SYSTEM.command_subscriber.declaration(&request.name).is_some_and(|d| d.rpc.is_some()) {
+    let Some(expected) = EVENT_SYSTEM.command_subscriber.declaration(&request.name).filter(|d| d.rpc.is_some()) else {
         return GameEvent::CommandRequestEvent(request);
     };
     let controller = player.base.base.base.owner.cast::<ATBLPlayerController>();
     let verdict = if unsafe { ATBLPlayerController::command_player_state(controller) }
         .is_some_and(|state| std::ptr::eq(state, player))
     {
-        unsafe { authorize(controller, line, &request) }
+        CommandPermissions::resolve_rpc(line).and_then(|permission| unsafe {
+            authorize(controller, line, &request.source, expected, permission)
+        })
     } else {
         Err("Chat sender does not match the invoking player")
     };
@@ -53,15 +56,15 @@ pub(crate) fn handle_chat(player: &ATBLPlayerState, line: &str, request: Command
 unsafe fn authorize(
     controller: *mut ATBLPlayerController,
     line: &str,
-    request: &CommandRequest,
+    source: &CommandSource,
+    expected: &CommandDeclaration,
+    permission: RequiredPermission,
 ) -> Result<std::any::TypeId, &'static str> {
-    let expected = EVENT_SYSTEM.command_subscriber.declaration(&request.name).ok_or("Command handler unavailable")?;
-    let permissions = CommandPermissions::get().ok_or("Server role index unavailable")?;
-    let permission = unsafe { permissions.authorize(controller, line, &request.source) }?;
     let declaration = permission.declaration.ok_or("No plugin role declaration")?;
     if (declaration.args)() != (expected.args)() {
         return Err("Server role lookup selected a different command");
     }
+    unsafe { permission.authorize(controller, line, source) }?;
     Ok((declaration.args)())
 }
 
@@ -84,11 +87,8 @@ fn player_event(mut request: CommandRequest, verdict: Result<std::any::TypeId, &
 pub(crate) unsafe fn dispatch_player(
     controller: *mut ATBLPlayerController,
     line: &str,
+    permission: RequiredPermission,
 ) {
-    if !valid_rpc_line(line) {
-        swarn!("Rejected invalid RPC command line");
-        return;
-    }
     let Some(command) = parse_command(line) else {
         swarn!("Rejected malformed RPC command");
         return;
@@ -101,15 +101,11 @@ pub(crate) unsafe fn dispatch_player(
         swarn!("Rejected RPC command without player name");
         return;
     };
-    let actor = CommandActor {
-        identity: ActorIdentity::GamePlayer {
-            player_id: player.base.player_id as u64,
-            display_name: display_name.clone(),
-        },
-        display_name,
-    };
+    let actor = CommandActor::player(player.base.player_id as u64, display_name);
     let request = command.into_request(actor, CommandSource::ClientConsole);
-    let verdict = unsafe { authorize(controller, line, &request) };
+    let verdict = EVENT_SYSTEM.command_subscriber.declaration(&request.name)
+        .ok_or("Command handler unavailable")
+        .and_then(|expected| unsafe { authorize(controller, line, &request.source, expected, permission) });
     EVENT_SYSTEM.game_event_publisher.publish(player_event(request, verdict));
 }
 

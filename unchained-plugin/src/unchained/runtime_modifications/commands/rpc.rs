@@ -37,16 +37,14 @@ unsafe fn dispatch(controller: *mut ATBLPlayerController, command: *const FStrin
         swarn!("Rejected unreadable RPC command");
         return;
     };
-    let Some(permissions) = CommandPermissions::get() else {
-        swarn!("Rejected RPC command: server role index unavailable");
-        return;
-    };
-    if permissions.server_permission(&line).is_some_and(|p| p.declaration.is_some()) {
-        unsafe { dispatch_player(controller, &line) };
-        return;
-    }
-    match unsafe { permissions.authorize(controller, &line, &CommandSource::ClientConsole) } {
-        Ok(_) => unsafe { controller.ServerAdminCmd_Implementation(command) },
-        Err(reason) => swarn!("Rejected native RPC command: {reason}"),
+    match CommandPermissions::resolve_rpc(&line) {
+        Err(reason) => swarn!("Rejected RPC command: {reason}"),
+        Ok(permission) if permission.declaration.is_some() => unsafe {
+            dispatch_player(controller, &line, permission)
+        },
+        Ok(permission) => match unsafe { permission.authorize(controller, &line, &CommandSource::ClientConsole) } {
+            Ok(()) => unsafe { controller.ServerAdminCmd_Implementation(command) },
+            Err(reason) => swarn!("Rejected native RPC command: {reason}"),
+        },
     }
 }

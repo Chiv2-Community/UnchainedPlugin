@@ -8,10 +8,6 @@ use async_trait::async_trait;
 use clap::Parser;
 use crate::unchained::events::models::{CommandRequest, CommandSource};
 
-pub use crate::unchained::features::console_input::{route_console_line, ConsoleRoute};
-#[cfg(feature = "cli_commands")]
-pub use crate::unchained::features::console_input::spawn_cli_handler;
-
 pub static NATIVE_COMMAND_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Routing metadata emitted by `#[game_command]`.
@@ -115,7 +111,6 @@ pub(crate) fn usage(prefix: &str, cmd: &clap::Command) -> String {
 pub trait Command<Args: CommandArgs>: Send + Sync {
     const GROUP: &'static str = "General";
     async fn execute(&self, args: Args, command: &CommandRequest) -> CommandResult;
-    async fn on_tick(&self) {}
 }
 
 #[async_trait]
@@ -125,7 +120,6 @@ pub trait ErasedCommand: Send + Sync {
     fn sources(&self) -> CommandSources { self.declaration().sources }
     fn help(&self, show_emojis: bool, show_key: bool) -> String;
     async fn execute(&self, command: &CommandRequest) -> Result<(), CommandError>;
-    async fn on_tick(&self);
 }
 
 pub struct CommandHandler<T, Args> {
@@ -177,9 +171,5 @@ where
         let args = std::iter::once(&command.name).chain(&command.args);
         let parsed = Args::try_parse_from(args).map_err(|error| CommandError::Rejected(error.to_string()))?;
         self.command.execute(parsed, command).await.map_err(CommandError::Failed)
-    }
-
-    async fn on_tick(&self) {
-        self.command.on_tick().await;
     }
 }

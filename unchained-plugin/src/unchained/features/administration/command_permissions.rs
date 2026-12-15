@@ -78,37 +78,12 @@ impl CommandPermissions {
         self.required_permission(line, Side::Server)
     }
 
-    /// Validate a command against the role that native lookup resolves for this line.
-    /// # Safety
-    /// Call on the game thread with the invoking player's live controller.
-    pub(crate) unsafe fn authorize(
-        &self,
-        controller: *mut ATBLPlayerController,
-        line: &str,
-        source: &CommandSource,
-    ) -> Result<RequiredPermission, &'static str> {
+    pub(crate) fn resolve_rpc(line: &str) -> Result<RequiredPermission, &'static str> {
         if !valid_rpc_line(line) {
             return Err("Invalid RPC command line");
         }
-        let permission = self.server_permission(line).ok_or("Unknown server command")?;
-        if permission.role.is_none() {
-            return Err("No server role configured for command");
-        }
-        if let Some(d) = permission.declaration {
-            if cli_args().no_validate_players {
-                return Err("Player validation is disabled");
-            }
-            if !d.sources.accepts(source) {
-                return Err("Command is unavailable from this source");
-            }
-            if unsafe { ATBLPlayerController::command_player_state(controller) }.is_none() {
-                return Err("Command has no valid player state");
-            }
-        }
-        if !unsafe { controller.ServerAdminCmd_Validate(&FString::from(line)) } {
-            return Err("Server denied command authorization");
-        }
-        Ok(permission)
+        Self::get().ok_or("Server role index unavailable")?
+            .server_permission(line).ok_or("Unknown server command")
     }
 
     pub(crate) fn native_lookup(&self, line: &str, on_server: bool) -> Option<RequiredPermission> {
@@ -176,6 +151,33 @@ impl CommandPermissions {
             role,
             declaration: None,
         });
+    }
+}
+
+impl RequiredPermission {
+    /// # Safety
+    /// Use the live invoking controller on the game thread and the line passed to `resolve_rpc`.
+    pub(crate) unsafe fn authorize(
+        self,
+        controller: *mut ATBLPlayerController,
+        line: &str,
+        source: &CommandSource,
+    ) -> Result<(), &'static str> {
+        if self.role.is_none() {
+            return Err("No server role configured for command");
+        }
+        if let Some(d) = self.declaration {
+            if cli_args().no_validate_players {
+                return Err("Player validation is disabled");
+            }
+            if !d.sources.accepts(source) {
+                return Err("Command is unavailable from this source");
+            }
+        }
+        if !unsafe { controller.ServerAdminCmd_Validate(&FString::from(line)) } {
+            return Err("Server denied command authorization");
+        }
+        Ok(())
     }
 }
 
