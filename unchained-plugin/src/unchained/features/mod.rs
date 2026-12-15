@@ -9,7 +9,6 @@ pub(crate) mod auth;
 pub(crate) mod server_browser;
 pub(crate) mod administration;
 #[cfg(feature="mod_management")]
-#[macro_use]
 pub mod mod_management;
 pub mod events;
 pub mod motd;
