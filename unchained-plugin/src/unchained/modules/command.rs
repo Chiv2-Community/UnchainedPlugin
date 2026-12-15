@@ -3,7 +3,7 @@ use crate::unchained::commands::{Command, CommandArgs, CommandDeclaration, Comma
 use crate::unchained::events::broadcast::BroadcastMessage;
 use crate::unchained::events::bus::{EventPublisher, Subscriber};
 use crate::unchained::events::models::{
-    ActorIdentity, CommandFailed, CommandRejected, CommandRequest, CommandSource, GameEvent,
+    ActorIdentity, CommandFailed, CommandRejected, CommandRequest, CommandSource, GameEvent, RejectionReason,
 };
 use async_trait::async_trait;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -18,7 +18,7 @@ pub struct CommandSubscriber {
     commands: Arc<RwLock<Handlers>>,
     broadcaster: EventPublisher<BroadcastMessage>,
     game_event_publisher: EventPublisher<GameEvent>,
-    discord: Arc<OnceLock<DiscordChat>>,
+    discord: Arc<OnceLock<BTreeMap<u64, DiscordChat>>>,
 }
 
 impl CommandSubscriber {
@@ -34,8 +34,13 @@ impl CommandSubscriber {
         }
     }
 
-    pub fn set_discord_connection(&self, chat: DiscordChat) {
-        let _ = self.discord.set(chat);
+    pub(crate) fn set_discord_channels(&self, channels: BTreeMap<u64, DiscordChat>) {
+        let _ = self.discord.set(channels);
+    }
+
+    fn discord_channel(&self, req: &CommandRequest) -> Option<&DiscordChat> {
+        let ActorIdentity::DiscordUser { channel_id, .. } = req.actor.identity else { return None };
+        self.discord.get()?.get(&channel_id)
     }
 
     pub(crate) fn declaration(&self, name: &str) -> Option<&'static CommandDeclaration> {
@@ -74,16 +79,34 @@ impl CommandSubscriber {
         Some(help)
     }
 
-    fn send_help(&self, source: CommandSource, show_all: bool) {
-        let Some(help) = self.help(source, show_all) else { return };
-        match source {
+    fn send_help(&self, req: &CommandRequest) {
+        let Some(help) = self.help(req.source, req.args.iter().any(|arg| arg == "--all")) else { return };
+        match req.source {
             CommandSource::Discord => {
-                if let Some(chat) = self.discord.get() {
+                if let Some(chat) = self.discord_channel(req) {
                     chat.send((&help).into());
                 }
             }
             CommandSource::GameChat => crate::unchained::features::native_chat::send_ingame_message(help.to_plain_text(), None),
             CommandSource::ServerConsole | CommandSource::ClientConsole => sinfo!("{}", help.to_plain_text()),
+        }
+    }
+
+    async fn respond_to_denial(&self, req: &CommandRequest) {
+        let handler = self.commands.read().unwrap().get(&req.name).cloned();
+        let Some(handler) = handler else { return };
+        let Some(reply) = handler.on_unauthorized(req).await else { return };
+        match &req.actor.identity {
+            ActorIdentity::DiscordUser { .. } => {
+                if let Some(chat) = self.discord_channel(req) {
+                    let message = BroadcastMessage::from(crate::rich_text!("**{}**: {}", req.actor.display_name, reply));
+                    chat.send((&message).into());
+                }
+            }
+            ActorIdentity::GamePlayer { player_id } | ActorIdentity::AuthorizedRpcPlayer { player_id, .. } => {
+                crate::unchained::features::native_chat::send_player_message(*player_id, reply);
+            }
+            ActorIdentity::ServerConsole | ActorIdentity::ClientConsole => sinfo!("{reply}"),
         }
     }
 
@@ -94,17 +117,14 @@ impl CommandSubscriber {
     ) -> Result<(), CommandError> {
         let declaration = command.declaration();
         if !authorized_dispatch(declaration, req) {
-            return Err(CommandError::Rejected("Command requires server authorization".into()));
+            return Err(CommandError::Rejected(RejectionReason::Unauthorized("Missing command grant".into())));
         }
 
         let sources = declaration.sources;
         if !sources.contains(&req.source) {
             let allowed = sources.iter().map(|source| source.to_string()).collect::<Vec<_>>().join(" or ");
             let rejection_reason = format!("Command '{}' must be executed from {}, but request source was {}", req.name, allowed, req.source);
-            if !req.source.is_console() {
-                self.broadcaster.publish(format!("Error: {rejection_reason}").into());
-            }
-            return Err(CommandError::Rejected(rejection_reason));
+            return Err(CommandError::Rejected(RejectionReason::Unauthorized(rejection_reason)));
         }
 
         command.execute(req).await?;
@@ -124,9 +144,15 @@ impl CommandSubscriber {
 #[async_trait]
 impl Subscriber<GameEvent> for CommandSubscriber {
     async fn on_event(&mut self, event: &GameEvent) {
-        let GameEvent::CommandRequestEvent(req) = event else { return };
+        let req = match event {
+            GameEvent::CommandRejectedEvent(CommandRejected {
+                request, rejection_reason: RejectionReason::Unauthorized(_),
+            }) => return self.respond_to_denial(request).await,
+            GameEvent::CommandRequestEvent(req) => req,
+            _ => return,
+        };
         if req.name == "help" {
-            self.send_help(req.source, req.args.iter().any(|arg| arg == "--all"));
+            self.send_help(req);
             return;
         }
 
@@ -138,7 +164,7 @@ impl Subscriber<GameEvent> for CommandSubscriber {
                 "User '{}' attempted to execute non-existent command '{}'.",
                 req.actor.display_name, req.name
             ).into());
-            Err(CommandError::Rejected(format!("Command '{}' does not exist", req.name)))
+            Err(CommandError::Rejected(RejectionReason::InvalidInput(format!("Command '{}' does not exist", req.name))))
         };
         self.game_event_publisher.publish(match result {
             Ok(()) => GameEvent::CommandExecutedEvent(req.clone()),
@@ -158,17 +184,20 @@ impl Subscriber<GameEvent> for CommandSubscriber {
 }
 
 fn authorized_dispatch(d: &CommandDeclaration, req: &CommandRequest) -> bool {
+    if req.source == CommandSource::Discord {
+        let ActorIdentity::DiscordUser { roles, .. } = &req.actor.identity else { return false };
+        let required = match d.rpc {
+            Some(RpcRole::Inherit) => return false,
+            Some(RpcRole::Required(role)) => Some(role),
+            None => d.discord_role,
+        };
+        return required.is_none_or(|role| roles.iter().any(|r| r == role));
+    }
     if let ActorIdentity::AuthorizedRpcPlayer { command_type, .. } = &req.actor.identity {
         return d.rpc.is_some() && d.command_type == *command_type;
     }
-    if d.rpc.is_none() { return true; }
-    match (&req.source, &req.actor.identity) {
-        (CommandSource::ServerConsole, ActorIdentity::ServerConsole) => true,
-        (CommandSource::Discord, ActorIdentity::DiscordUser { roles, .. }) => {
-            matches!(d.rpc, Some(RpcRole::Required(role)) if roles.iter().any(|r| r == role))
-        }
-        _ => false,
-    }
+    d.rpc.is_none() || matches!((&req.source, &req.actor.identity),
+        (CommandSource::ServerConsole, ActorIdentity::ServerConsole))
 }
 
 #[cfg(test)]
@@ -199,7 +228,7 @@ mod tests {
         };
         assert_eq!(rejected.request.name, "unknown");
         assert_eq!(rejected.request.raw_args, "what");
-        assert!(rejected.rejection_reason.contains("does not exist"));
+        assert!(matches!(rejected.rejection_reason, RejectionReason::InvalidInput(reason) if reason.contains("does not exist")));
         assert!(events.try_recv().is_err());
     }
 
@@ -213,7 +242,7 @@ mod tests {
             panic!("invalid arguments must not report successful execution");
         };
         assert_eq!(rejected.request.raw_args, "hello");
-        assert!(rejected.rejection_reason.to_lowercase().contains("flag"), "{}", rejected.rejection_reason);
+        assert!(matches!(rejected.rejection_reason, RejectionReason::InvalidInput(reason) if reason.to_lowercase().contains("flag")));
         assert!(events.try_recv().is_err());
     }
 
@@ -303,6 +332,7 @@ mod tests {
         req.source = CommandSource::Discord;
         let discord = |roles| ActorIdentity::DiscordUser {
             user_id: 1,
+            channel_id: 2,
             roles,
         };
         req.actor.identity = discord(vec!["moderator".into()]);
@@ -314,19 +344,29 @@ mod tests {
         assert!(!authorized_dispatch(&inherited, &req));
     }
 
-    #[test_case::test_case(CommandSource::GameChat; "game_chat")]
-    #[test_case::test_case(CommandSource::Discord; "discord")]
     #[tokio::test]
-    async fn console_only_command_rejects_remote_sources(source: CommandSource) {
+    async fn listmodmaps_stays_local_on_consoles_and_requires_discord_admin() {
         use crate::unchained::modules::mod_list_maps::ListModMapsCommand;
         let (subscriber, _, _) = subscriber();
         let command = CommandHandler::new(ListModMapsCommand);
         let mut request = mock_command_request(mock_actor("Console"), "listmodmaps", vec![]);
-        request.source = source;
-        let Err(CommandError::Rejected(reason)) = subscriber.handle_command(&command, &request).await else {
+        let Err(CommandError::Rejected(RejectionReason::Unauthorized(reason))) = subscriber.handle_command(&command, &request).await else {
             panic!("expected source rejection");
         };
         assert!(reason.contains("must be executed from ServerConsole"));
+        let declaration = command.declaration();
+        assert!(declaration.rpc.is_none());
+        assert!(declaration.sources.contains(&CommandSource::Discord));
+        for server in [false, true] {
+            (request.source, request.actor) = crate::unchained::events::models::CommandActor::console(server);
+            assert!(declaration.sources.contains(&request.source));
+            assert!(authorized_dispatch(declaration, &request));
+        }
+        request.source = CommandSource::Discord;
+        for role in ["moderator", "admin"] {
+            request.actor.identity = ActorIdentity::DiscordUser { user_id: 1, channel_id: 2, roles: vec![role.into()] };
+            assert_eq!(authorized_dispatch(declaration, &request), role == "admin");
+        }
     }
 
     #[test_case::test_case(CommandSource::GameChat, false; "game chat")]

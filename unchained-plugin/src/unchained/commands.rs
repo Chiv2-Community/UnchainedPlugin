@@ -4,7 +4,7 @@
 //! [subscriber](crate::unchained::modules::command::CommandSubscriber) as an [`ErasedCommand`].
 use std::marker::PhantomData;
 use async_trait::async_trait;
-use crate::unchained::events::models::CommandRequest;
+use crate::unchained::events::models::{CommandRequest, RejectionReason};
 
 pub use crate::unchained::runtime_modifications::unchained_integration::game_thread::queue_native_command;
 
@@ -15,7 +15,7 @@ pub type CommandResult = Result<(), String>;
 
 #[derive(Debug)]
 pub enum CommandError {
-    Rejected(String),
+    Rejected(RejectionReason),
     Failed(String),
 }
 
@@ -47,6 +47,10 @@ pub(crate) fn usage(prefix: &str, cmd: &clap::Command) -> String {
 #[async_trait]
 pub trait Command<Args: CommandArgs>: Send + Sync {
     const GROUP: &'static str = "General";
+    /// Called after denial, before any argument parsing or execution. Return `None` for silence.
+    async fn on_unauthorized(&self, request: &CommandRequest) -> Option<String> {
+        Some(format!("You are not authorized to use '{}'.", request.name))
+    }
     async fn execute(&self, args: Args, command: &CommandRequest) -> CommandResult;
 }
 
@@ -55,6 +59,7 @@ pub trait ErasedCommand: Send + Sync {
     fn group(&self) -> &'static str;
     fn declaration(&self) -> &'static CommandDeclaration;
     fn help(&self, source: CommandSource, show_all: bool) -> String;
+    async fn on_unauthorized(&self, request: &CommandRequest) -> Option<String>;
     async fn execute(&self, command: &CommandRequest) -> Result<(), CommandError>;
 }
 
@@ -86,6 +91,8 @@ where
         let role = match &self.declaration().rpc {
             Some(RpcRole::Required(role)) => format!("[{role}] "),
             Some(RpcRole::Inherit) => "[native role] ".into(),
+            None if show_all || source == CommandSource::Discord => self.declaration().discord_role
+                .map(|role| format!("[Discord: {role}] ")).unwrap_or_default(),
             None => String::new(),
         };
         let cmd = Args::command();
@@ -93,9 +100,14 @@ where
         format!("{} - {source_tag}{role}{description}", usage(prefix, &cmd))
     }
 
+    async fn on_unauthorized(&self, request: &CommandRequest) -> Option<String> {
+        self.0.on_unauthorized(request).await
+    }
+
     async fn execute(&self, command: &CommandRequest) -> Result<(), CommandError> {
         let args = std::iter::once(&command.name).chain(&command.args);
-        let parsed = Args::try_parse_from(args).map_err(|error| CommandError::Rejected(error.to_string()))?;
+        let parsed = Args::try_parse_from(args)
+            .map_err(|error| CommandError::Rejected(RejectionReason::InvalidInput(error.to_string())))?;
         self.0.execute(parsed, command).await.map_err(CommandError::Failed)
     }
 }

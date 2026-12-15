@@ -15,6 +15,8 @@ pub struct Kill {
     pub victim: CombatActor,
     pub other_killers: Vec<CombatActor>,
     pub kill_reason: &'static str,
+    pub random_seed: i32,
+    pub dead_character_id: u8,
     pub attach_to_projectile: bool,
     pub damage: DamageSource,
 }
@@ -105,6 +107,7 @@ pub enum ActorIdentity {
     GamePlayer { player_id: u64 },
     DiscordUser {
         user_id: u64,
+        channel_id: u64,
         roles: Vec<String>,
     },
 }
@@ -121,7 +124,15 @@ pub struct CommandRequest {
 #[derive(Debug, Clone)]
 pub struct CommandRejected {
     pub request: CommandRequest,
-    pub rejection_reason: String,
+    pub rejection_reason: RejectionReason,
+}
+
+#[derive(Debug, Clone, Display)]
+pub enum RejectionReason {
+    #[strum(to_string = "{0}")]
+    Unauthorized(String),
+    #[strum(to_string = "{0}")]
+    InvalidInput(String),
 }
 
 #[derive(Debug, Clone)]

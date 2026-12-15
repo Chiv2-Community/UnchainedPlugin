@@ -40,14 +40,14 @@ pub struct DiscordConfig {
 }
 
 impl DiscordConfig {
-    fn actor(&self, user_id: u64, username: String, user_roles: &[RoleId]) -> CommandActor {
+    fn actor(&self, user_id: u64, channel_id: u64, username: String, user_roles: &[RoleId]) -> CommandActor {
         let roles = self.role_map.iter()
             .filter(|(id, _)| user_roles.contains(&RoleId::new(id.get())))
             .map(|(_, role)| role.clone())
             .collect();
         CommandActor {
             display_name: username,
-            identity: ActorIdentity::DiscordUser { user_id, roles },
+            identity: ActorIdentity::DiscordUser { user_id, channel_id, roles },
         }
     }
 
@@ -111,10 +111,14 @@ async fn register_discord_subscribers(config: &DiscordConfig, http: Arc<serenity
         let chat = DiscordChat(outbox(channel));
         game.subscribe(chat.clone()).await;
         messages.subscribe(chat.clone()).await;
-        EVENT_SYSTEM.command_subscriber.set_discord_connection(chat);
     } else {
         swarn!("Discord chat relay disabled: no general chat channel configured.");
     }
+
+    EVENT_SYSTEM.command_subscriber.set_discord_channels(
+        [config.general_chat_channel_id, config.admin_notification_channel_id]
+            .into_iter().flatten().map(|id| (id.get(), DiscordChat(outbox(id)))).collect()
+    );
 
     if let Some(channel) = config.admin_notification_channel_id {
         let alerts = AdminAlertModule {
@@ -180,7 +184,7 @@ impl DiscordHandler for DiscordConfig {
                 .as_ref()
                 .map(|m| m.roles.as_slice())
                 .unwrap_or_default();
-            let actor = self.actor(msg.author.id.get(), msg.author.name, user_roles);
+            let actor = self.actor(msg.author.id.get(), msg.channel_id.get(), msg.author.name, user_roles);
 
             EVENT_SYSTEM.game_event_publisher
                 .publish(GameEvent::CommandRequestEvent(command.into_request(actor, CommandSource::Discord)));
@@ -253,7 +257,7 @@ mod tests {
             ..Default::default()
         };
         let roles = roles.iter().map(|id| RoleId::new(*id)).collect::<Vec<_>>();
-        let actor = config.actor(1, "Player".into(), &roles);
+        let actor = config.actor(1, 2, "Player".into(), &roles);
         assert!(matches!(actor.identity, ActorIdentity::DiscordUser { roles, .. } if roles == expected));
     }
 }

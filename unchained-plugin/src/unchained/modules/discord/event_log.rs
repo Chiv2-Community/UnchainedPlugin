@@ -225,7 +225,7 @@ mod tests {
                 GameEvent::CommandFailedEvent(CommandFailed { request: request.clone(), error: "Unavailable".into() }),
                 GameEvent::CommandRejectedEvent(CommandRejected {
                     request,
-                    rejection_reason: "Denied".into(),
+                    rejection_reason: crate::unchained::events::models::RejectionReason::Unauthorized("Denied".into()),
                 }),
             ];
             for event in events {
@@ -277,6 +277,8 @@ mod tests {
                 victim: victim.clone(),
                 other_killers: killers.clone(),
                 kill_reason: "Fatal hit",
+                random_seed: 42,
+                dead_character_id: 7,
                 attach_to_projectile: true,
                 damage: damage.damage.clone(),
             };

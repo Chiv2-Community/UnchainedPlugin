@@ -45,6 +45,8 @@ fn main() {
                     victim: CombatActor::new(v.to_string(), false),
                     other_killers: vec![],
                     kill_reason: "Damage",
+                    random_seed: 0,
+                    dead_character_id: 0,
                     attach_to_projectile: false,
                     damage: DamageSource {
                         amount: 50.0,
@@ -70,7 +72,7 @@ fn main() {
                 };
                 let actor = CommandActor {
                     display_name: "MockDiscUser".into(),
-                    identity: ActorIdentity::DiscordUser { user_id: 1234, roles: vec![] },
+                    identity: ActorIdentity::DiscordUser { user_id: 1234, channel_id: 1, roles: vec![] },
                 };
                 EVENT_SYSTEM.game_event_publisher.publish(GameEvent::CommandExecutedEvent(
                     command.into_request(actor, CommandSource::Discord),
