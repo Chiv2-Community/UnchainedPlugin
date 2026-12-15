@@ -15,6 +15,8 @@ use crate::unchained::events::models::{CommandRequest, GameEvent, Kill};
 struct Stats {
     total_kills: HashMap<String, u32>,
     #[serde(skip)]
+    match_kills: HashMap<String, u32>,
+    #[serde(skip)]
     streaks: HashMap<String, u32>,
     #[serde(skip)]
     storage_path: Option<PathBuf>,
@@ -46,6 +48,7 @@ impl Stats {
     fn record(&mut self, kill: &Kill) -> Option<BroadcastMessage> {
         let player = &kill.killer.name;
         *self.total_kills.entry(player.clone()).or_default() += 1;
+        *self.match_kills.entry(player.clone()).or_default() += 1;
         self.dirty = true;
         self.streaks.remove(&kill.victim.name);
         let streak = self.streaks.entry(player.clone()).or_default();
@@ -109,7 +112,19 @@ impl Subscriber<GameEvent> for StatsTrackerSubscriber {
                     self.broadcaster.publish(message);
                 }
             }
-            GameEvent::MapChangeEvent(_) | GameEvent::ServerRestartEvent => {
+            GameEvent::MatchEndEvent(_) | GameEvent::MapChangeEvent(_) | GameEvent::ServerRestartEvent => {
+                let mut stats = self.state.lock().await;
+                if matches!(event, GameEvent::MatchEndEvent(_)) {
+                    if let Some((name, kills)) = stats.match_kills.iter().max_by_key(|(_, kills)| *kills) {
+                        let unit = if *kills == 1 { "kill" } else { "kills" };
+                        self.broadcaster.publish(crate::rich_text!(
+                            "🌟 **MVP:** {} with {} {}!", name, kills, unit
+                        ).into());
+                    }
+                }
+                stats.match_kills.clear();
+                if !stats.dirty { return; }
+                drop(stats);
                 let state = self.state.clone();
                 tokio::task::spawn_blocking(move || {
                     if let Err(error) = state.blocking_lock().save() {
@@ -196,6 +211,25 @@ mod tests {
         let saved = Stats::load(&path).unwrap();
         assert_eq!(saved.total_kills[player], 42);
         assert!(saved.streaks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn match_end_reports_only_this_match_and_attacks_do_not_count_as_kills() {
+        use crate::unchained::events::models::{Attack, MatchEnd};
+        let dir = tempfile::tempdir().unwrap();
+        let (broadcast, mut messages) = EventPublisher::channel();
+        let mut tracker = StatsTrackerSubscriber::new(dir.path().join("stats.json"), &broadcast);
+        let end = GameEvent::MatchEndEvent(MatchEnd {
+            winner_team: "Mason".into(), final_score: "3-1".into(),
+        });
+        tracker.on_event(&kill("Alice")).await;
+        tracker.on_event(&end).await;
+        assert!(messages.try_recv().unwrap().to_plain_text().contains("Alice with 1 kill!"));
+        tracker.on_event(&GameEvent::AttackEvent(Attack {
+            attacker: "Bob".into(), attack_type: "Slash".into(), was_parried: true,
+        })).await;
+        tracker.on_event(&end).await;
+        assert!(messages.try_recv().is_err());
     }
 
     #[tokio::test]
