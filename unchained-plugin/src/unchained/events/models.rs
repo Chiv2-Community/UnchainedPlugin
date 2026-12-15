@@ -282,7 +282,7 @@ mod tests {
         use std::num::NonZeroU64;
         let config = DiscordConfig {
             bot_token: "unused".into(),
-            admin_role_id: Some(7),
+            moderator_mention_role_id: Some(7),
             role_map: vec![
                 (NonZeroU64::new(8).unwrap(), "admin".into()),
                 (NonZeroU64::new(9).unwrap(), "referee".into()),

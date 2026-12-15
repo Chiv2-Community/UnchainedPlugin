@@ -163,8 +163,8 @@ pub struct CLIArgs {
     pub discord_event_log_channel_id: Option<u64>,
 
     /// Discord role to mention for admin alerts. Grants no command access.
-    #[arg(long = "discord-admin-role-id")]
-    pub discord_admin_role_id: Option<u64>,
+    #[arg(long = "discord-moderator-mention-role-id")]
+    pub discord_moderator_mention_role_id: Option<u64>,
 
     /// Grant a game role to members of a Discord role. Repeat for each mapping.
     #[arg(long, value_name = "DISCORD_ROLE_ID:GAME_ROLE", value_parser = parse_discord_role)]
@@ -235,7 +235,7 @@ impl std::fmt::Debug for CLIArgs {
             local_ip, server_password, platform, saved_dir_suffix, log4rs_yaml, attach_stdio, force_colored_stdout, no_spawn_console,
             game_server_ping_port, game_server_query_port, game_port, mod_map_batch, mod_asset_registry_only,
             discord_admin_channel_id, discord_general_channel_id, discord_dashboard_channel_id,
-            discord_event_log_channel_id, discord_admin_role_id, discord_role_map, discord_bot_token,
+            discord_event_log_channel_id, discord_moderator_mention_role_id, discord_role_map, discord_bot_token,
             discord_mention_admins, censor_mode, motd, extra_args, local_ip_explicit, use_ipv6,
         } = self;
         let mut debug = f.debug_struct("CLIArgs");
@@ -279,7 +279,7 @@ impl std::fmt::Debug for CLIArgs {
             .field("discord_general_channel_id", discord_general_channel_id)
             .field("discord_dashboard_channel_id", discord_dashboard_channel_id)
             .field("discord_event_log_channel_id", discord_event_log_channel_id)
-            .field("discord_admin_role_id", discord_admin_role_id)
+            .field("discord_moderator_mention_role_id", discord_moderator_mention_role_id)
             .field("discord_role_map", discord_role_map)
             .field("discord_bot_token", &discord_bot_token.as_ref().map(|_| "[REDACTED]"))
             .field("discord_mention_admins", discord_mention_admins)

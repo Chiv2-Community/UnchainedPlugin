@@ -103,7 +103,7 @@ pub fn world_init() {
                     general_chat_channel_id: cli_args().discord_general_channel_id.map(ChannelId::new),
                     admin_notification_channel_id: cli_args().discord_admin_channel_id.map(ChannelId::new),
                     event_log_channel_id: cli_args().discord_event_log_channel_id.map(ChannelId::new),
-                    admin_role_id: cli_args().discord_admin_role_id,
+                    moderator_mention_role_id: cli_args().discord_moderator_mention_role_id,
                     role_map: cli_args().discord_role_map.clone(),
                     mention_on_admin: cli_args().discord_mention_admins,
                 });
