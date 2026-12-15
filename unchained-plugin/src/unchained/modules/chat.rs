@@ -1,9 +1,7 @@
 use crate::unchained::events::bus::Subscriber;
 use crate::unchained::events::models::{ChatSource, GameChatMessage, GameEvent, NativeChat};
-use crate::unchained::features::discord::{outbound::DiscordOutbox, SharedDiscordConfig};
 use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
 use async_trait::async_trait;
-use serenity::all::CreateMessage;
 use unchained_log4rs::inline::PaletteReference;
 
 // Chat patterns select palette names at runtime from the label and faction
@@ -57,37 +55,6 @@ impl Subscriber<GameEvent> for ChatRelaySubscriber {
             let message = format!("[Discord] {}: {}", chat.sender, chat.message);
             crate::unchained::features::native_chat::send_ingame_message(message, Some(EChatType::AllSay));
         }
-    }
-}
-
-pub struct DiscordChatSink {
-    discord_config: SharedDiscordConfig,
-    outbox: DiscordOutbox,
-}
-
-impl DiscordChatSink {
-    pub fn new(discord_config: SharedDiscordConfig, outbox: DiscordOutbox) -> Self {
-        Self {
-            discord_config,
-            outbox,
-        }
-    }
-}
-
-#[async_trait]
-impl Subscriber<GameEvent> for DiscordChatSink {
-    fn identifier(&self) -> &'static str { "DiscordChatSink" }
-
-    async fn on_event(&mut self, event: &GameEvent) {
-        let GameEvent::GameChatMessageEvent(chat) = event else { return };
-        if chat.chat_source == ChatSource::Discord || !chat.is_relayable() {
-            return;
-        }
-        let message = format!("**{}**: {}", chat.sender, chat.message);
-        self.outbox.send(
-            self.discord_config.general_chat_channel_id,
-            CreateMessage::new().content(message),
-        );
     }
 }
 

@@ -8,7 +8,7 @@ use clap::Parser;
 #[unchained_plugin_proc_macros::game_command(
     input(server_console), role = "admin", name = "mod-dump", about = "Dumps mod list. Path is optional"
 )]
-#[derive(Parser, Clone)]
+#[derive(Parser)]
 pub struct DumpModsArgs {
     pub path: Option<String>,
 }

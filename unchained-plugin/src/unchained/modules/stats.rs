@@ -133,7 +133,7 @@ impl Subscriber<GameEvent> for StatsTrackerSubscriber {
 }
 
 #[unchained_plugin_proc_macros::game_command(input(any), name = "top", about = "Show the top 5 killers")]
-#[derive(Parser, Clone)]
+#[derive(Parser)]
 pub struct TopArgs {}
 
 #[async_trait]
@@ -146,7 +146,7 @@ impl Command<TopArgs> for StatsTrackerSubscriber {
 }
 
 #[unchained_plugin_proc_macros::game_command(input(any), name = "mystats", about = "Show your total kills")]
-#[derive(Parser, Clone)]
+#[derive(Parser)]
 pub struct MyStatsArgs {}
 
 #[async_trait]

@@ -425,49 +425,13 @@ and may be shown in chat, so omit secrets. `Ok(())` produces `CommandExecutedEve
 
 ## Creating vote types
 
-Implement `VoteType<Args>` and register it with `VotingState`.
+Add a variant to [`Vote`](unchained-plugin/src/unchained/modules/votes.rs). Its fields define
+the arguments and its doc comment appears in `!vote help`. See `Speed` for an example.
 
-- Add the implementation under `unchained-plugin/src/unchained/modules/votes/`; update its `mod.rs`.
-- Derive `Parser` for arguments and `Clone` for vote logic.
-- Implement the descriptions, thresholds and success action. The vote retains the parsed arguments until completion.
-- Use `check_prerequisites` to reject invalid requests before starting a vote.
-- Register with `state.register(MyVote)` in
-  `unchained-plugin/src/unchained/features/events.rs::initialize_vote_commands`.
-- See [speed votes](unchained-plugin/src/unchained/modules/votes/votespeed.rs) for argument handling and
-  the [vote API](unchained-plugin/src/unchained/modules/vote.rs) for prerequisite checks and thresholds.
-
-Existing end-map vote pattern:
-
-```rust
-use clap::Parser;
-use crate::unchained::commands::queue_native_command;
-use crate::unchained::modules::vote::VoteType;
-
-#[derive(Parser)]
-#[command(name = "example-next-map")]
-pub struct ExampleNextMapArgs;
-
-#[derive(Clone)]
-pub struct ExampleNextMapVote;
-
-impl VoteType<ExampleNextMapArgs> for ExampleNextMapVote {
-    fn description(&self) -> String { "End the current match".into() }
-    fn vote_description(&self, _args: &ExampleNextMapArgs) -> String {
-        self.description()
-    }
-    fn min_yes_vote_ratio(&self) -> f32 { 0.6 }
-    fn min_votes_required_ratio(&self) -> f32 { 0.5 }
-    fn on_success(&self, _args: ExampleNextMapArgs) {
-        queue_native_command("tbsendgame 1");
-    }
-}
-```
-
-Registration inside `initialize_vote_commands`, before constructing shared state:
-
-```rust
-state.register(ExampleNextMapVote);
-```
+- Set minimum turnout and the required yes fraction in `thresholds`.
+- Describe the proposed change in `description`. Use the parsed values in `execute`.
+- [Voting](unchained-plugin/src/unchained/modules/vote.rs) retains the proposal until the poll
+  closes and runs it only if both thresholds are met.
 
 ## Creating subscribers
 
