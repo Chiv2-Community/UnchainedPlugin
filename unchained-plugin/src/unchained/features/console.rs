@@ -2,7 +2,7 @@
 use crate::unchained::features::administration::command_permissions::{CommandPermissions, RequiredPermission};
 use crate::unchained::{
     commands::CommandDeclaration,
-    events::models::{ActorIdentity, CommandActor, CommandRejected, CommandRequest, CommandSource, GameEvent, RejectionReason},
+    events::models::{ActorIdentity, CommandActor, CommandRequest, CommandSource, GameEvent, RejectionReason},
     features::events::EVENT_SYSTEM,
     tools::command_parser::parse_command,
 };
@@ -13,16 +13,12 @@ pub(crate) fn handle_chat(player: &ATBLPlayerState, line: &str, request: Command
     let Some(expected) = EVENT_SYSTEM.command_subscriber.declaration(&request.name).filter(|d| d.rpc.is_some()) else {
         return GameEvent::CommandRequestEvent(request);
     };
-    let controller = player.base.base.base.owner.cast::<ATBLPlayerController>();
-    let verdict = if unsafe { ATBLPlayerController::command_player_state(controller) }
-        .is_some_and(|state| std::ptr::eq(state, player))
-    {
-        CommandPermissions::resolve_rpc(line).and_then(|permission| unsafe {
-            authorize(controller, line, &request.source, expected, permission)
-        })
-    } else {
-        Err("Chat sender does not match the invoking player")
+    let Some(controller) = (unsafe { super::native_chat::player_controller(player) }) else {
+        return player_event(request, Err("Chat sender does not match the invoking player"));
     };
+    let verdict = CommandPermissions::resolve_rpc(line).and_then(|permission| unsafe {
+        authorize(controller, line, &request.source, expected, permission)
+    });
     player_event(request, verdict)
 }
 
@@ -50,12 +46,7 @@ fn player_event(mut request: CommandRequest, verdict: Result<std::any::TypeId, &
             request.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id, command_type };
             GameEvent::CommandRequestEvent(request)
         }
-        Err(reason) => {
-            swarn!("Command '{}' rejected: {reason}", request.name);
-            GameEvent::CommandRejectedEvent(CommandRejected {
-                request, rejection_reason: RejectionReason::Unauthorized(reason.into()),
-            })
-        }
+        Err(reason) => request.rejected(RejectionReason::Unauthorized(reason.into())),
     }
 }
 
