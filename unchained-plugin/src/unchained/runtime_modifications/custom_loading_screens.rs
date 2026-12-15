@@ -1,9 +1,9 @@
 //! Inject map-marker loading screens and optional texture fallback.
 
-use unchained_sdk::Chivalry2::Engine::EFindName;
-use unchained_sdk::Chivalry2::Engine::FName;
-use unchained_sdk::Chivalry2::Engine::FSoftObjectPath;
-use unchained_sdk::Chivalry2::Engine::FString;
+use crate::unchained::features::map_markers::{map_marker_cache, MapMarkerInfo};
+#[cfg(feature = "loading_screen_texture_fallback")]
+use unchained_sdk::Chivalry2::Engine::{EFindName, FName};
+use unchained_sdk::Chivalry2::Engine::{FSoftObjectPath, FString};
 use unchained_sdk::Chivalry2::TBLLoadingScreen::MapSpecificLoadingScreenConfig::*;
 use unchained_sdk::Chivalry2::TBLLoadingScreen::MapSpecificLoadingScreenConfigData::*;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -14,25 +14,23 @@ pub(crate) unsafe fn get_data_for_map_detour(
     map_name: *mut FString,
     data: *mut FMapSpecificLoadingScreenConfigData,
 ) {
-    let this_ptr = this;
     // The key must be read before the call: the callee mutates and frees `map_name`.
-    let extra = LoadingScreen::lookup(&(*map_name).to_string());
-    if let Some(extra) = &extra {
-        add_entry_guarded(this_ptr, extra);
-        swarn![
-            "Extra loading screen config for {} is now present",
-            extra.map
-        ];
+    let marker = map_marker_cache().get(&(*map_name).to_string());
+    let extra = marker.as_ref().and_then(LoadingScreen::from_marker);
+    if let Some(screen) = &extra {
+        if catch_unwind(AssertUnwindSafe(|| add_entry(&mut *this, screen))).is_err() {
+            serror!("Panic while adding extra loading screen for {}", screen.map);
+        }
     }
     unsafe {
         this.GetDataForMap(map_name, data);
     }
-    if let (true, Some(extra)) = (cfg!(feature = "loading_screen_texture_fallback"), &extra) {
-        apply_texture_fallback(&*this_ptr, &mut *data, extra);
-        swarn![
-            "Extra loading screen texture for {} is now applied",
-            extra.map
-        ];
+    #[cfg(feature = "loading_screen_texture_fallback")]
+    if let Some(screen) = extra {
+        if (*data).texture.asset_path_name == (*this).default_screen.texture.asset_path_name {
+            (*data).texture.asset_path_name = FName::with_type(screen.texture, EFindName::Add);
+            sinfo!("Using fallback loading screen texture {}", screen.texture);
+        }
     }
 }
 
@@ -49,14 +47,14 @@ fn has_entry(config: &UMapSpecificLoadingScreenConfig, key: &str) -> bool {
 /// # Safety
 /// `config` must be the live engine object; must run on the game thread.
 unsafe fn add_entry(config: &mut UMapSpecificLoadingScreenConfig, extra: &LoadingScreen) {
-    if has_entry(config, &extra.map) {
+    if has_entry(config, extra.map) {
         return;
     }
     let entry = FMapSpecificLoadingScreenConfigData::from_native_values(
-        FString::from(extra.map.as_str()),
-        FSoftObjectPath::new(&extra.texture),
-        FTextRaw::from_str(&extra.text_a),
-        FTextRaw::from_str(&extra.text_b),
+        FString::from(extra.map),
+        FSoftObjectPath::new(extra.texture),
+        FTextRaw::from_str(extra.title),
+        FTextRaw::from_str(extra.subtitle),
     );
     config.configs.push(entry);
     sinfo![
@@ -75,74 +73,23 @@ pub(crate) fn normalize_map_key(raw: &str) -> &str {
 
 /// A per-map loading screen to inject into
 /// `UMapSpecificLoadingScreenConfig::Configs`, taken from a map marker.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LoadingScreen {
-    /// Map name as the native lookup sees it (path and `?options` stripped).
-    map: String,
-    /// Texture soft object path, without the `Texture2D'...'` wrapper.
-    texture: String,
-    /// Loading-screen title.
-    text_a: String,
-    /// Loading-screen subtitle.
-    text_b: String,
+#[derive(Debug, PartialEq, Eq)]
+struct LoadingScreen<'a> {
+    map: &'a str,
+    texture: &'a str,
+    title: &'a str,
+    subtitle: &'a str,
 }
 
-impl LoadingScreen {
-    /// The loading screen a map marker provides for this map, if the marker
-    /// (or its default) names a texture. The row's authored summary supplies the
-    /// texts: its map name as the title (falling back to the map's short name)
-    /// and its description as the subtitle.
-    fn from_marker(info: &crate::unchained::features::map_markers::MapMarkerInfo) -> Option<Self> {
-        let title = if info.title.is_empty() {
-            info.map_name.clone()
-        } else {
-            info.title.clone()
-        };
+impl<'a> LoadingScreen<'a> {
+    fn from_marker(info: &'a MapMarkerInfo) -> Option<Self> {
         Some(Self {
-            map: info.map_name.clone(),
-            texture: info.loading_screen.clone()?,
-            text_a: title,
-            text_b: info.subtitle.clone(),
+            map: &info.map_name,
+            texture: info.loading_screen.as_deref()?,
+            title: if info.title.is_empty() { &info.map_name } else { &info.title },
+            subtitle: &info.subtitle,
         })
     }
-
-    /// Finds the loading screen for a raw map name as passed to
-    /// `GetDataForMap`, from the map marker cache.
-    fn lookup(raw_map_name: &str) -> Option<Self> {
-        let key = normalize_map_key(raw_map_name);
-        crate::unchained::features::map_markers::map_marker_cache()
-            .get(key)
-            .as_ref()
-            .and_then(Self::from_marker)
-    }
-}
-
-/// Adds the entry, preventing panics from crossing into the engine.
-fn add_entry_guarded(config: *mut UMapSpecificLoadingScreenConfig, extra: &LoadingScreen) {
-    // SAFETY: `config` is the `this` pointer of a live `GetDataForMap` call on the game thread.
-    match catch_unwind(AssertUnwindSafe(|| unsafe {
-        add_entry(&mut *config, extra)
-    })) {
-        Ok(()) => {}
-        Err(_) => unchained_log4rs::serror!("Panic while adding extra loading screen for {}", extra.map),
-    }
-}
-
-/// Fallback (feature `loading_screen_texture_fallback`): when the native lookup
-/// fell back to the default entry, patch just the texture `FName`.
-///
-/// # Safety
-/// `data` must be the out-struct filled by the original `GetDataForMap`.
-unsafe fn apply_texture_fallback(
-    config: &UMapSpecificLoadingScreenConfig,
-    data: &mut FMapSpecificLoadingScreenConfigData,
-    extra: &LoadingScreen,
-) {
-    if data.texture.asset_path_name != config.default_screen.texture.asset_path_name {
-        return;
-    }
-    data.texture.asset_path_name = FName::with_type(&extra.texture, EFindName::Add);
-    sinfo!["Using fallback loading screen texture {}", extra.texture];
 }
 
 #[cfg(test)]
@@ -151,7 +98,6 @@ mod tests {
 
     #[test]
     fn marker_loading_screen_needs_a_texture() {
-        use crate::unchained::features::map_markers::MapMarkerInfo;
         let mut info = MapMarkerInfo {
             marker_path: "/Game/Mods/Quarry/Quarry_MapMarker.Quarry_MapMarker".into(),
             map_name: "TDM_Quarry".into(),
@@ -166,15 +112,14 @@ mod tests {
         assert_eq!(screen.map, "TDM_Quarry");
         assert_eq!(screen.texture, "/Game/Mods/Quarry/T_Load.T_Load");
         // No authored summary: the map's short name stands in for the title.
-        assert_eq!(screen.text_a, "TDM_Quarry");
-        assert_eq!(screen.text_b, "");
+        assert_eq!(screen.title, "TDM_Quarry");
+        assert_eq!(screen.subtitle, "");
         info.loading_screen = None;
         assert_eq!(LoadingScreen::from_marker(&info), None);
     }
 
     #[test]
     fn marker_loading_screen_uses_the_authored_summary_when_present() {
-        use crate::unchained::features::map_markers::MapMarkerInfo;
         let info = MapMarkerInfo {
             marker_path: "/Game/Mods/Quarry/Quarry_MapMarker.Quarry_MapMarker".into(),
             map_name: "TDM_Quarry".into(),
@@ -186,14 +131,14 @@ mod tests {
             faction: 0,
         };
         let screen = LoadingScreen::from_marker(&info).expect("texture is set");
-        assert_eq!(screen.text_a, "The Forgotten Quarry");
-        assert_eq!(screen.text_b, "Dust and echoes.");
+        assert_eq!(screen.title, "The Forgotten Quarry");
+        assert_eq!(screen.subtitle, "Dust and echoes.");
     }
 
     #[test]
     fn lookup_finds_nothing_for_a_map_without_marker_data() {
-        assert!(LoadingScreen::lookup("/Game/Maps/Frontend/Frontend?startup").is_none());
-        assert!(LoadingScreen::lookup("").is_none());
+        assert!(map_marker_cache().get("/Game/Maps/Frontend/Frontend?startup").is_none());
+        assert!(map_marker_cache().get("").is_none());
     }
 
     #[test]
