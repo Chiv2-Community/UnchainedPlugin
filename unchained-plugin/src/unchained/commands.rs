@@ -6,9 +6,7 @@ use std::marker::PhantomData;
 use std::sync::Mutex;
 use async_trait::async_trait;
 use clap::Parser;
-use crate::unchained::events::models::{CommandRequest, CommandSource, GameEvent};
-
-pub type CommandResult = anyhow::Result<()>;
+use crate::unchained::events::models::{CommandRequest, CommandSource};
 
 pub use crate::unchained::features::console_input::{route_console_line, ConsoleRoute};
 #[cfg(feature = "cli_commands")]
@@ -93,44 +91,29 @@ impl CommandSources {
     }
 }
 
+pub(crate) fn usage(prefix: &str, cmd: &clap::Command) -> String {
+    let mut usage = format!("{prefix}{}", cmd.get_name());
+    for arg in cmd.get_positionals() {
+        usage.push_str(&format!(" <{}>", arg.get_id()));
+    }
+    usage
+}
+
 #[async_trait]
 pub trait Command<Args: Parser + Send + Sync>: Send + Sync {
-    fn name(&self) -> String {
-        Args::command().get_name().to_string()
-    }
-    fn description(&self) -> String {
-        Args::command().get_about().map(|a| a.to_string()).unwrap_or_default()
-    }
-    fn usage(&self) -> String {
-        let cmd = Args::command();
-        let name = cmd.get_name();
-        let mut usage = format!("!{}", name);
-        for arg in cmd.get_positionals() {
-            usage.push_str(&format!(" <{}>", arg.get_id()));
-        }
-        usage
-    }
-    fn group(&self) -> String {
-        "General".to_string()
-    }
-
+    const GROUP: &'static str = "General";
     async fn execute(&self, args: Args, command: &CommandRequest);
     async fn on_tick(&self) {}
-    async fn on_event(&self, _event: &GameEvent) {}
 }
 
 #[async_trait]
 pub trait ErasedCommand: Send + Sync {
-    fn name(&self) -> String;
-    fn description(&self) -> String;
-    fn usage(&self) -> String;
-    fn group(&self) -> String;
+    fn group(&self) -> &'static str;
     fn sources(&self) -> CommandSources;
     fn declaration(&self) -> Option<&'static CommandDeclaration>;
     fn help(&self, show_emojis: bool, show_key: bool) -> String;
-    async fn execute(&self, command: &CommandRequest);
+    async fn execute(&self, command: &CommandRequest) -> Result<(), String>;
     async fn on_tick(&self);
-    async fn on_event(&self, _event: &GameEvent) {}
 }
 
 pub struct CommandHandler<T, Args> {
@@ -160,20 +143,8 @@ where
     T: Command<Args>,
     Args: Parser + Send + Sync,
 {
-    fn name(&self) -> String {
-        self.command.name()
-    }
-
-    fn description(&self) -> String {
-        self.command.description()
-    }
-
-    fn usage(&self) -> String {
-        self.command.usage()
-    }
-
-    fn group(&self) -> String {
-        self.command.group()
+    fn group(&self) -> &'static str {
+        T::GROUP
     }
 
     fn declaration(&self) -> Option<&'static CommandDeclaration> {
@@ -192,26 +163,19 @@ where
             Some(RpcRole::Inherit) => "[native role]".into(),
             None => String::new(),
         };
-        format!("`{}` - {}{} *{}*", self.usage(), source_tag, role, self.description())
+        let cmd = Args::command();
+        let description = cmd.get_about().map(|about| about.to_string()).unwrap_or_default();
+        format!("`{}` - {source_tag}{role} *{description}*", usage("!", &cmd))
     }
 
-    async fn execute(&self, command: &CommandRequest) {
+    async fn execute(&self, command: &CommandRequest) -> Result<(), String> {
         let args = std::iter::once(&command.name).chain(&command.args);
-        match Args::try_parse_from(args) {
-            Ok(parsed) => {
-                self.command.execute(parsed, command).await;
-            }
-            Err(e) => {
-                swarn!("Failed to parse command arguments for {}: {}", command.name, e);
-            }
-        }
+        let parsed = Args::try_parse_from(args).map_err(|error| error.to_string())?;
+        self.command.execute(parsed, command).await;
+        Ok(())
     }
 
     async fn on_tick(&self) {
         self.command.on_tick().await;
-    }
-
-    async fn on_event(&self, event: &GameEvent) {
-        self.command.on_event(event).await;
     }
 }

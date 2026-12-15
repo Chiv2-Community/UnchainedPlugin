@@ -25,9 +25,7 @@ impl SayCommand {
 
 #[async_trait]
 impl Command<SayArgs> for SayCommand {
-    fn group(&self) -> String {
-        "Administration".to_string()
-    }
+    const GROUP: &'static str = "Administration";
 
     async fn execute(&self, args: SayArgs, command: &CommandRequest) {
         let message = args.message.join(" ");

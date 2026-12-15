@@ -14,7 +14,7 @@ pub struct ListModsCommand;
 
 #[async_trait]
 impl Command<ListModsArgs> for ListModsCommand {
-    fn group(&self) -> String { "Mod Management".into() }
+    const GROUP: &'static str = "Mod Management";
     async fn execute(&self, _args: ListModsArgs, _command: &CommandRequest) {
         let mm_lock = || globals().mod_manager.lock().unwrap();
 

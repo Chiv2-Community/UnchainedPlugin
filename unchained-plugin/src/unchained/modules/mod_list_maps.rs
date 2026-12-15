@@ -14,7 +14,7 @@ pub struct ListModMapsCommand;
 
 #[async_trait]
 impl Command<ListModMapsArgs> for ListModMapsCommand {
-    fn group(&self) -> String { "Mod Management".into() }
+    const GROUP: &'static str = "Mod Management";
     async fn execute(&self, _args: ListModMapsArgs, _command: &CommandRequest) {
         // Await the game-thread result with a tokio oneshot instead of a blocking
         // mpsc recv: execute() runs on a tokio worker, and a blocking recv() pins
