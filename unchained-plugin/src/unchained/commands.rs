@@ -1,31 +1,11 @@
-//! The command system provides a trait-based approach to defining and handling game commands.
-//!
-//! # Architecture
-//!
-//! - [`Command<Args>`]: The primary trait for defining a new command with specific arguments.
-//!   It leverages [`clap`] for argument parsing and provides hooks for execution, ticks, and events.
-//! - [`ErasedCommand`]: A type-erased version of the `Command` trait, allowing different commands
-//!   to be stored and managed in a single collection.
-//! - [`CommandHandler`]: A wrapper that bridges the gap between `Command<Args>` and `ErasedCommand`.
-//!
-//! # Adding New Commands
-//!
-//! To add a new command to the project:
-//! 1. Put `#[game_command(input(...))]` above `#[derive(clap::Parser)]` on the argument struct.
-//! 2. Define a struct for your command and implement `Command<MyCommandArgs>` for it.
-//! 3. Register your command in the appropriate place:
-//!    - **Always active**: Register in `src/features/events.rs` within `initialize_subscribers`.
-//!    - **Discord only**: Register in `src/features/discord.rs` if it should only be active with Discord.
-//!
-//! # Registration & Execution
-//!
-//! Commands are registered to a [`CommandSubscriber`], which is defined in `src/modules/command.rs`.
-//! The `CommandSubscriber` is initialized in `src/features/events.rs` and subscribed to the
-//! central game event bus to listen for [`CommandRequest`](crate::unchained::events::models::CommandRequest) events.
+//! Put `#[game_command(input(...))]` above `#[derive(clap::Parser)]` on the argument
+//! struct, implement [`Command`], and register the handler in `features/events.rs`
+//! or `features/discord.rs`. [`CommandHandler`] exposes it to the
+//! [subscriber](crate::unchained::modules::command::CommandSubscriber) as an [`ErasedCommand`].
 use std::marker::PhantomData;
 use std::sync::Mutex;
 use async_trait::async_trait;
-use clap::{CommandFactory, Parser};
+use clap::Parser;
 use crate::unchained::events::models::{CommandRequest, CommandSource, GameEvent, PermissionFlags};
 
 pub type CommandResult = anyhow::Result<()>;
@@ -124,7 +104,7 @@ impl CommandSources {
 }
 
 #[async_trait]
-pub trait Command<Args: Parser + CommandFactory + Send + Sync>: Send + Sync {
+pub trait Command<Args: Parser + Send + Sync>: Send + Sync {
     fn name(&self) -> String {
         Args::command().get_name().to_string()
     }
@@ -193,8 +173,8 @@ where
 #[async_trait]
 impl<T, Args> ErasedCommand for CommandHandler<T, Args>
 where
-    T: Command<Args> + Send + Sync,
-    Args: Parser + CommandFactory + Send + Sync,
+    T: Command<Args>,
+    Args: Parser + Send + Sync,
 {
     fn name(&self) -> String {
         self.command.name()
@@ -249,9 +229,7 @@ where
     }
 
     async fn execute(&self, command: &CommandRequest) {
-        let mut args = vec![command.name.clone()];
-        args.extend(command.args.clone());
-
+        let args = std::iter::once(&command.name).chain(&command.args);
         match Args::try_parse_from(args) {
             Ok(parsed) => {
                 self.command.execute(parsed, command).await;
