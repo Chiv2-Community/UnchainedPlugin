@@ -14,7 +14,7 @@
 //! NOTE: the `repak` crate is pulled from https://github.com/trumank/repak —
 //! the crates.io crate of that name is an unrelated name-squatter.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ use std::time::Instant;
 use aes::cipher::KeyInit;
 use anyhow::{Context, Result};
 use itertools::Itertools;
-use unchained_sdk::Chivalry2::Engine::{EFindName, FAssetData, FName, IAssetRegistry, TArray};
+use unchained_sdk::Chivalry2::Engine::{EFindName, FAssetData, FName, IAssetRegistry, TArray, UClass, UObject};
 
 static AUTO_ALL_ASSETS_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -388,6 +388,28 @@ pub(super) unsafe fn marker_object_paths(class_name: &str) -> Vec<String> {
         .filter(|asset| asset.ObjectPath.comparison_index.value != 0)
         .map(|asset| asset.ObjectPath.to_string())
         .collect()
+}
+
+/// Load and consume on the game thread. Resolve each marker class once per scan,
+/// including failures, so a bad layout skips only markers of that class.
+pub(super) unsafe fn load_markers<'a, T: Copy>(
+    paths: &'a [String],
+    kind: &'static str,
+    resolve: unsafe fn(*const UClass) -> Result<T, String>,
+) -> impl Iterator<Item = (&'a str, *mut UObject, T)> {
+    let mut offsets = HashMap::new();
+    paths.iter().filter_map(move |path| {
+        let marker = UObject::get_uobject_from_path(path, true);
+        let Some(object) = marker.as_ref() else {
+            swarn!("Could not load {kind} marker {path}");
+            return None;
+        };
+        let class = object.uobject_base_utility.uobject_base.class_private;
+        let layout = *offsets.entry(class).or_insert_with(|| {
+            resolve(class).map_err(|error| serror!("Cannot read {kind} markers of this class: {error}")).ok()
+        });
+        Some((path.as_str(), marker, layout?))
+    })
 }
 
 /// Logs how many marker assets the Asset Registry holds after registration,

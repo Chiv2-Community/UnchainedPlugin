@@ -1,74 +1,39 @@
-//! Minimal header-only parser for the game's unversioned cooked UE 4.25 package
-//! format. Its whole reason to exist: detect marker (`DA_ModMarker`,
-//! `DA_ModMarker_V2`, `DA_MapInfo`, `DA_MapMarker_V2`)
-//! data-asset *instances* by reading ONLY the package summary + name/import/
-//! export tables — never the object payloads — so discovery can cheaply filter
-//! what to register into the Asset Registry at startup.
-//!
-//! Notes learned while reverse-engineering (see the `mod_loading-8wa` epic):
-//! - These packages are **unversioned cooked** (`FileVersionUE4 == 0`), so the
-//!   version is taken as VER_LATEST; the `uasset`/`unreal_asset` crates reject
-//!   them, hence this hand-rolled parser and no dependency.
-//! - Tables live at summary offsets (`NameOffset`/`ImportOffset`/`ExportOffset`),
-//!   not inline.
-//! - Markers are Blueprint data assets: the class (`DA_ModMarker_C`) is a
-//!   `BlueprintGeneratedClass` *export* inside the same package, and the
-//!   instance's `ClassIndex` points at it (a positive export index). So class
-//!   resolution is a two-pass over the export table, resolving both import and
-//!   in-package (export) class references.
-//! - Stored name strings carry a trailing NUL (part of the length), which we strip.
-//!   A negative length means UTF-16 and counts code units, not bytes.
-//! - An export table entry is 104 bytes (bools are serialized as 4 bytes). Both
-//!   fixtures confirm it: `DependsOffset - ExportOffset == 104` for one export.
+//! Find marker instances in unversioned cooked UE 4.25 packages without reading
+//! object payloads. Resolve classes directly from the import and export tables
+//! at the offsets in the package summary.
 
-struct Cursor<'a> {
-    data: &'a [u8],
-    pos: usize,
-}
+use std::borrow::Cow;
+
+struct Cursor<'a>(&'a [u8]);
 
 impl<'a> Cursor<'a> {
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        let (bytes, rest) = self.0.split_at_checked(len)?;
+        self.0 = rest;
+        Some(bytes)
+    }
+
     fn i32(&mut self) -> Option<i32> {
-        let s = self.data.get(self.pos..self.pos + 4)?;
-        self.pos += 4;
-        Some(i32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+        Some(i32::from_le_bytes(self.take(4)?.try_into().ok()?))
     }
-    fn u32(&mut self) -> Option<u32> {
-        self.i32().map(|v| v as u32)
-    }
-    fn i64(&mut self) -> Option<i64> {
-        let s = self.data.get(self.pos..self.pos + 8)?;
-        self.pos += 8;
-        Some(i64::from_le_bytes(s.try_into().ok()?))
-    }
-    /// FName reference: index(i32) then number(i32).
-    fn name_ref(&mut self) -> Option<(i32, i32)> {
-        let index = self.i32()?;
-        let number = self.i32()?;
-        Some((index, number))
-    }
+
     /// Name/string entry: int32 len then the characters. A positive len counts
     /// bytes; a negative len counts UTF-16 code units (2 bytes each).
     /// A trailing NUL (part of the stored length) is stripped.
-    fn name_string(&mut self) -> Option<String> {
+    fn name_string(&mut self) -> Option<Cow<'a, str>> {
         let len = self.i32()?;
         let wide = len < 0;
         let chars = len.unsigned_abs() as usize;
         let byte_len = if wide { chars.checked_mul(2)? } else { chars };
-        let bytes = self.data.get(self.pos..self.pos.checked_add(byte_len)?)?;
-        self.pos += byte_len;
-        let mut s = if wide {
-            let units: Vec<u16> = bytes
-                .chunks_exact(2)
-                .map(|w| u16::from_le_bytes([w[0], w[1]]))
-                .collect();
-            String::from_utf16_lossy(&units)
-        } else {
-            String::from_utf8_lossy(bytes).into_owned()
-        };
-        while s.ends_with('\0') {
-            s.pop();
+        let bytes = self.take(byte_len)?;
+        if !wide {
+            let end = bytes.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+            return Some(String::from_utf8_lossy(&bytes[..end]));
         }
-        Some(s)
+        let units = bytes.as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes);
+        let mut text: String = char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect();
+        text.truncate(text.trim_end_matches('\0').len());
+        Some(Cow::Owned(text))
     }
 }
 
@@ -86,113 +51,74 @@ fn table_len(count: i32, entry_size: usize, data_len: usize) -> Option<usize> {
     (count.checked_mul(entry_size)? <= data_len).then_some(count)
 }
 
-/// Parse a cooked package, resolving each export's class name where it is an
-/// import or in-package class reference. Returns (names, imports, exports) with
-/// each export as (object_name, Option<class_name>). Class is `None` for exports
-/// whose class isn't a resolved reference (e.g. native classes / class defs).
-#[allow(dead_code)]
-fn parse_headers(data: &[u8]) -> Option<(Vec<String>, Vec<String>, Vec<(String, Option<String>)>)> {
-    let mut p = Cursor { data, pos: 0 };
-    if p.u32()? != 0x9E2A83C1 {
+struct Header<'a> {
+    names: Vec<Cow<'a, str>>,
+    imports: &'a [[u8; IMPORT_ENTRY]],
+    exports: &'a [[u8; EXPORT_ENTRY]],
+}
+
+impl Header<'_> {
+    fn markers(&self) -> impl Iterator<Item = (&str, &str, MarkerKind)> {
+        // ObjectName follows two FNames and an outer index in imports, four indices in exports.
+        let name = |bytes: &[u8]| {
+            let index = i32::from_le_bytes(*bytes.first_chunk()?) as usize;
+            self.names.get(index).map(Cow::as_ref)
+        };
+        self.exports.iter().filter_map(move |export| {
+            let object = name(&export[16..]).unwrap_or_default();
+            if object.starts_with("Default__") { return None; }
+            // FPackageIndex is one-based, negative for imports and positive for exports.
+            let class = match i32::from_le_bytes(*export.first_chunk()?) {
+                0 => return None,
+                i if i < 0 => name(&self.imports.get((-1 - i) as usize)?[20..])?,
+                i => name(&self.exports.get((i - 1) as usize)?[16..])?,
+            };
+            Some((object, class, marker_kind(class)?))
+        })
+    }
+}
+
+fn table<const N: usize>(data: &[u8], offset: i32, count: i32) -> Option<&[[u8; N]]> {
+    let count = table_len(count, N, data.len())?;
+    if offset <= 0 || count == 0 { return Some(&[]); }
+    data.get(offset as usize..)?.as_chunks::<N>().0.get(..count)
+}
+
+fn parse_headers(data: &[u8]) -> Option<Header<'_>> {
+    let mut p = Cursor(data);
+    if p.i32()? as u32 != 0x9E2A83C1 || !matches!(p.i32()?, -6 | -7) {
         return None;
     }
-    let legacy = p.i32()?;
-    if legacy != -6 && legacy != -7 {
-        return None;
-    }
-    let _ue3 = p.i32()?;
-    let _file_version_ue4 = p.i32()?;
-    let _licensee = p.i32()?;
-    let num_custom = p.i32()?;
-    p.pos += (num_custom.max(0) as usize) * 20; // FCustomVersion (Optimized) = 20 bytes
-    let _total_header_size = p.i32()?;
-    let _folder = p.name_string()?;
-    let package_flags = p.u32()?;
-    let has_editor_data = (package_flags & 0x8000_0000) == 0;
+    p.take(12)?; // UE3, UE4 and licensee versions
+    let custom = p.i32()?.max(0) as usize;
+    p.take(custom.checked_mul(20)?)?; // FCustomVersion
+    p.i32()?; // header size
+    p.name_string()?; // folder
+    let has_editor_data = p.i32()? as u32 & 0x8000_0000 == 0;
 
     let name_count = p.i32()?;
     let name_offset = p.i32()?;
     if has_editor_data {
-        let _ = p.name_string()?; // localization id
+        p.name_string()?; // localization id
     }
-    let _gather_count = p.i32()?;
-    let _gather_offset = p.i32()?;
+    p.take(8)?; // gatherable text count and offset
     let export_count = p.i32()?;
     let export_offset = p.i32()?;
     let import_count = p.i32()?;
     let import_offset = p.i32()?;
 
     let name_count = table_len(name_count, MIN_NAME_ENTRY, data.len())?;
-    let import_count = table_len(import_count, IMPORT_ENTRY, data.len())?;
-    let export_count = table_len(export_count, EXPORT_ENTRY, data.len())?;
-
-    // Names.
-    let mut names = Vec::with_capacity(name_count);
-    if name_offset > 0 {
-        p.pos = name_offset as usize;
+    let imports = table(data, import_offset, import_count)?;
+    let exports = table(data, export_offset, export_count)?;
+    let mut names = Vec::new();
+    if name_offset > 0 && name_count > 0 {
+        let mut p = Cursor(data.get(name_offset as usize..)?);
         for _ in 0..name_count {
             names.push(p.name_string()?);
-            let _hash = p.u32()?;
+            p.i32()?; // hash
         }
     }
-
-    // Imports (cooked form: class_package name, class_name name, outer i32, object name).
-    let mut import_names: Vec<String> = Vec::with_capacity(import_count);
-    if import_offset > 0 {
-        p.pos = import_offset as usize;
-        for _ in 0..import_count {
-            let _cpk = p.name_ref()?;
-            let _cls = p.name_ref()?;
-            let _outer = p.i32()?;
-            let obj = p.name_ref()?;
-            import_names.push(names.get(obj.0 as usize).cloned().unwrap_or_default());
-        }
-    }
-
-    // Exports (first pass: raw class_index + object name), then resolve classes.
-    // One entry is EXPORT_ENTRY (104) bytes: FArchive writes each bool as a
-    // 4-byte value.
-    let mut raw: Vec<(i32, String)> = Vec::with_capacity(export_count);
-    if export_offset > 0 {
-        p.pos = export_offset as usize;
-        for _ in 0..export_count {
-            let class_index = p.i32()?;
-            let _super = p.i32()?;
-            let _template = p.i32()?;
-            let _outer = p.i32()?;
-            let obj_ref = p.name_ref()?;
-            let _flags = p.u32()?;
-            let _ = p.i64()?; // serial size
-            let _ = p.i64()?; // serial offset
-            let _ = p.u32()?; // bForcedExport
-            let _ = p.u32()?; // bNotForClient
-            let _ = p.u32()?; // bNotForServer
-            p.pos += 16; // PackageGuid
-            let _ = p.u32()?; // PackageFlags
-            let _ = p.u32()?; // bNotAlwaysLoadedForEditorGame
-            let _ = p.u32()?; // bIsAsset
-            p.pos += 20; // 5 x i32 deps
-            let object_name = names.get(obj_ref.0 as usize).cloned().unwrap_or_default();
-            raw.push((class_index, object_name));
-        }
-    }
-
-    // Second pass: FPackageIndex < 0 → import (-1 - idx); > 0 → export (idx - 1); 0 → none.
-    let exports: Vec<(String, Option<String>)> = raw
-        .iter()
-        .map(|&(ci, ref oname)| {
-            let class = if ci < 0 {
-                import_names.get((-1 - ci) as usize).cloned()
-            } else if ci > 0 {
-                raw.get((ci - 1) as usize).map(|(_, n)| n.clone())
-            } else {
-                None
-            };
-            (oname.clone(), class)
-        })
-        .collect();
-
-    Some((names, import_names, exports))
+    Some(Header { names, imports, exports })
 }
 
 /// Which marker data asset an instance class belongs to.
@@ -212,46 +138,27 @@ pub enum MarkerKind {
 /// Case-insensitive, tolerating the `_C`/`_c` class suffix and trailing NUL.
 /// The match is exact, so V1 and V2 never shadow each other.
 pub fn marker_kind(class_name: &str) -> Option<MarkerKind> {
-    let lower = class_name.trim_end_matches('\0').trim_end().to_ascii_lowercase();
-    let base = lower.strip_suffix("_c").unwrap_or(&lower);
-    match base {
-        "da_modmarker" => Some(MarkerKind::ModMarkerV1),
-        "da_modmarker_v2" => Some(MarkerKind::ModMarkerV2),
-        "da_mapinfo" => Some(MarkerKind::MapInfo),
-        "da_mapmarker_v2" => Some(MarkerKind::MapMarkerV2),
-        _ => None,
-    }
-}
-
-/// True if `class_name` is any marker class.
-fn is_marker_class(class_name: &str) -> bool {
-    marker_kind(class_name).is_some()
-}
-
-/// True for a class default object (`Default__<Class>`). The package that
-/// defines a marker Blueprint class holds one next to the class export; it is
-/// not a marker instance and must not get the package registered.
-fn is_class_default_object(object_name: &str) -> bool {
-    object_name.starts_with("Default__")
+    let name = class_name.trim_end_matches('\0').trim_end();
+    let base = name.strip_suffix("_C").or_else(|| name.strip_suffix("_c")).unwrap_or(name);
+    [
+        ("DA_ModMarker", MarkerKind::ModMarkerV1),
+        ("DA_ModMarker_V2", MarkerKind::ModMarkerV2),
+        ("DA_MapInfo", MarkerKind::MapInfo),
+        ("DA_MapMarker_V2", MarkerKind::MapMarkerV2),
+    ].into_iter().find_map(|(name, kind)| base.eq_ignore_ascii_case(name).then_some(kind))
 }
 
 /// Returns one `(instance_name, class_name)` per marker instance found in the
 /// package header (`instance_name` is the export object name, `class_name` is
 /// e.g. `DA_ModMarker_C`). Empty if the package contains no marker instance.
 pub fn marker_instances(data: &[u8]) -> Vec<(String, String)> {
-    let Some((_, _, exports)) = parse_headers(data) else {
-        return Vec::new();
-    };
-    exports
-        .into_iter()
-        .filter(|(obj, _)| !is_class_default_object(obj))
-        .filter_map(|(obj, class)| class.filter(|c| is_marker_class(c)).map(|c| (obj, c)))
-        .collect()
+    let Some(header) = parse_headers(data) else { return Vec::new() };
+    header.markers().map(|(object, class, _)| (object.into(), class.into())).collect()
 }
 
 /// True if the package contains at least one marker instance.
 pub fn is_marker_package(data: &[u8]) -> bool {
-    !marker_instances(data).is_empty()
+    parse_headers(data).is_some_and(|header| header.markers().next().is_some())
 }
 
 /// Number of marker instances per kind in one package header.
@@ -273,19 +180,13 @@ impl MarkerCounts {
 /// Counts the marker instances of each kind in the package header.
 pub fn marker_counts(data: &[u8]) -> MarkerCounts {
     let mut counts = MarkerCounts::default();
-    let Some((_, _, exports)) = parse_headers(data) else {
-        return counts;
-    };
-    for (obj, class) in exports {
-        if is_class_default_object(&obj) {
-            continue;
-        }
-        match class.as_deref().and_then(marker_kind) {
-            Some(MarkerKind::ModMarkerV1) => counts.mod_markers_v1 += 1,
-            Some(MarkerKind::ModMarkerV2) => counts.mod_markers_v2 += 1,
-            Some(MarkerKind::MapInfo) => counts.map_infos += 1,
-            Some(MarkerKind::MapMarkerV2) => counts.map_markers_v2 += 1,
-            None => {}
+    let Some(header) = parse_headers(data) else { return counts };
+    for (_, _, kind) in header.markers() {
+        match kind {
+            MarkerKind::ModMarkerV1 => counts.mod_markers_v1 += 1,
+            MarkerKind::ModMarkerV2 => counts.mod_markers_v2 += 1,
+            MarkerKind::MapInfo => counts.map_infos += 1,
+            MarkerKind::MapMarkerV2 => counts.map_markers_v2 += 1,
         }
     }
     counts
@@ -305,7 +206,7 @@ mod tests {
         let data = fixture("NihiMaps_Marker.uasset");
         let hits = marker_instances(&data);
         assert!(
-            hits.iter().any(|(_, c)| is_marker_class(c)),
+            hits.iter().any(|(_, c)| marker_kind(c) == Some(MarkerKind::ModMarkerV1)),
             "expected a marker instance, got {:?}",
             hits
         );
@@ -316,7 +217,7 @@ mod tests {
         let data = fixture("NihiMaps_MapInfo.uasset");
         let hits = marker_instances(&data);
         assert!(
-            hits.iter().any(|(_, c)| is_marker_class(c)),
+            hits.iter().any(|(_, c)| marker_kind(c) == Some(MarkerKind::MapInfo)),
             "expected a DA_MapInfo instance, got {:?}",
             hits
         );
@@ -433,6 +334,22 @@ mod tests {
     }
 
     #[test]
+    fn resolves_forward_and_imported_classes_in_export_order() {
+        let data = synthetic_package_with(
+            &["None", "DA_MapInfo_C", "DA_ModMarker_V2_C", "Quarry", "Map"],
+            &[1],
+            &[(3, 3), (-1, 4), (0, 2)],
+        );
+        assert_eq!(marker_instances(&data), [
+            ("Quarry".into(), "DA_ModMarker_V2_C".into()),
+            ("Map".into(), "DA_MapInfo_C".into()),
+        ]);
+        assert!(is_marker_package(&data));
+        assert_eq!(marker_counts(&data), MarkerCounts { mod_markers_v2: 1, map_infos: 1, ..Default::default() });
+        assert!(!is_marker_package(&data[..data.len() - 1]));
+    }
+
+    #[test]
     fn class_definition_package_is_not_a_marker_package() {
         let data = synthetic_package_with(
             &["None", "BlueprintGeneratedClass", "DA_ModMarker_V2_C", "Default__DA_ModMarker_V2_C"],
@@ -458,7 +375,14 @@ mod tests {
     #[test]
     fn truncated_utf16_name_is_skipped_without_panicking() {
         let mut data = synthetic_package("Mä", "DA_ModMarker_C");
-        data.truncate(data.len() - EXPORT_ENTRY - IMPORT_ENTRY - 5);
+        // Leave both fixed-size tables intact but point the name table at a
+        // UTF-16 entry missing the last byte of its terminator.
+        let offset = data.len() as i32;
+        let at = SYNTHETIC_NAME_COUNT_AT + 4;
+        data[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+        data.extend((-2i32).to_le_bytes());
+        data.extend([b'M', 0, 0]);
+        assert!(parse_headers(&data).is_none());
         assert!(marker_instances(&data).is_empty());
     }
 
