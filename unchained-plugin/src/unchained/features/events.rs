@@ -8,10 +8,8 @@ use crate::unchained::events::broadcast_message::console::ConsoleChatBroadcastSu
 use crate::unchained::events::broadcast_message::game_chat::InGameChatBroadcastSubscriber;
 use crate::unchained::modules::command::CommandSubscriber;
 use crate::unchained::modules::chat::ChatRelaySubscriber;
-use crate::unchained::modules::killstreak::KillstreakSubscriber;
 use crate::unchained::modules::event_broadcast::EventBroadcastSubscriber;
 use crate::unchained::modules::stats::StatsTrackerSubscriber;
-use crate::unchained::modules::duel::DuelManagerSubscriber;
 use crate::unchained::modules::say::SayCommand;
 use crate::unchained::modules::cmd::CmdCommand;
 
@@ -74,10 +72,8 @@ pub async fn initialize_subscribers() {
     messages.subscribe(ConsoleChatBroadcastSubscriber {}).await;
     messages.subscribe(InGameChatBroadcastSubscriber).await;
     game.subscribe(voting).await;
-    game.subscribe(KillstreakSubscriber::new(broadcast)).await;
     game.subscribe(EventBroadcastSubscriber::new(broadcast)).await;
     game.subscribe(stats).await;
-    game.subscribe(DuelManagerSubscriber::new(broadcast)).await;
     initialize_console_commands().await;
 }
 

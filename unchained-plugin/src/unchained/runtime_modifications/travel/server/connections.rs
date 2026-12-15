@@ -1,6 +1,6 @@
 //! Player admission and connection lifecycle.
 
-use crate::unchained::events::models::{GameEvent, Join, Leave};
+use crate::unchained::events::models::GameEvent;
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::{
     features::administration::bans,
@@ -83,7 +83,7 @@ unsafe fn login_detour(
         sinfo!("Player '{}' joined", display_name);
         EVENT_SYSTEM
             .game_event_publisher
-            .publish(GameEvent::JoinEvent(Join { name: display_name }));
+            .publish(GameEvent::JoinEvent(display_name));
     }
     controller
 }
@@ -124,7 +124,7 @@ pub(crate) unsafe fn logout_detour(this: *mut ATBLGameMode, exiting_player: *mut
     sinfo!("Player '{}' left", leave_name);
     EVENT_SYSTEM
         .game_event_publisher
-        .publish(GameEvent::LeaveEvent(Leave { name: leave_name }));
+        .publish(GameEvent::LeaveEvent(leave_name));
 }
 
 #[derive(Debug, Clone, Copy)]

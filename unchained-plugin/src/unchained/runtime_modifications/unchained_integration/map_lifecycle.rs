@@ -2,7 +2,7 @@
 
 use unchained_sdk::Chivalry2::TBL::TBLGameInstance::*;
 use crate::{
-    unchained::events::models::{GameEvent, MapChange},
+    unchained::events::models::GameEvent,
     unchained::features::events::EVENT_SYSTEM,
     unchained::tools::hook_globals::globals,
     RuntimeStartup,
@@ -53,13 +53,9 @@ pub(crate) unsafe fn on_post_load_map_detour(
         _ => {}
     }
     if let Some(url) = unchained_sdk::Chivalry2::Engine::UWorld::get_current_map_name(world) {
-        let name = url.split('/').last().unwrap_or("UnknownMapName");
         EVENT_SYSTEM
             .game_event_publisher
-            .publish(GameEvent::MapChangeEvent(MapChange {
-                new_map_url: url.to_string(),
-                new_map_name: name.to_string(),
-            }));
+            .publish(GameEvent::MapChangeEvent(url));
     } else {
         swarn!("Current map name unavailable");
     }

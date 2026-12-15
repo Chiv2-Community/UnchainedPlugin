@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use async_trait::async_trait;
@@ -8,51 +9,67 @@ use crate::unchained::events::broadcast::{BroadcastMessage, RichText};
 use crate::unchained::events::bus::{EventPublisher, Subscriber};
 
 use crate::unchained::commands::Command;
-use crate::unchained::events::models::{CommandRequest, GameEvent};
+use crate::unchained::events::models::{CommandRequest, GameEvent, Kill};
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
-struct GlobalStats {
+struct Stats {
     total_kills: HashMap<String, u32>,
+    #[serde(skip)]
+    streaks: HashMap<String, u32>,
+    #[serde(skip)]
+    storage_path: Option<PathBuf>,
+    #[serde(skip)]
+    dirty: bool,
 }
 
-struct StatsTrackerState {
-    session_kills: HashMap<String, u32>,
-    global_stats: GlobalStats,
-    storage_path: String,
-}
-
-impl StatsTrackerState {
-    pub fn new(storage_path: &str) -> Self {
-        let global_stats = fs::read_to_string(storage_path)
-            .ok()
-            .and_then(|data| serde_json::from_str(&data).ok())
-            .unwrap_or_default();
-
-        Self {
-            session_kills: HashMap::new(),
-            global_stats,
-            storage_path: storage_path.to_string(),
-        }
+impl Stats {
+    fn load(path: &Path) -> anyhow::Result<Self> {
+        let mut stats: Self = match std::fs::read(path) {
+            Ok(data) => serde_json::from_slice(&data)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => return Err(e.into()),
+        };
+        stats.storage_path = Some(std::path::absolute(path)?);
+        Ok(stats)
     }
 
-    fn save_to_disk(&self) {
-        if let Ok(json) = serde_json::to_string_pretty(&self.global_stats) {
-            let _ = fs::write(&self.storage_path, json);
-        }
+    fn save(&mut self) -> anyhow::Result<()> {
+        let Some(path) = &self.storage_path else { return Ok(()) };
+        if !self.dirty { return Ok(()); }
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+        file.write_all(&serde_json::to_vec_pretty(self)?)?;
+        file.persist(path)?;
+        self.dirty = false;
+        Ok(())
     }
 
-    fn get_top_5_leaderboard(&self) -> RichText {
-        if self.global_stats.total_kills.is_empty() {
+    fn record(&mut self, kill: &Kill) -> Option<BroadcastMessage> {
+        let player = &kill.killer.name;
+        *self.total_kills.entry(player.clone()).or_default() += 1;
+        self.dirty = true;
+        self.streaks.remove(&kill.victim.name);
+        let streak = self.streaks.entry(player.clone()).or_default();
+        *streak += 1;
+        let (message, color) = match *streak {
+            5 => ("is on a Killing Spree!", 0x3498db),
+            10 => ("is UNSTOPPABLE!", 0x9b59b6),
+            15 => ("is GODLIKE!", 0xe74c3c),
+            20 => ("is a LEGENDARY WARRIOR!", 0xf1c40f),
+            _ => return None,
+        };
+        Some(BroadcastMessage::new().title("⚔️ Killstreak")
+            .content(crate::rich_text!("**{}** {}", player, message)).color(color))
+    }
+
+    fn leaderboard(&self) -> RichText {
+        if self.total_kills.is_empty() {
             return "The history books are empty. No kills recorded yet!".into();
         }
 
-        let mut entries: Vec<(&String, &u32)> = self.global_stats.total_kills.iter().collect();
-        entries.sort_by(|a, b| b.1.cmp(a.1));
+        let mut entries: Vec<_> = self.total_kills.iter().collect();
+        entries.sort_unstable_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
 
-        let mut message = String::new();
-        message.push_str(&format!("{:<4} {:<20} {:<10}\n", "#", "Player", "Kills"));
-        message.push_str(&"-".repeat(36));
-        message.push('\n');
+        let mut message = format!("{:<4} {:<20} {:<10}\n{}\n", "#", "Player", "Kills", "-".repeat(36));
 
         for (i, (name, kills)) in entries.iter().take(5).enumerate() {
             message.push_str(&format!("{:<4} {:<20.18} {:<10}\n", i + 1, name, kills));
@@ -64,7 +81,7 @@ impl StatsTrackerState {
 
 #[derive(Clone)]
 pub struct StatsTrackerSubscriber {
-    state: Arc<Mutex<StatsTrackerState>>,
+    state: Arc<Mutex<Stats>>,
     broadcaster: EventPublisher<BroadcastMessage>,
 }
 
@@ -74,29 +91,12 @@ impl StatsTrackerSubscriber {
         commands.register::<_, MyStatsArgs>(self.clone());
     }
 
-    pub fn new(path: &str, broadcaster: &EventPublisher<BroadcastMessage>) -> Self {
-        let state = Arc::new(Mutex::new(StatsTrackerState::new(path)));
-        Self { state, broadcaster: broadcaster.clone() }
-    }
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn stats_commands_read_live_tracker_state() {
-    use crate::unchained::modules::command::CommandSubscriber;
-    use crate::unchained::test_utils::{mock_actor, mock_command_request};
-    let (broadcast, mut messages) = EventPublisher::channel();
-    let (publisher, _) = EventPublisher::channel();
-    let mut commands = CommandSubscriber::new(&broadcast, &publisher);
-    let tracker = StatsTrackerSubscriber::new("", &broadcast);
-    tracker.register_commands(&commands);
-    let player = "12345678901234567😀";
-    tracker.state.lock().await.global_stats.total_kills.insert(player.into(), 42);
-    for name in ["top", "mystats"] {
-        let req = mock_command_request(mock_actor(player), name, vec![]);
-        commands.on_event(&GameEvent::CommandRequestEvent(req)).await;
-        let text = messages.try_recv().unwrap().to_plain_text();
-        assert!(text.contains(player) && text.contains("42"), "{text}");
+    pub fn new(path: impl AsRef<Path>, broadcaster: &EventPublisher<BroadcastMessage>) -> Self {
+        let stats = Stats::load(path.as_ref()).unwrap_or_else(|error| {
+            swarn!("Cannot load {}: {error}. Keeping stats in memory only.", path.as_ref().display());
+            Stats::default()
+        });
+        Self { state: Arc::new(Mutex::new(stats)), broadcaster: broadcaster.clone() }
     }
 }
 
@@ -105,23 +105,17 @@ impl Subscriber<GameEvent> for StatsTrackerSubscriber {
     async fn on_event(&mut self, event: &GameEvent) {
         match event {
             GameEvent::KillEvent(kill) => {
-                let mut state = self.state.lock().await;
-                *state.session_kills.entry(kill.killer.name.clone()).or_insert(0) += 1;
-                *state.global_stats.total_kills.entry(kill.killer.name.clone()).or_insert(0) += 1;
-            }
-            GameEvent::MatchEndEvent(_) => {
-                let mut state = self.state.lock().await;
-                let mvp = state.session_kills.iter().max_by_key(|entry| entry.1);
-
-                let mut report = crate::rich_text!("🏁 **Match Concluded!**\n");
-                if let Some((name, kills)) = mvp {
-                    report += crate::rich_text!("🌟 **MVP:** {} with {} kills!\n", name, kills);
+                if let Some(message) = self.state.lock().await.record(kill) {
+                    self.broadcaster.publish(message);
                 }
-
-                state.save_to_disk();
-                state.session_kills.clear();
-
-                self.broadcaster.publish(BroadcastMessage::from(report));
+            }
+            GameEvent::MapChangeEvent(_) | GameEvent::ServerRestartEvent => {
+                let state = self.state.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(error) = state.blocking_lock().save() {
+                        serror!("Failed to save stats: {error}");
+                    }
+                });
             }
             _ => {}
         }
@@ -136,7 +130,7 @@ pub struct TopArgs {}
 impl Command<TopArgs> for StatsTrackerSubscriber {
     async fn execute(&self, _args: TopArgs, _command: &CommandRequest) -> Result<(), String> {
         let state = self.state.lock().await;
-        self.broadcaster.publish(BroadcastMessage::from(state.get_top_5_leaderboard()));
+        self.broadcaster.publish(state.leaderboard().into());
         Ok(())
     }
 }
@@ -147,12 +141,72 @@ pub struct MyStatsArgs {}
 
 #[async_trait]
 impl Command<MyStatsArgs> for StatsTrackerSubscriber {
-    async fn execute(&self, _args: MyStatsArgs, command: &CommandRequest) -> Result<(), String> {
+    async fn execute(&self, _: MyStatsArgs, command: &CommandRequest) -> Result<(), String> {
         let state = self.state.lock().await;
-        let total = state.global_stats.total_kills.get(&command.actor.display_name).unwrap_or(&0);
-        self.broadcaster.publish(BroadcastMessage::from(crate::rich_text!(
-            "📊 **{}**, you have **{}** total kills.", command.actor.display_name, total
-        )));
+        let player = &command.actor.display_name;
+        let total = state.total_kills.get(player).unwrap_or(&0);
+        self.broadcaster.publish(crate::rich_text!(
+            "📊 **{}**, you have **{}** total kills.", player, total
+        ).into());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::unchained::events::combat::{CombatActor, DamageSource};
+    use crate::unchained::modules::command::CommandSubscriber;
+    use crate::unchained::test_utils::{mock_actor, mock_command_request};
+
+    fn kill(player: &str) -> GameEvent {
+        GameEvent::KillEvent(Kill {
+            killer: CombatActor::new(player.into(), false),
+            victim: CombatActor::new("Bot".into(), true),
+            other_killers: vec![],
+            kill_reason: "Damage",
+            attach_to_projectile: false,
+            damage: DamageSource { amount: 50.0, source: "Test".into(), attack_type: "Damage" },
+        })
+    }
+
+    #[test]
+    fn commands_and_streaks_share_kills_but_only_totals_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stats.json");
+        let player = "12345678901234567😀";
+        std::fs::write(&path, format!(r#"{{"total_kills":{{"{player}":37}}}}"#)).unwrap();
+        // Dropping the runtime waits for the map-change save.
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+            let (broadcast, mut messages) = EventPublisher::channel();
+            let (publisher, _) = EventPublisher::channel();
+            let mut commands = CommandSubscriber::new(&broadcast, &publisher);
+            let mut tracker = StatsTrackerSubscriber::new(&path, &broadcast);
+            tracker.register_commands(&commands);
+            for _ in 0..5 { tracker.on_event(&kill(player)).await; }
+            assert!(messages.try_recv().unwrap().to_plain_text().contains("Killing Spree"));
+            for name in ["top", "mystats"] {
+                let req = mock_command_request(mock_actor(player), name, vec![]);
+                commands.on_event(&GameEvent::CommandRequestEvent(req)).await;
+                let text = messages.try_recv().unwrap().to_plain_text();
+                assert!(text.contains(player) && text.contains("42"), "{text}");
+            }
+            tracker.on_event(&GameEvent::MapChangeEvent("NewMap".into())).await;
+        });
+        let saved = Stats::load(&path).unwrap();
+        assert_eq!(saved.total_kills[player], 42);
+        assert!(saved.streaks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unreadable_stats_are_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stats.json");
+        std::fs::write(&path, "broken").unwrap();
+        let (broadcast, _) = EventPublisher::channel();
+        let mut tracker = StatsTrackerSubscriber::new(&path, &broadcast);
+        tracker.on_event(&kill("Player")).await;
+        tracker.state.lock().await.save().unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "broken");
     }
 }
