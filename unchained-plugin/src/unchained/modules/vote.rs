@@ -79,8 +79,6 @@ impl Voting {
 
 #[async_trait]
 impl Subscriber<GameEvent> for Voting {
-    fn identifier(&self) -> &'static str { "Voting" }
-
     async fn on_tick(&mut self) {
         if let Some(proposal) = self.close_expired(get_human_player_count).await {
             let events = self.events.clone();

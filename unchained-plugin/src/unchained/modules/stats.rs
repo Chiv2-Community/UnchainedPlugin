@@ -102,10 +102,6 @@ async fn stats_commands_read_live_tracker_state() {
 
 #[async_trait]
 impl Subscriber<GameEvent> for StatsTrackerSubscriber {
-    fn identifier(&self) -> &'static str {
-        "StatsTrackerSubscriber"
-    }
-
     async fn on_event(&mut self, event: &GameEvent) {
         match event {
             GameEvent::KillEvent(kill) => {

@@ -4,8 +4,9 @@
 //! Event-log batches preserve FIFO order; interactive traffic has reserved capacity.
 
 use crate::unchained::events::bus::Subscriber;
-use crate::unchained::events::models::{CommandRequest, GameEvent};
-use crate::unchained::features::discord::{outbound::DiscordOutbox, SharedDiscordConfig};
+use crate::unchained::events::models::{ChatSource, CommandRequest, GameEvent};
+use crate::unchained::features::discord::outbound::DiscordOutbox;
+use std::sync::Arc;
 use async_trait::async_trait;
 use itertools::Itertools;
 use serenity::all::{CreateEmbed, CreateEmbedFooter};
@@ -16,10 +17,7 @@ const FOOTER: &str = "Unchained Event Log";
 
 /// Discord I/O and formatting never run under the game event bus's subscriber lock.
 /// On overload, discard new log events rather than block commands and gameplay subscribers.
-pub struct EventLogSubscriber {
-    outbox: DiscordOutbox,
-    discord_config: SharedDiscordConfig,
-}
+pub struct EventLogSubscriber(pub Arc<DiscordOutbox>);
 
 fn command_description(command: &CommandRequest) -> String {
     let args = if command.args.is_empty() { "<none>".into() } else { command.args.join(" ") };
@@ -30,13 +28,6 @@ fn command_description(command: &CommandRequest) -> String {
 }
 
 impl EventLogSubscriber {
-    pub fn new(outbox: DiscordOutbox, discord_config: SharedDiscordConfig) -> Self {
-        Self {
-            outbox,
-            discord_config,
-        }
-    }
-
     pub(crate) fn build_embed(event: &GameEvent) -> batch::LogEmbed {
         let (emoji, title, description, color) = match event {
             GameEvent::JoinEvent(join) => (
@@ -204,16 +195,13 @@ impl EventLogSubscriber {
 
 #[async_trait]
 impl Subscriber<GameEvent> for EventLogSubscriber {
-    fn identifier(&self) -> &'static str {
-        "EventLogSubscriber"
-    }
-
     async fn on_event(&mut self, event: &GameEvent) {
-        if matches!(event, GameEvent::GameChatMessageEvent(chat) if !chat.is_relayable()) {
+        if matches!(event, GameEvent::GameChatMessageEvent(chat)
+            if chat.chat_source != ChatSource::Discord && !chat.is_public_player_chat())
+        {
             return;
         }
-        self.outbox
-            .log(self.discord_config.event_log_channel_id, event);
+        self.0.log(event);
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::unchained::events::bus::Subscriber;
-use crate::unchained::events::models::{ChatSource, GameChatMessage, GameEvent, NativeChat};
-use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
+use crate::unchained::events::models::{ChatSource, GameChatMessage, GameEvent};
+use unchained_sdk::Chivalry2::TBL::{EChatType::EChatType, EFaction::EFaction};
 use async_trait::async_trait;
 use unchained_log4rs::inline::PaletteReference;
 
@@ -24,21 +24,30 @@ pub struct ChatRelaySubscriber;
 impl ChatRelaySubscriber {
     fn log(chat: &GameChatMessage) {
         let source: &'static str = chat.chat_source.into();
-        let (kind, target) = match chat.chat_source {
-            ChatSource::Native(NativeChat::Player { channel, .. }) => ("player", match channel {
-                EChatType::AllSay => "chat_log::all",
-                EChatType::TeamSay => "chat_log::team",
-                _ => "chat_log",
-            }),
-            ChatSource::Native(NativeChat::System { channel }) => ("system", match channel {
-                _ if chat.sender.is_empty() => "chat_log::system",
-                EChatType::AllSay => "chat_log::all",
-                _ => "chat_log::system::sender",
-            }),
-            ChatSource::Discord => ("external", "chat_log::external"),
+        let (kind, target, faction, label) = match chat.chat_source {
+            ChatSource::Player { channel, faction } => {
+                let team = faction.map(EFaction::as_str).unwrap_or("Unknown");
+                let (target, label) = match channel {
+                    EChatType::AllSay => ("chat_log::all", "All"),
+                    EChatType::TeamSay if faction == Some(EFaction::None) => ("chat_log::team", "Spectator"),
+                    EChatType::TeamSay => ("chat_log::team", team),
+                    EChatType::ServerSay => ("chat_log", "System"),
+                    _ => ("chat_log", channel.as_str()),
+                };
+                ("player", target, team, label)
+            }
+            ChatSource::System { channel } => {
+                let (target, label) = match channel {
+                    _ if chat.sender.is_empty() => ("chat_log::system", "System"),
+                    EChatType::AllSay => ("chat_log::all", "All"),
+                    _ => ("chat_log::system::sender", "System"),
+                };
+                ("system", target, "System", label)
+            }
+            ChatSource::Discord => ("external", "chat_log::external", "Discord", "Discord"),
         };
-        let label = chat.chat_label();
-        sinfo!(target: target, chat = chat.channel(), faction = chat.faction(), label = label.as_str(),
+        let label = label.to_ascii_uppercase();
+        sinfo!(target: target, chat = chat.channel(), faction = faction, label = label.as_str(),
             chat_kind = kind, source = source, sender = chat.sender.as_str();
             "{}", chat.message);
     }
@@ -46,8 +55,6 @@ impl ChatRelaySubscriber {
 
 #[async_trait]
 impl Subscriber<GameEvent> for ChatRelaySubscriber {
-    fn identifier(&self) -> &'static str { "ChatRelaySubscriber" }
-
     async fn on_event(&mut self, event: &GameEvent) {
         let GameEvent::GameChatMessageEvent(chat) = event else { return };
         Self::log(chat);
@@ -64,7 +71,6 @@ mod tests {
 
     #[test]
     fn chat_log_preserves_raw_chat_and_source_metadata() {
-        use unchained_sdk::Chivalry2::TBL::EFaction::EFaction;
         use log4rs::encode::{Encode, writer::simple::SimpleWriter};
         use std::sync::Mutex as StdMutex;
         struct Capture(StdMutex<Vec<serde_json::Value>>);
@@ -83,12 +89,13 @@ mod tests {
         log::set_logger(&CAPTURE).unwrap();
         log::set_max_level(log::LevelFilter::Trace);
         for (source, sender, target, channel, faction, label) in [
-            (ChatSource::Native(NativeChat::Player { channel: EChatType::TeamSay, faction: Some(EFaction::Mason) }), "Player", "chat_log::team", "TeamSay", "Mason", "MASON"),
-            (ChatSource::Native(NativeChat::Player { channel: EChatType::AllSay, faction: Some(EFaction::Mason) }), "Player", "chat_log::all", "AllSay", "Mason", "ALL"),
-            (ChatSource::Native(NativeChat::Player { channel: EChatType::TeamSay, faction: Some(EFaction::None) }), "Player", "chat_log::team", "TeamSay", "None", "SPECTATOR"),
-            (ChatSource::Native(NativeChat::System { channel: EChatType::ServerSay }), "", "chat_log::system", "ServerSay", "System", "SYSTEM"),
-            (ChatSource::Native(NativeChat::System { channel: EChatType::ServerSay }), "Console", "chat_log::system::sender", "ServerSay", "System", "SYSTEM"),
-            (ChatSource::Native(NativeChat::System { channel: EChatType::AllSay }), "Console", "chat_log::all", "AllSay", "System", "ALL"),
+            (ChatSource::Player { channel: EChatType::TeamSay, faction: Some(EFaction::Mason) }, "Player", "chat_log::team", "TeamSay", "Mason", "MASON"),
+            (ChatSource::Player { channel: EChatType::AllSay, faction: Some(EFaction::Mason) }, "Player", "chat_log::all", "AllSay", "Mason", "ALL"),
+            (ChatSource::Player { channel: EChatType::TeamSay, faction: Some(EFaction::None) }, "Player", "chat_log::team", "TeamSay", "None", "SPECTATOR"),
+            (ChatSource::Player { channel: EChatType::Spectator, faction: None }, "Player", "chat_log", "Spectator", "Unknown", "SPECTATOR"),
+            (ChatSource::System { channel: EChatType::ServerSay }, "", "chat_log::system", "ServerSay", "System", "SYSTEM"),
+            (ChatSource::System { channel: EChatType::ServerSay }, "Console", "chat_log::system::sender", "ServerSay", "System", "SYSTEM"),
+            (ChatSource::System { channel: EChatType::AllSay }, "Console", "chat_log::all", "AllSay", "System", "ALL"),
             (ChatSource::Discord, "Player", "chat_log::external", "Global", "Discord", "DISCORD"),
         ] {
             let chat = GameChatMessage {
@@ -102,7 +109,7 @@ mod tests {
             assert_eq!(record["message"], chat.message);
             let fields = &record["attributes"];
             assert_eq!(fields["sender"], chat.sender);
-            assert_eq!(fields["source"], source.to_string());
+            assert_eq!(fields["source"], if source == ChatSource::Discord { "Discord" } else { "Game" });
             assert_eq!(fields["chat"], channel);
             assert_eq!(fields["faction"], faction);
             assert_eq!(fields["label"], label);

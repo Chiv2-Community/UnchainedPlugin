@@ -23,8 +23,8 @@ impl<T> EventPublisher<T> {
 
 #[async_trait]
 pub trait Subscriber<T>: Send + Sync {
-    /// Unique within a bus.
-    fn identifier(&self) -> &'static str;
+    /// Override only for multiple instances of one type on the same bus.
+    fn identifier(&self) -> &'static str { std::any::type_name::<Self>() }
 
     async fn on_event(&mut self, _event: &T) {}
 
