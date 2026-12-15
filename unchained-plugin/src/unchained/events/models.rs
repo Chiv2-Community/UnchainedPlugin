@@ -54,7 +54,9 @@ pub struct MatchEnd {
 pub enum ChatSource {
     Discord,
     #[strum(to_string = "Game")]
-    Native(NativeChat),
+    Player { channel: EChatType, faction: Option<EFaction> },
+    #[strum(to_string = "Game")]
+    System { channel: EChatType },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,52 +66,17 @@ pub struct GameChatMessage {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NativeChat {
-    Player { channel: EChatType, faction: Option<EFaction> },
-    System { channel: EChatType },
-}
-
 impl GameChatMessage {
     pub fn channel(&self) -> &'static str {
         match self.chat_source {
             ChatSource::Discord => "Global",
-            ChatSource::Native(NativeChat::Player { channel, .. } | NativeChat::System { channel }) => channel.as_str(),
+            ChatSource::Player { channel, .. } | ChatSource::System { channel } => channel.as_str(),
         }
     }
 
-    pub fn faction(&self) -> &'static str {
-        match self.chat_source {
-            ChatSource::Discord => "Discord",
-            ChatSource::Native(NativeChat::System { .. }) => "System",
-            ChatSource::Native(NativeChat::Player { faction, .. }) => faction.map(EFaction::as_str).unwrap_or("Unknown"),
-        }
-    }
-
-    pub fn chat_label(&self) -> String {
-        let label = match self.chat_source {
-            ChatSource::Discord => "Discord",
-            ChatSource::Native(NativeChat::System { channel: EChatType::AllSay }) if !self.sender.is_empty() => "All",
-            ChatSource::Native(NativeChat::System { .. }) => "System",
-            ChatSource::Native(NativeChat::Player { channel, faction }) => match channel {
-                EChatType::AllSay => "All",
-                EChatType::ServerSay => "System",
-                EChatType::Spectator => "Spectator",
-                EChatType::TeamSay if faction == Some(EFaction::None) => "Spectator",
-                EChatType::TeamSay => self.faction(),
-                _ => channel.as_str(),
-            },
-        };
-        label.to_ascii_uppercase()
-    }
-
-    /// Discord logs may include Discord messages and ordinary global player chat.
-    pub fn is_relayable(&self) -> bool {
-        match self.chat_source {
-            ChatSource::Native(NativeChat::Player { channel: EChatType::AllSay, .. }) => !self.message.starts_with('!'),
-            ChatSource::Native(_) => false,
-            ChatSource::Discord => true,
-        }
+    pub fn is_public_player_chat(&self) -> bool {
+        matches!(self.chat_source, ChatSource::Player { channel: EChatType::AllSay, .. })
+            && !self.message.starts_with('!')
     }
 }
 
@@ -254,18 +221,13 @@ mod tests {
     fn discord_actor_roles(roles: &[u64], expected: &[&str]) {
         use std::num::NonZeroU64;
         let config = DiscordConfig {
-            bot_token: "unused".into(),
             moderator_mention_role_id: Some(7),
             role_map: vec![
                 (NonZeroU64::new(8).unwrap(), "admin".into()),
                 (NonZeroU64::new(9).unwrap(), "referee".into()),
                 (NonZeroU64::new(9).unwrap(), "scorekeeper".into()),
             ],
-            dashboard_channel_id: None,
-            general_chat_channel_id: None,
-            admin_notification_channel_id: None,
-            event_log_channel_id: None,
-            mention_on_admin: false,
+            ..Default::default()
         };
         let roles = roles.iter().map(|id| RoleId::new(*id)).collect::<Vec<_>>();
         let actor = CommandActor::from_discord(UserId::new(1), "Player".into(), &roles, &config);

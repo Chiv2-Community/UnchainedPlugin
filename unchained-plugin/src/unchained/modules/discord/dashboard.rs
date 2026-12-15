@@ -2,21 +2,19 @@ use crate::unchained::events::bus::Subscriber;
 use crate::unchained::events::models::GameEvent;
 #[cfg(feature = "server_registration")]
 use crate::unchained::features::server_browser::server_metadata::ServerStatus;
-use crate::unchained::features::discord::{outbound::DiscordOutbox, SharedDiscordConfig};
+use crate::unchained::features::discord::outbound::DiscordOutbox;
+use std::sync::Arc;
 use async_trait::async_trait;
 use std::time::{Duration, Instant};
 
 pub struct DashboardSubscriber {
-    // Current State
     player_count: u32,
     max_players: u32,
     current_map: String,
     server_name: String,
     last_update: Instant,
 
-    // Discord Reference
-    outbox: DiscordOutbox,
-    discord_config: SharedDiscordConfig,
+    outbox: Arc<DiscordOutbox>,
     needs_refresh: bool,
 
     #[cfg(feature = "server_registration")]
@@ -24,7 +22,7 @@ pub struct DashboardSubscriber {
 }
 
 impl DashboardSubscriber {
-    pub fn new(outbox: DiscordOutbox, discord_config: SharedDiscordConfig) -> Self {
+    pub fn new(outbox: Arc<DiscordOutbox>) -> Self {
         Self {
             player_count: 0,
             max_players: 0,
@@ -32,7 +30,6 @@ impl DashboardSubscriber {
             server_name: "Unchained Server".to_string(),
             last_update: Instant::now(),
             outbox,
-            discord_config,
             needs_refresh: true,
             #[cfg(feature = "server_registration")]
             status: None,
@@ -79,10 +76,6 @@ impl DashboardSubscriber {
 
 #[async_trait]
 impl Subscriber<GameEvent> for DashboardSubscriber {
-    fn identifier(&self) -> &'static str {
-        "DashboardSubscriber"
-    }
-
     async fn on_event(&mut self, event: &GameEvent) {
         match event {
             GameEvent::JoinEvent(_) => {
@@ -115,8 +108,7 @@ impl Subscriber<GameEvent> for DashboardSubscriber {
             return;
         }
 
-        self.outbox
-            .dashboard(self.discord_config.dashboard_channel_id, self.build_embed());
+        self.outbox.dashboard(self.build_embed());
 
         self.last_update = Instant::now();
         self.needs_refresh = false;

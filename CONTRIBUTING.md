@@ -440,7 +440,7 @@ Implement `Subscriber<T>` to consume events or periodic ticks.
 - Add a module under `unchained-plugin/src/unchained/modules/` and declare it in `mod.rs`.
 - Use `GameEvent` for gameplay events or
   `crate::unchained::events::broadcast::BroadcastMessage` for outgoing messages.
-- Give each subscriber a unique `identifier`.
+- Subscriber IDs default to the type name. Override `identifier` for multiple instances on one bus.
 - Implement `on_event` for events or `on_tick` for periodic work. Only the gameplay bus ticks.
 - Subscribe to the matching bus in `unchained-plugin/src/unchained/features/events.rs::initialize_subscribers`.
 - `subscribe` logs duplicate identifiers and returns `false`. Start dependent work only after successful registration.
@@ -455,10 +455,6 @@ pub struct MapLogSubscriber;
 
 #[async_trait]
 impl Subscriber<GameEvent> for MapLogSubscriber {
-    fn identifier(&self) -> &'static str {
-        "MapLogSubscriber"
-    }
-
     async fn on_event(&mut self, event: &GameEvent) {
         if let GameEvent::MapChangeEvent(change) = event {
             sinfo!("Map changed to {}", change.new_map_name);

@@ -27,10 +27,6 @@ impl KillstreakSubscriber {
 
 #[async_trait]
 impl Subscriber<GameEvent> for KillstreakSubscriber {
-    fn identifier(&self) -> &'static str {
-        "KillstreakSubscriber"
-    }
-
     async fn on_event(&mut self, event: &GameEvent) {
         if let GameEvent::KillEvent(kill) = event {
             // 1. Reset the victim's streak

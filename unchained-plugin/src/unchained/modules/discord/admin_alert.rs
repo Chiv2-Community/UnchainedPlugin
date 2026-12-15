@@ -1,5 +1,6 @@
 use crate::unchained::events::bus::{EventPublisher, Subscriber};
-use crate::unchained::features::discord::{outbound::DiscordOutbox, SharedDiscordConfig};
+use crate::unchained::features::discord::outbound::DiscordOutbox;
+use std::sync::Arc;
 use async_trait::async_trait;
 use clap::Parser;
 use serenity::all::{CreateAllowedMentions, CreateMessage, RoleId};
@@ -10,54 +11,29 @@ use crate::unchained::events::models::{AdminAlert, CommandRequest, GameEvent};
 
 #[derive(Clone)]
 pub struct AdminAlertModule {
-    outbox: DiscordOutbox,
-    discord_config: SharedDiscordConfig,
-    game_event_publisher: EventPublisher<GameEvent>,
-}
-
-impl AdminAlertModule {
-    pub fn new(
-        outbox: DiscordOutbox,
-        discord_config: SharedDiscordConfig,
-        game_event_publisher: &EventPublisher<GameEvent>,
-    ) -> Self {
-        Self {
-            outbox,
-            discord_config,
-            game_event_publisher: game_event_publisher.clone(),
-        }
-    }
+    pub outbox: Arc<DiscordOutbox>,
+    pub mention: Option<RoleId>,
+    pub events: EventPublisher<GameEvent>,
 }
 
 #[async_trait]
 impl Subscriber<GameEvent> for AdminAlertModule {
-    fn identifier(&self) -> &'static str {
-        "AdminAlertSubscriber"
-    }
-
     async fn on_event(&mut self, event: &GameEvent) {
         if let GameEvent::AdminAlertEvent(alert) = event {
-            let config = self.discord_config;
             let mut msg = CreateMessage::new().embed(
                 CreateEmbed::new()
-                    .title("🚨 Admin Alert".to_string())
+                    .title("🚨 Admin Alert")
                     .description(format!(
                         "`{}` reports: *\"{}\"*",
                         alert.reporter, alert.reason
                     )),
             );
 
-            if config.mention_on_admin {
-                if let Some(role_id) = config.moderator_mention_role_id.map(RoleId::new) {
-                    msg = msg
-                        .allowed_mentions(CreateAllowedMentions::default().roles(vec![role_id]))
-                        .content(format!("<@&{}> ", role_id));
-                } else {
-                    swarn!("Cannot mention moderators: --discord-moderator-mention-role-id is not set.");
-                }
+            if let Some(role) = self.mention {
+                msg = msg.allowed_mentions(CreateAllowedMentions::new().roles([role]))
+                    .content(format!("<@&{role}> "));
             }
-
-            self.outbox.send(config.admin_notification_channel_id, msg);
+            self.outbox.send(msg);
         }
     }
 }
@@ -72,7 +48,7 @@ pub struct AdminAlertArgs {
 #[async_trait]
 impl Command<AdminAlertArgs> for AdminAlertModule {
     async fn execute(&self, args: AdminAlertArgs, command: &CommandRequest) -> Result<(), String> {
-        self.game_event_publisher
+        self.events
             .publish(GameEvent::AdminAlertEvent(AdminAlert {
                 reporter: command.actor.display_name.clone(),
                 reason: args.message.join(" "),

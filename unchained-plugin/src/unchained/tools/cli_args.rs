@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 use std::num::NonZeroU64;
-use censor::Censor;
 use clap::{CommandFactory, Parser};
-use serde::Serialize;
 
 pub type IniMap = HashMap<String, HashMap<String, HashMap<String, String>>>;
 
@@ -15,24 +13,9 @@ fn parse_discord_role(value: &str) -> Result<(NonZeroU64, String), &'static str>
     Ok((id, role.to_owned()))
 }
 
-#[derive(clap::ValueEnum, Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CensorArg {
-    None,
-    Standard,
-    Sex,
-    Zealous
-}
-
 #[derive(Parser)]
 #[command(name = "Chivalry 2 Unchained", author = "Unchained Team", version, about, long_about = None)]
-// FIXME: possible to skip unhandled args?
 pub struct CLIArgs {
-    // #[arg()]
-    // positional_args: Vec<String>,
-    // #[arg()]
-    // game_id: String,
-
     #[arg(long = "server-mods", value_delimiter = ',', required = false)]
     pub server_mods: Option<Vec<String>>,
 
@@ -41,34 +24,32 @@ pub struct CLIArgs {
 
     #[arg(long = "unchained")]
     pub is_unchained: bool,
-    //
+
     #[arg(long = "rcon")]
     pub rcon_port: Option<u16>,
-    // //
+
     #[arg(long = "desync-patch")]
     pub apply_desync_patch: bool,
-    // //
-    
+
     #[cfg(feature="move-autonomous-desync")]
     #[arg(long = "tick-actor-patch")]
     pub tick_actor_patch: bool,
 
-    //
     #[arg(long = "nullrhi")]
     pub is_headless: bool,
-    //
+
     #[arg(long = "next-map-name")]
     pub next_map: Option<String>,
-    //
+
     #[arg(long = "launched-profile")]
     pub launched_profile: Option<String>,
-    //
+
     #[arg(long = "unchained-profile-location")]
     pub unchained_profile_location: Option<String>,
-    //
+
     #[arg(long = "playable-listen")]
     pub playable_listen: bool,
-    //
+
     /// Register the server with the server browser backend (servers only).
     #[arg(long = "register")]
     pub register: bool,
@@ -105,10 +86,10 @@ pub struct CLIArgs {
     /// normal source-address selection.
     #[arg(long = "use-ipv6")]
     pub use_ipv6: bool,
-    // //
+
     #[arg(long = "server-password")]
     pub server_password: Option<String>,
-    // s
+
     #[arg(long = "platform")]
     pub platform: Option<String>,
 
@@ -170,7 +151,6 @@ pub struct CLIArgs {
     #[arg(long, value_name = "DISCORD_ROLE_ID:GAME_ROLE", value_parser = parse_discord_role)]
     pub discord_role_map: Vec<(NonZeroU64, String)>,
 
-    // #[cfg(feature="discord_integration_old")]
     #[arg(long = "discord-bot-token")]
     pub discord_bot_token: Option<String>,
 
@@ -178,51 +158,14 @@ pub struct CLIArgs {
           num_args = 0..=1, default_value = "true", default_missing_value = "true")]
     pub discord_mention_admins: bool,
 
-    //TODO: Reimplement
-    #[arg(long = "censor-mode", default_value = "none")]
-    pub censor_mode: CensorArg,
-
     #[arg(long = "motd")]
     pub motd: Option<String>,
 
-    // UNHANDLED START
-    // #[arg(long = "AUTH_LOGIN")]
-    // auth_login: Option<String>,
-    // #[arg(long = "AUTH_PASSWORD")]
-    // auth_password: Option<String>,
-    // #[arg(long = "AUTH_TYPE")]
-    // auth_type: Option<String>,
-    // #[arg(long = "epicapp")]
-    // epicapp: Option<String>,
-    // #[arg(long = "epicenv")]
-    // epicenv: Option<String>,
-    // #[arg(long = "EpicPortal")]
-    // epic_portal: bool,
-    // #[arg(long = "epicusername")]
-    // epicusername: Option<String>,
-    // #[arg(long = "epicuserid")]
-    // epicuserid: Option<String>,
-    // #[arg(long = "epiclocale")]
-    // epiclocale: Option<String>,
-    // #[arg(long = "epicsandboxid")]
-    // epicsandboxid: Option<String>,
-    // UNHANDLED END
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub extra_args: Vec<String>,
 }
 
 // Keep redaction on the type so every Debug caller gets the same protection.
-impl From<CensorArg> for Censor {
-    fn from(arg: CensorArg) -> Self {
-        match arg {
-            CensorArg::None => Censor::Custom(Default::default()),
-            CensorArg::Standard => Censor::Standard,
-            CensorArg::Sex => Censor::Sex,
-            CensorArg::Zealous => Censor::Zealous,
-        }
-    }
-}
-
 impl std::fmt::Debug for CLIArgs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // No `..`: new fields must receive an explicit logging decision.
@@ -236,7 +179,7 @@ impl std::fmt::Debug for CLIArgs {
             game_server_ping_port, game_server_query_port, game_port, mod_map_batch, mod_asset_registry_only,
             discord_admin_channel_id, discord_general_channel_id, discord_dashboard_channel_id,
             discord_event_log_channel_id, discord_moderator_mention_role_id, discord_role_map, discord_bot_token,
-            discord_mention_admins, censor_mode, motd, extra_args, local_ip_explicit, use_ipv6,
+            discord_mention_admins, motd, extra_args, local_ip_explicit, use_ipv6,
         } = self;
         let mut debug = f.debug_struct("CLIArgs");
         debug
@@ -283,7 +226,6 @@ impl std::fmt::Debug for CLIArgs {
             .field("discord_role_map", discord_role_map)
             .field("discord_bot_token", &discord_bot_token.as_ref().map(|_| "[REDACTED]"))
             .field("discord_mention_admins", discord_mention_admins)
-            .field("censor_mode", censor_mode)
             .field("motd", motd)
             .field("extra_args", &format_args!("[REDACTED; {} arguments]", extra_args.len()))
             .finish()
@@ -311,7 +253,6 @@ impl CLIArgs {
         map
     }
 
-    // #[cfg(feature="discord_integration_old")]
     pub fn discord_enabled(&self) -> bool {
         self.is_server() && self.discord_bot_token.is_some()
     }
@@ -441,18 +382,6 @@ mod tests {
         assert_eq!(args.server_browser_backend, "http://127.0.0.1:12345");
     }
     use super::*;
-
-    #[test_case::test_case(vec!["app"], Censor::Custom(Default::default()); "default_censor_disabled")]
-    #[test_case::test_case(vec!["app", "--censor-mode", "none"], Censor::Custom(Default::default()); "censor_disabled")]
-    #[test_case::test_case(vec!["app", "--censor-mode", "standard"], Censor::Standard; "standard_censor")]
-    #[test_case::test_case(vec!["app", "--censor-mode", "sex"], Censor::Sex; "sex_censor")]
-    #[test_case::test_case(vec!["app", "--censor-mode", "zealous"], Censor::Zealous; "zealous_censor")]
-    fn censor_configuration(args: Vec<&str>, expected: Censor) {
-        let cli = CLIArgs::try_parse_from(args).unwrap();
-        assert_eq!(Censor::from(cli.censor_mode), expected);
-        let converted: Censor = cli.censor_mode.into();
-        assert_eq!(converted, expected);
-    }
 
     #[test_case::test_case(false, None, false; "client_without_motd")]
     #[test_case::test_case(false, Some("Welcome"), false; "client_with_motd")]
