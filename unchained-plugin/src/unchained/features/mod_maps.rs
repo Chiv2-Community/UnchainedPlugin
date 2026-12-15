@@ -8,8 +8,7 @@
 //! during registration. Paks that ship a `ModAssetRegistry.bin` are merged
 //! natively instead.
 //!
-//! Only `register_filtered_assets_sync` and what it calls touch the engine, and
-//! must run on the game thread.
+//! Registry calls and marker loading must run on the game thread.
 //!
 //! NOTE: the `repak` crate is pulled from https://github.com/trumank/repak —
 //! the crates.io crate of that name is an unrelated name-squatter.
@@ -23,7 +22,7 @@ use std::time::Instant;
 use aes::cipher::KeyInit;
 use anyhow::{Context, Result};
 use itertools::Itertools;
-use unchained_sdk::Chivalry2::Engine::{EFindName, FAssetData, FName, IAssetRegistry, TArray, UClass, UObject};
+use unchained_sdk::Chivalry2::Engine::{EFindName, FAssetData, FName, FString, IAssetRegistry, TArray, UClass, UObject};
 
 static AUTO_ALL_ASSETS_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -114,14 +113,8 @@ fn decode_aes_key(key: &str) -> Result<aes::Aes256> {
     aes::Aes256::new_from_slice(&bytes).context("AES key must decode to 32 bytes")
 }
 
-/// Splits package file paths into registration batches of `chunk_size` files
-/// (`--mod-map-batch`, default 128), one engine call each. Pure logic.
-pub fn registration_batches(file_paths: &[String], chunk_size: usize) -> Vec<Vec<String>> {
-    batches(file_paths, chunk_size).map(<[String]>::to_vec).collect()
-}
-
-fn batches<T>(assets: &[T], chunk_size: usize) -> std::slice::Chunks<'_, T> {
-    // `chunks` panics on 0 (`--mod-map-batch 0`); treat it as 1.
+/// One engine call per batch. Treat `--mod-map-batch 0` as one file per call.
+pub fn registration_batches<T>(assets: &[T], chunk_size: usize) -> std::slice::Chunks<'_, T> {
     assets.chunks(chunk_size.max(1))
 }
 
@@ -428,13 +421,7 @@ fn log_registered_markers() {
     sdebug!("[markers] Asset Registry holds {counts}");
 }
 
-/// Synchronous, game-thread registration of just the main-menu assets: every
-/// map plus every package containing a DA_ModMarker / DA_MapInfo instance. This
-/// is the production init path — far cheaper than the all-assets benchmark
-/// (dozens of packages vs thousands). All batches run back-to-back on the game
-/// thread inside the loading screen.
-///
-/// MUST run on the game thread (it drives `ScanPathsAndFilesSynchronous`).
+/// Merge registries, then register maps and markers from remaining paks on the game thread.
 pub fn register_filtered_assets_sync() {
     let started = Instant::now();
 
@@ -458,36 +445,25 @@ pub fn register_filtered_assets_sync() {
         sdebug!("[modregistry] merged {} registry pak(s); no registry-less paks require legacy discovery", registry_merged);
         return;
     }
-    let source = MapSource::PakFiles(legacy_paks);
-
-    // Gathering + marker detection (pure Rust, no engine calls), parallel.
     let marker_started = Instant::now();
-    let scan = match scan_filtered_assets(source, None) {
+    let scan = match scan_filtered_assets(MapSource::PakFiles(legacy_paks), None) {
         Ok(scan) => scan,
-        Err(e) => {
-            serror!("Synchronous filtered scan failed: {}", e);
-            return;
-        }
+        Err(error) => return serror!("Synchronous filtered scan failed: {error}"),
     };
     let marker_elapsed = marker_started.elapsed();
 
-    // Registration step — every batch back-to-back on the game thread.
     let ar_started = Instant::now();
-    let chunk = crate::cli_args().mod_map_batch;
-    for (i, batch) in batches(&scan.assets, chunk).enumerate() {
-        let outcome = unsafe {
-            use unchained_sdk::Chivalry2::Engine::FString;
-            IAssetRegistry::asset_registry_interface().map(|registry| {
-                let mut files = TArray::<FString>::default();
-                for asset in batch {
-                    files.push(FString::from(asset.file_path.as_str()));
-                }
-                registry.ScanFilesSynchronous(&files, false);
-            })
+    if !scan.assets.is_empty() {
+        let registry = match unsafe { IAssetRegistry::asset_registry_interface() } {
+            Ok(registry) => registry,
+            Err(error) => return serror!("Cannot register mod assets: {error}"),
         };
-        if let Err(e) = outcome {
-            serror!("Synchronous filtered batch {} failed: {}", i, e);
-            return;
+        for batch in registration_batches(&scan.assets, crate::cli_args().mod_map_batch) {
+            let mut files = TArray::with_capacity(batch.len());
+            for asset in batch {
+                files.push(FString::from(asset.file_path.as_str()));
+            }
+            unsafe { registry.ScanFilesSynchronous(&files, false) };
         }
     }
     let ar_elapsed = ar_started.elapsed();
@@ -703,54 +679,18 @@ mod tests {
         assert_eq!(failed, [broken]);
     }
 
-    #[test]
-    fn registration_batches_treat_zero_chunk_size_as_one() {
-        let files = vec!["a".to_string(), "b".to_string()];
-        assert_eq!(registration_batches(&files, 0), vec![vec!["a".to_string()], vec!["b".to_string()]]);
-        assert!(registration_batches(&[], 0).is_empty());
-    }
-
-    #[test]
-    fn registration_batches_chunk_and_preserve_order() {
-        let files: Vec<String> = (0..35)
-            .map(|i| format!("/Game/Mods/TestMod/Maps/Map{i}.umap"))
-            .collect();
-        let batches = registration_batches(&files, 16);
-        assert_eq!(batches.len(), 3);
-        assert_eq!(batches[0].len(), 16);
-        assert_eq!(batches[1].len(), 16);
-        assert_eq!(batches[2].len(), 3);
-        let flattened: Vec<String> = batches.concat();
-        assert_eq!(flattened, files, "batches must preserve order and content");
-    }
-
-    #[test]
-    fn exact_chunk_boundaries_do_not_spill() {
-        let files: Vec<String> = (0..16)
-            .map(|i| format!("/Game/Mods/M{i}.umap"))
-            .collect();
-        let batches = registration_batches(&files, 16);
-        assert_eq!(batches.len(), 1);
-        assert_eq!(batches[0].len(), 16);
-
-        let empty: Vec<String> = Vec::new();
-        assert!(registration_batches(&empty, 16).is_empty());
-    }
-
-    #[test]
-    fn custom_chunk_size_is_honored() {
-        let files: Vec<String> = (0..10)
-            .map(|i| format!("/Game/Mods/M{i}.umap"))
-            .collect();
-        let batches = registration_batches(&files, 4);
-        assert_eq!(
-            batches.iter().map(|b| b.len()).collect::<Vec<_>>(),
-            vec![4, 4, 2]
-        );
-        // A chunk larger than the total yields a single batch.
-        let large = registration_batches(&files, 100);
-        assert_eq!(large.len(), 1);
-        assert_eq!(large[0].len(), 10);
+    #[test_case::test_case(0, 0, &[]; "empty_zero_size")]
+    #[test_case::test_case(0, 16, &[]; "empty")]
+    #[test_case::test_case(2, 0, &[1, 1]; "zero_means_one")]
+    #[test_case::test_case(35, 16, &[16, 16, 3]; "partial_tail")]
+    #[test_case::test_case(16, 16, &[16]; "exact_boundary")]
+    #[test_case::test_case(10, 4, &[4, 4, 2]; "custom_size")]
+    #[test_case::test_case(10, 100, &[10]; "oversized")]
+    fn registration_batches_preserve_order(count: usize, size: usize, expected: &[usize]) {
+        let files = (0..count).collect_vec();
+        let batches = registration_batches(&files, size);
+        assert!(batches.clone().map(<[_]>::len).eq(expected.iter().copied()));
+        assert!(batches.flatten().eq(&files));
     }
 
     #[test]

@@ -36,9 +36,10 @@ impl Command<ListModMapsArgs> for ListModMapsCommand {
             let mut maps = Vec::new();
             let mut others = Vec::new();
             let mut omitted = 0usize;
+            let world = FName::with_type("World", EFindName::Find);
             for asset in assets.as_slice() {
                 if asset.ObjectPath.comparison_index.value == 0 { continue; }
-                if asset.AssetClass.to_string() == "World" {
+                if asset.AssetClass == world {
                     maps.push(asset.ObjectPath.to_string());
                 } else if others.len() < SAMPLE {
                     others.push(asset.ObjectPath.to_string());
