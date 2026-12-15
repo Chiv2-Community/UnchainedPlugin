@@ -1,11 +1,9 @@
 //! Native source: <https://github.com/Chiv2-Community/ArgonSDK/blob/main/Source/TBL/Public/EChatType.h>.
 
-#![allow(non_snake_case)]
-use unchained_sdk::Chivalry2::Engine::*;
-use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
+use unchained_sdk::Chivalry2::Engine::{AsUObject, InvariantText, UObjectType, UWorld};
+use unchained_sdk::Chivalry2::TBL::{ATBLGameState, ATBLPlayerController, ATBLPlayerState, EChatType::EChatType, UTBLSystemLibrary};
 use tokio_util::sync::CancellationToken;
 use crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread;
-use unchained_sdk::Chivalry2::TBL::{ATBLGameState, ATBLPlayerController, ATBLPlayerState};
 
 /// On the game thread, check that the owner still points back to this player.
 pub(super) unsafe fn player_controller(player: &ATBLPlayerState) -> Option<*mut ATBLPlayerController> {
@@ -32,7 +30,6 @@ pub(crate) fn send_player_message(player_id: u64, message: String) {
 
 /// The caller must have a live world on the game thread.
 pub(super) unsafe fn broadcast_on_game_thread(world: *mut UWorld, message: &str, channel: EChatType) -> bool {
-    use unchained_sdk::Chivalry2::TBL::UTBLSystemLibrary;
     let game_mode = UTBLSystemLibrary::GetTBLGameMode(world.as_uobject());
     if game_mode.is_null() { return false; }
     let text = InvariantText::new(message);
@@ -40,29 +37,19 @@ pub(super) unsafe fn broadcast_on_game_thread(world: *mut UWorld, message: &str,
     true
 }
 
-pub(crate) type UWorldAccessor = fn() -> Option<*mut UWorld>;
-
 pub fn send_ingame_message(message: String, chat_type: Option<EChatType>) {
-    send_ingame_message_with_world(message, chat_type, || crate::globals().world(), None);
+    queue_broadcast(message, chat_type.unwrap_or(EChatType::AllSay), None);
 }
 
-pub(crate) fn send_ingame_message_with_world(
-    message: String,
-    chat_type: Option<EChatType>,
-    world_accessor: UWorldAccessor,
+pub(super) fn queue_broadcast(
+    message: impl AsRef<str> + Send + 'static,
+    channel: EChatType,
     cancellation: Option<CancellationToken>,
 ) {
     // Cancellation, world resolution and native work must share one game-thread job.
     run_on_game_thread(move || {
-        if cancellation
-            .as_ref()
-            .is_some_and(CancellationToken::is_cancelled)
-        {
-            return;
-        }
-        let Some(world) = world_accessor().filter(|world| !world.is_null()) else {
-            return;
-        };
-        unsafe { broadcast_on_game_thread(world, &message, chat_type.unwrap_or(EChatType::AllSay)); }
+        if cancellation.as_ref().is_some_and(CancellationToken::is_cancelled) { return; }
+        let Some(world) = crate::globals().world() else { return };
+        unsafe { broadcast_on_game_thread(world, message.as_ref(), channel); }
     });
 }
