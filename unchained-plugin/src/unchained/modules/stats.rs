@@ -180,6 +180,8 @@ mod tests {
             victim: CombatActor::new("Bot".into(), true),
             other_killers: vec![],
             kill_reason: "Damage",
+            random_seed: 0,
+            dead_character_id: 0,
             attach_to_projectile: false,
             damage: DamageSource { amount: 50.0, source: "Test".into(), attack_type: "Damage" },
         })

@@ -444,8 +444,8 @@ impl ModManager {
     pub fn list_mods(&self) -> Result<(), String> {
         if self.registry.lock().unwrap().is_empty() {
             self.scan_asset_registry();
-        } else {
-            self.scan_active_mod_actors()?;
+        } else if let Err(error) = self.scan_active_mod_actors() {
+            swarn!("Cannot refresh active mods: {error}. Showing cached mod status.");
         }
         let registry = self.registry.lock().unwrap();
         let active = self.active_paths.lock().unwrap();

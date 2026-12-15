@@ -9,6 +9,7 @@ struct GameCommand {
     input: Inputs,
     rpc: Option<LitBool>,
     role: Option<LitStr>,
+    discord_role: Option<LitStr>,
     #[darling(flatten)]
     clap: ClapOptions,
 }
@@ -44,6 +45,10 @@ pub fn game_command(args: proc_macro::TokenStream, item: proc_macro::TokenStream
 fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> {
     let mut item: ItemStruct = syn::parse2(item)?;
     let command = GameCommand::from_list(&NestedMeta::parse_meta_list(args)?)?;
+    let discord_role = match command.discord_role {
+        Some(role) => quote!(Some(#role)),
+        None => quote!(None),
+    };
     let rpc_role = match command.role {
         Some(role) => quote!(Some(crate::unchained::commands::RpcRole::Required(#role))),
         None if command.rpc.is_some_and(|flag| flag.value) => {
@@ -81,6 +86,7 @@ fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> 
                 command_type: ::std::any::TypeId::of::<#args>(),
                 sources: #sources,
                 rpc: #rpc_role,
+                discord_role: #discord_role,
             };
         }
         ::inventory::submit! {
@@ -91,10 +97,20 @@ fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> 
 
 impl GameCommand {
     fn validate(self) -> darling::Result<Self> {
+        if let Some(role) = &self.discord_role {
+            if self.role.is_some() || self.rpc.as_ref().is_some_and(|flag| flag.value) {
+                return Err(Error::custom("discord_role is only for local commands").with_span(role));
+            }
+            if !self.input.discord.is_present() && !self.input.any.is_present() {
+                return Err(Error::custom("discord_role requires Discord input").with_span(role));
+            }
+        }
         if let Some(role) = &self.role {
             if self.rpc.as_ref().is_some_and(|flag| !flag.value) {
-                return Err(Error::custom("Role-based command restrictions are only valid for RPCs").with_span(role));
+                return Err(Error::custom("role requires RPC").with_span(role));
             }
+        }
+        if let Some(role) = self.role.as_ref().or(self.discord_role.as_ref()) {
             let name = role.value();
             if name.trim().is_empty() || name.contains('\0') {
                 return Err(Error::custom("expected a nonempty role without NUL characters").with_span(role));
@@ -130,6 +146,10 @@ mod tests {
     #[test_case(quote!(input(any), rpc = false, role = "admin"); "local role")]
     #[test_case(quote!(input(any), role = "  "); "blank role")]
     #[test_case(quote!(input(any), role = "admin\0"); "nul in role")]
+    #[test_case(quote!(input(console), discord_role = "admin"); "missing Discord source")]
+    #[test_case(quote!(input(any), discord_role = " "); "blank Discord role")]
+    #[test_case(quote!(input(any), discord_role = "admin", rpc = true); "Discord role on RPC")]
+    #[test_case(quote!(input(any), discord_role = "admin", role = "other"); "conflicting roles")]
     fn rejects_invalid_declaration(args: TokenStream) {
         let items = NestedMeta::parse_meta_list(args).unwrap();
         assert!(GameCommand::from_list(&items).is_err());

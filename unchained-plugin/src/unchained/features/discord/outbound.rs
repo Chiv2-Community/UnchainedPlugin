@@ -371,6 +371,35 @@ mod tests {
     use super::*;
     use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
 
+    #[tokio::test]
+    async fn denied_map_query_replies_only_in_the_originating_channel() {
+        use crate::unchained::events::broadcast_message::discord::DiscordChat;
+        use crate::unchained::events::bus::{EventPublisher, Subscriber};
+        use crate::unchained::events::models::{ActorIdentity, CommandSource};
+        use crate::unchained::modules::{command::CommandSubscriber, mod_list_maps::ListModMapsCommand};
+        use crate::unchained::test_utils::{mock_actor, mock_command_request};
+
+        let (publisher, mut events) = EventPublisher::channel();
+        let (broadcast, mut public) = EventPublisher::channel();
+        let (general, mut general_rx) = channel();
+        let (admin, mut admin_rx) = channel();
+        let mut commands = CommandSubscriber::new(&broadcast, &publisher);
+        commands.set_discord_channels([(1, DiscordChat(general)), (2, DiscordChat(admin))].into());
+        commands.register(ListModMapsCommand);
+        let mut req = mock_command_request(mock_actor("Member"), "listmodmaps", vec![]);
+        req.source = CommandSource::Discord;
+        req.actor.identity = ActorIdentity::DiscordUser { user_id: 3, channel_id: 2, roles: vec![] };
+        commands.on_event(&GameEvent::CommandRequestEvent(req)).await;
+        let rejection = events.try_recv().unwrap();
+        assert!(matches!(rejection, GameEvent::CommandRejectedEvent(_)));
+        commands.on_event(&rejection).await;
+        let reply = serde_json::to_value(admin_rx.messages.try_recv().unwrap().value).unwrap();
+        assert!(reply.to_string().contains("Discord access requires the admin role"));
+        assert!(general_rx.messages.try_recv().is_err());
+        assert!(public.try_recv().is_err());
+        assert!(events.try_recv().is_err());
+    }
+
     fn event(name: impl Into<String>) -> GameEvent {
         GameEvent::JoinEvent(name.into())
     }
@@ -870,7 +899,7 @@ mod tests {
         let mut dashboard = DashboardSubscriber::new(outbox.clone());
         let mut logs = EventLogSubscriber(outbox.clone());
         let mut commands = CommandSubscriber::new(&broadcast, &publisher);
-        commands.set_discord_connection(relay.clone());
+        commands.set_discord_channels([(2, relay.clone())].into());
         commands.register(crate::unchained::modules::say::SayCommand::new(&broadcast));
         let mut help = crate::unchained::test_utils::mock_command_request(
             crate::unchained::test_utils::mock_actor("Admin"),
@@ -878,6 +907,9 @@ mod tests {
             vec![],
         );
         help.source = CommandSource::Discord;
+        help.actor.identity = crate::unchained::events::models::ActorIdentity::DiscordUser {
+            user_id: 1, channel_id: 2, roles: vec![],
+        };
         tokio::time::timeout(Duration::from_secs(1), async {
             relay.on_event(&GameEvent::GameChatMessageEvent(GameChatMessage {
                 chat_source: ChatSource::Discord,
