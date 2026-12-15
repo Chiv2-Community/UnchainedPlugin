@@ -33,6 +33,18 @@ pub enum RpcRole {
 
 inventory::collect!(CommandDeclaration);
 
+pub trait CommandArgs: Parser + Send + Sync + 'static {
+    const DECLARATION: CommandDeclaration;
+}
+
+pub type CommandResult = Result<(), String>;
+
+#[derive(Debug)]
+pub enum CommandError {
+    Rejected(String),
+    Failed(String),
+}
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct CommandSources {
     pub console: bool,
@@ -100,38 +112,35 @@ pub(crate) fn usage(prefix: &str, cmd: &clap::Command) -> String {
 }
 
 #[async_trait]
-pub trait Command<Args: Parser + Send + Sync>: Send + Sync {
+pub trait Command<Args: CommandArgs>: Send + Sync {
     const GROUP: &'static str = "General";
-    async fn execute(&self, args: Args, command: &CommandRequest);
+    async fn execute(&self, args: Args, command: &CommandRequest) -> CommandResult;
     async fn on_tick(&self) {}
 }
 
 #[async_trait]
 pub trait ErasedCommand: Send + Sync {
     fn group(&self) -> &'static str;
-    fn sources(&self) -> CommandSources;
-    fn declaration(&self) -> Option<&'static CommandDeclaration>;
+    fn declaration(&self) -> &'static CommandDeclaration;
+    fn sources(&self) -> CommandSources { self.declaration().sources }
     fn help(&self, show_emojis: bool, show_key: bool) -> String;
-    async fn execute(&self, command: &CommandRequest) -> Result<(), String>;
+    async fn execute(&self, command: &CommandRequest) -> Result<(), CommandError>;
     async fn on_tick(&self);
 }
 
 pub struct CommandHandler<T, Args> {
     command: T,
-    declaration: Option<&'static CommandDeclaration>,
     _phantom: PhantomData<Args>,
 }
 
 impl<T, Args> CommandHandler<T, Args>
 where
     T: Command<Args>,
-    Args: Parser + Send + Sync + 'static,
+    Args: CommandArgs,
 {
     pub fn new(command: T) -> Self {
         Self {
             command,
-            declaration: inventory::iter::<CommandDeclaration>.into_iter()
-                .find(|d| (d.args)() == std::any::TypeId::of::<Args>()),
             _phantom: PhantomData,
         }
     }
@@ -141,24 +150,20 @@ where
 impl<T, Args> ErasedCommand for CommandHandler<T, Args>
 where
     T: Command<Args>,
-    Args: Parser + Send + Sync,
+    Args: CommandArgs,
 {
     fn group(&self) -> &'static str {
         T::GROUP
     }
 
-    fn declaration(&self) -> Option<&'static CommandDeclaration> {
-        self.declaration
-    }
-
-    fn sources(&self) -> CommandSources {
-        self.declaration.map_or(CommandSources::ALL, |d| d.sources)
+    fn declaration(&self) -> &'static CommandDeclaration {
+        &Args::DECLARATION
     }
 
     fn help(&self, show_emojis: bool, show_key: bool) -> String {
         let source_tag = if show_key { self.sources().tag(show_emojis) } else { String::new() };
 
-        let role = match self.declaration.and_then(|d| d.rpc.as_ref()) {
+        let role = match &self.declaration().rpc {
             Some(RpcRole::Required(role)) => format!("[{role}]"),
             Some(RpcRole::Inherit) => "[native role]".into(),
             None => String::new(),
@@ -168,11 +173,10 @@ where
         format!("`{}` - {source_tag}{role} *{description}*", usage("!", &cmd))
     }
 
-    async fn execute(&self, command: &CommandRequest) -> Result<(), String> {
+    async fn execute(&self, command: &CommandRequest) -> Result<(), CommandError> {
         let args = std::iter::once(&command.name).chain(&command.args);
-        let parsed = Args::try_parse_from(args).map_err(|error| error.to_string())?;
-        self.command.execute(parsed, command).await;
-        Ok(())
+        let parsed = Args::try_parse_from(args).map_err(|error| CommandError::Rejected(error.to_string()))?;
+        self.command.execute(parsed, command).await.map_err(CommandError::Failed)
     }
 
     async fn on_tick(&self) {

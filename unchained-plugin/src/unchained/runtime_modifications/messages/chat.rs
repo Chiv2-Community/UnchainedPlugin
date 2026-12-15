@@ -28,7 +28,7 @@ pub(crate) unsafe fn client_receive_chat_detour(
     // Hosts capture once at BroadcastChat, not once per local recipient.
     if !has_authority() {
         if let Some(player) = unsafe { ATBLPlayerState::from_ptr(sender) } {
-            capture_chat(player, message, chat_type);
+            capture_chat(player, message, chat_type, false);
         }
     }
     unsafe {
@@ -47,7 +47,7 @@ pub(crate) unsafe fn broadcast_chat_detour(
     if let Some(player) =
         unsafe { AActor::from_ptr(sender).and_then(|actor| actor_player_state(actor)) }
     {
-        capture_chat(player, message, chat_type);
+        capture_chat(player, message, chat_type, crate::cli_args().is_server() && has_authority());
     }
     unsafe {
         this.BroadcastChat(sender, message, chat_type, override_color);
@@ -101,7 +101,7 @@ pub(crate) unsafe fn actor_player_state(sender: &AActor) -> Option<&ATBLPlayerSt
     }
 }
 
-pub(crate) fn capture_chat(player: &ATBLPlayerState, message: *const FString, chat_type: u32) {
+fn capture_chat(player: &ATBLPlayerState, message: *const FString, chat_type: u32, authoritative: bool) {
     let Some(message) = (unsafe { message.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
         return;
     };
@@ -115,7 +115,8 @@ pub(crate) fn capture_chat(player: &ATBLPlayerState, message: *const FString, ch
     let Ok(sender) = player.base.player_name_private.copy_to_string() else {
         return;
     };
-    let command = player_command_event(&sender, &message, chat_type);
+    let player_id = authoritative.then_some(player.base.player_id as u64);
+    let command = player_command_event(&sender, &message, chat_type, player_id);
     EVENT_SYSTEM
         .game_event_publisher
         .publish(GameEvent::GameChatMessageEvent(GameChatMessage {
@@ -131,7 +132,8 @@ pub(crate) fn capture_chat(player: &ATBLPlayerState, message: *const FString, ch
     }
 }
 
-fn player_command_event(sender: &str, message: &str, chat_type: EChatType) -> Option<GameEvent> {
+fn player_command_event(sender: &str, message: &str, chat_type: EChatType, player_id: Option<u64>) -> Option<GameEvent> {
+    let player_id = player_id?;
     if chat_type != EChatType::AllSay {
         return None;
     }
@@ -140,7 +142,7 @@ fn player_command_event(sender: &str, message: &str, chat_type: EChatType) -> Op
     let actor = CommandActor {
         display_name: sender.into(),
         identity: ActorIdentity::GamePlayer {
-            player_id: 0, // TODO
+            player_id,
             display_name: sender.into(),
         },
     };
@@ -188,13 +190,19 @@ mod tests {
     #[test]
     fn global_player_command_preserves_arguments() {
         let Some(GameEvent::CommandRequestEvent(command)) =
-            player_command_event("Player", "!vote kick\nreason", EChatType::AllSay)
+            player_command_event("Player", "!vote kick\nreason", EChatType::AllSay, Some(42))
         else {
             panic!("missing command event");
         };
         assert_eq!(command.name, "vote");
+        assert!(matches!(command.actor.identity, ActorIdentity::GamePlayer { player_id: 42, .. }));
         assert_eq!(command.args, ["kick", "reason"]);
         assert_eq!(command.raw_args, "kick\nreason");
+    }
+
+    #[test]
+    fn receiving_clients_never_dispatch_player_commands() {
+        assert!(player_command_event("Player", "!help", EChatType::AllSay, None).is_none());
     }
 
     #[test]
@@ -204,20 +212,20 @@ mod tests {
             .copied()
             .filter(|channel| *channel != EChatType::AllSay)
         {
-            assert!(player_command_event("Player", "!vote kick", channel).is_none());
+            assert!(player_command_event("Player", "!vote kick", channel, Some(42)).is_none());
         }
     }
 
     #[test_case::test_case("hello\nworld"; "ordinary_chat")]
     #[test_case::test_case("!"; "empty_command")]
     fn global_noncommands_are_ignored(message: &str) {
-        assert!(player_command_event("Player", message, EChatType::AllSay).is_none());
+        assert!(player_command_event("Player", message, EChatType::AllSay, Some(42)).is_none());
     }
 
     #[test]
     fn console_named_player_keeps_game_chat_identity() {
         let Some(GameEvent::CommandRequestEvent(command)) =
-            player_command_event("Console", "!cmd quit", EChatType::AllSay)
+            player_command_event("Console", "!cmd quit", EChatType::AllSay, Some(42))
         else {
             panic!("missing command event");
         };
