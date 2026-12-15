@@ -28,7 +28,7 @@ fn startup_local(raw: &str, travel_type: ETravelType) -> bool {
 #[unchained_macros_core::bind_func_detour(UEngine::SetClientTravel, || !cli_args().no_validate_players)]
 unsafe fn signed_client_travel(engine: *mut UEngine, world: *mut UWorld, url: *const TCHAR, travel_type: ETravelType) {
     let Some(raw) = (unsafe { TravelUrl::read_travel_url(url) }) else { return };
-    if !crate::RuntimeStartup::native_ready() {
+    if !crate::STARTUP.native_ready() {
         if startup_local(&raw, travel_type) {
             unsafe { engine.SetClientTravel(world, url, travel_type) };
         } else {

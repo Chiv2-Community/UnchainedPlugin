@@ -11,7 +11,7 @@ pub(crate) unsafe fn tick_detour(this: *mut UGameEngine, delta: f32, state: u8) 
     unsafe {
         this.Tick(delta, state);
     }
-    if !crate::RuntimeStartup::native_ready() {
+    if !crate::STARTUP.native_ready() {
         return;
     }
     if unsafe { IsBadReadPtr(Some(this.cast()), 8) }.into() {
