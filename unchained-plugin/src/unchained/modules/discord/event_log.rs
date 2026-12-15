@@ -29,22 +29,19 @@ fn command_description(command: &CommandRequest) -> String {
 
 impl EventLogSubscriber {
     pub(crate) fn build_embed(event: &GameEvent) -> batch::LogEmbed {
-        let (emoji, title, description, color) = match event {
+        let (title, description, color) = match event {
             GameEvent::JoinEvent(name) => (
-                "📥",
-                "Player Joined",
+                "📥 Player Joined",
                 format!("**{name}** joined the server."),
                 0x57F287,
             ),
             GameEvent::LeaveEvent(name) => (
-                "📤",
-                "Player Left",
+                "📤 Player Left",
                 format!("**{name}** left the server."),
                 0xED4245,
             ),
             GameEvent::CrashEvent(crash) => (
-                "💀",
-                "SERVER CRASH",
+                "💀 SERVER CRASH",
                 format!(
                     "**{}** \ntrace: \n```\n{}\n```",
                     crash.event_type,
@@ -53,8 +50,7 @@ impl EventLogSubscriber {
                 0x992D22,
             ),
             GameEvent::KillEvent(kill) => (
-                "⚔️",
-                "Kill Event",
+                "⚔️ Kill Event",
                 format!(
                     "**Killer:** {}\n**Victim:** {}\n**All Killers:** {}\n**Kill Reason:** {}\n**Weapon:** {}\n**Attack Type:** {}\n**Damage:** {:.2}\n**Attach To Projectile:** {}",
                     kill.killer,
@@ -69,20 +65,17 @@ impl EventLogSubscriber {
                 0xC53030,
             ),
             GameEvent::MapChangeEvent(url) => (
-                "🗺️",
-                "Map Change",
+                "🗺️ Map Change",
                 format!("Map changed to **{url}**."),
                 0x5865F2,
             ),
             GameEvent::MatchEndEvent(result) => (
-                "🏁",
-                "Match End",
+                "🏁 Match End",
                 format!("**Winner:** {}\n**Final Score:** {}", result.winner_team, result.final_score),
                 0xFEE75C,
             ),
             GameEvent::GameChatMessageEvent(chat) => (
-                "💬",
-                "Game Chat Message",
+                "💬 Game Chat Message",
                 format!(
                     "**Source:** {}\n**Type:** {}\n**Sender:** {}\n**Message:** {}",
                     chat.chat_source, chat.channel(), chat.sender, chat.message
@@ -90,33 +83,28 @@ impl EventLogSubscriber {
                 0x1ABC9C,
             ),
             GameEvent::CommandRequestEvent(command) => (
-                "📝",
-                "Command Requested",
+                "📝 Command Requested",
                 command_description(command),
                 0x3498DB,
             ),
             GameEvent::CommandExecutedEvent(command) => (
-                "✅",
-                "Command Executed",
+                "✅ Command Executed",
                 command_description(command),
                 0x2ECC71,
             ),
             GameEvent::CommandFailedEvent(command) => (
-                "❌",
-                "Command Failed",
+                "❌ Command Failed",
                 format!("{}\n**Error:** {}", command_description(&command.request), command.error),
                 0xE74C3C,
             ),
             GameEvent::CommandRejectedEvent(command) => (
-                "⛔",
-                "Command Rejected",
+                "⛔ Command Rejected",
                 format!("{}\n**Reason:** {}", command_description(&command.request), command.rejection_reason),
                 0xE74C3C,
             ),
             #[cfg(feature = "server_registration")]
             GameEvent::ServerStatusEvent(status) => (
-                "📊",
-                "Server Status",
+                "📊 Server Status",
                 format!(
                     "**Name:** {}\n**Map:** {}\n**Players:** {}/{}\n**Password Protected:** {}",
                     status.name,
@@ -128,8 +116,7 @@ impl EventLogSubscriber {
                 0x5DADE2,
             ),
             GameEvent::AdminAlertEvent(alert) => (
-                "🚨",
-                "Admin Alert",
+                "🚨 Admin Alert",
                 format!(
                     "**Reporter:** {}\n**Reason:** {}",
                     alert.reporter, alert.reason
@@ -137,8 +124,7 @@ impl EventLogSubscriber {
                 0xFF6B6B,
             ),
             GameEvent::AttackEvent(attack) => (
-                "🗡️",
-                "Attack Event",
+                "🗡️ Attack Event",
                 format!(
                     "**Attacker:** {}\n**Type:** {}\n**Parried:** {}",
                     attack.attacker, attack.attack_type, attack.was_parried
@@ -146,8 +132,7 @@ impl EventLogSubscriber {
                 0xE67E22,
             ),
             GameEvent::DamageEvent(damage) => (
-                "🩸",
-                "Damage Event",
+                "🩸 Damage Event",
                 format!(
                     "**Attacker:** {}\n**Victim:** {}\n**Damage:** {:.2}\n**Source:** {}\n**Attack Type:** {}",
                     damage.attacker,
@@ -159,14 +144,12 @@ impl EventLogSubscriber {
                 0xE74C3C,
             ),
             GameEvent::ServerRestartEvent => (
-                "🔄",
-                "Restart Server Event",
+                "🔄 Restart Server Event",
                 "Server is restarting".to_string(),
                 0xE67E22,
             ),
         };
 
-        let title = format!("{} {}", emoji, title);
         let (description, description_units) = batch::truncate_description(description);
         let characters =
             title.encode_utf16().count() + description_units + FOOTER.encode_utf16().count();
