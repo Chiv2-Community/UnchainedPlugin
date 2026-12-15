@@ -56,11 +56,21 @@ fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> 
         item.attrs.push(parse_quote!(#[command(#clap)]));
     }
     let input = command.input;
-    let any = input.any.is_present();
-    let console = any || input.console.is_present();
-    let server_console = console || input.server_console.is_present();
-    let chat = any || input.chat.is_present();
-    let discord = any || input.discord.is_present();
+    let sources = if input.any.is_present() {
+        quote!(crate::unchained::commands::CommandSource::ALL)
+    } else {
+        let console = input.console.is_present();
+        let variants = [
+            (console || input.server_console.is_present(), quote!(ServerConsole)),
+            (console, quote!(ClientConsole)),
+            (input.chat.is_present(), quote!(GameChat)),
+            (input.discord.is_present(), quote!(Discord)),
+        ];
+        let selected = variants
+            .into_iter()
+            .filter_map(|(enabled, source)| enabled.then_some(source));
+        quote!(&[#(crate::unchained::commands::CommandSource::#selected),*])
+    };
     let args = &item.ident;
     Ok(quote! {
         #item
@@ -68,13 +78,8 @@ fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> 
             const DECLARATION: crate::unchained::commands::CommandDeclaration =
             crate::unchained::commands::CommandDeclaration {
                 name: || <#args as ::clap::CommandFactory>::command().get_name().to_owned(),
-                args: ::std::any::TypeId::of::<#args>,
-                sources: crate::unchained::commands::CommandSources {
-                    console: #console,
-                    server_console: #server_console,
-                    chat: #chat,
-                    discord: #discord,
-                },
+                command_type: ::std::any::TypeId::of::<#args>(),
+                sources: #sources,
                 rpc: #rpc_role,
             };
         }

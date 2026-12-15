@@ -59,7 +59,7 @@ impl CommandSubscriber {
     fn help(&self, source: CommandSource, show_all: bool) -> Option<BroadcastMessage> {
         let mut groups = BTreeMap::<_, Vec<String>>::new();
         for command in self.commands.read().unwrap().values() {
-            if show_all || command.sources().accepts(&source) {
+            if show_all || command.declaration().sources.contains(&source) {
                 groups.entry(command.group()).or_default().push(command.help(source, show_all));
             }
         }
@@ -92,13 +92,14 @@ impl CommandSubscriber {
         command: &dyn ErasedCommand,
         req: &CommandRequest,
     ) -> Result<(), CommandError> {
-        if !authorized_dispatch(command.declaration(), req) {
+        let declaration = command.declaration();
+        if !authorized_dispatch(declaration, req) {
             return Err(CommandError::Rejected("Command requires server authorization".into()));
         }
 
-        let sources = command.sources();
-        if !sources.accepts(&req.source) {
-            let allowed = sources.allowed().map(|source| source.to_string()).collect::<Vec<_>>().join(" or ");
+        let sources = declaration.sources;
+        if !sources.contains(&req.source) {
+            let allowed = sources.iter().map(|source| source.to_string()).collect::<Vec<_>>().join(" or ");
             let rejection_reason = format!("Command '{}' must be executed from {}, but request source was {}", req.name, allowed, req.source);
             if !req.source.is_console() {
                 self.broadcaster.publish(format!("Error: {rejection_reason}").into());
@@ -158,7 +159,7 @@ impl Subscriber<GameEvent> for CommandSubscriber {
 
 fn authorized_dispatch(d: &CommandDeclaration, req: &CommandRequest) -> bool {
     if let ActorIdentity::AuthorizedRpcPlayer { command_type, .. } = &req.actor.identity {
-        return d.rpc.is_some() && (d.args)() == *command_type;
+        return d.rpc.is_some() && d.command_type == *command_type;
     }
     if d.rpc.is_none() { return true; }
     match (&req.source, &req.actor.identity) {
@@ -237,10 +238,7 @@ mod tests {
         use crate::unchained::modules::game_info::GameInfoCommand;
         let handler = CommandHandler::new(GameInfoCommand);
         assert_eq!(handler.declaration().rpc, Some(RpcRole::Required("admin")));
-        assert!(handler.sources().accepts(&CommandSource::ServerConsole));
-        assert!(!handler.sources().accepts(&CommandSource::ClientConsole));
-        assert!(!handler.sources().accepts(&CommandSource::GameChat));
-        assert!(!handler.sources().accepts(&CommandSource::Discord));
+        assert_eq!(handler.declaration().sources, [CommandSource::ServerConsole]);
     }
 
     #[tokio::test]
@@ -286,10 +284,7 @@ mod tests {
             executed: setbool_executed.clone(),
         });
         let sources = subscriber.declaration("setbool").unwrap().sources;
-        assert!(sources.accepts(&CommandSource::ServerConsole));
-        assert!(sources.accepts(&CommandSource::ClientConsole));
-        assert!(sources.accepts(&CommandSource::GameChat));
-        assert!(!sources.accepts(&CommandSource::Discord));
+        assert_eq!(sources, [CommandSource::ServerConsole, CommandSource::ClientConsole, CommandSource::GameChat]);
         assert!(subscriber.declaration("unknown").is_none());
         let actor = mock_actor("TestUser");
         let req = mock_command_request(actor, "setbool", vec![]);

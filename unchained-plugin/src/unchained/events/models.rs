@@ -72,19 +72,7 @@ impl GameChatMessage {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display)]
-pub enum CommandSource {
-    GameChat,
-    Discord,
-    ClientConsole,
-    ServerConsole
-}
-
-impl CommandSource {
-    pub fn is_console(self) -> bool {
-        matches!(self, Self::ServerConsole | Self::ClientConsole)
-    }
-}
+pub use crate::unchained::commands::CommandSource;
 
 #[derive(Debug, Clone)]
 pub struct CommandActor {

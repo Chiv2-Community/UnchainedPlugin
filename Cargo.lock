@@ -4389,6 +4389,7 @@ dependencies = [
  "inventory",
  "proc-macro2",
  "quote",
+ "strum 0.26.3",
  "syn 3.0.10",
  "test-case",
  "unchained-build-plan",
