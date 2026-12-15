@@ -1,12 +1,120 @@
-use proc_macro::TokenStream;
+use darling::{ast::NestedMeta, util::Flag, Error, FromMeta};
+use proc_macro2::TokenStream;
+use quote::quote;
+use syn::{parse_quote, ItemStruct, LitBool, LitStr};
 
-mod command;
+#[derive(FromMeta)]
+struct GameCommand {
+    input: Inputs,
+    rpc: Option<LitBool>,
+    role: Option<LitStr>,
+    #[darling(flatten)]
+    clap: ClapOptions,
+}
 
-/// Expose a Clap argument struct to `input = any` or a list drawn from `chat`, `console`, `server_console`, and `discord`.
+#[derive(FromMeta)]
+#[darling(and_then = Self::validate)]
+struct Inputs {
+    any: Flag,
+    console: Flag,
+    server_console: Flag,
+    chat: Flag,
+    discord: Flag,
+}
+
+struct ClapOptions(TokenStream);
+
+impl FromMeta for ClapOptions {
+    fn from_list(items: &[NestedMeta]) -> darling::Result<Self> {
+        Ok(Self(quote!(#(#items),*)))
+    }
+}
+
+/// Use `input(any)` or list sources, e.g. `input(chat, console)`.
+/// `console` includes `server_console`. `discord` is also available.
 /// Place before `derive(Parser)`.
 #[proc_macro_attribute]
-pub fn game_command(args: TokenStream, item: TokenStream) -> TokenStream {
-    command::expand(args.into(), item.into())
-        .unwrap_or_else(darling::Error::write_errors)
+pub fn game_command(args: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    expand(args.into(), item.into())
+        .unwrap_or_else(Error::write_errors)
         .into()
+}
+
+fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> {
+    let mut item: ItemStruct = syn::parse2(item)?;
+    let command = GameCommand::from_list(&NestedMeta::parse_meta_list(args)?)?;
+    let rpc_role = match (command.rpc.map(|flag| flag.value), command.role) {
+        (Some(false), Some(role)) => {
+            return Err(Error::custom("Role-based command restrictions are only valid for RPCs").with_span(&role));
+        }
+        (_, Some(role)) => {
+            let name = role.value();
+            if name.trim().is_empty() || name.contains('\0') {
+                return Err(Error::custom("expected a nonempty role without NUL characters").with_span(&role));
+            }
+            quote!(Some(crate::unchained::commands::RpcRole::Required(#role)))
+        }
+        (Some(true), None) => quote!(Some(crate::unchained::commands::RpcRole::Inherit)),
+        (_, None) => quote!(None),
+    };
+    let ClapOptions(clap) = command.clap;
+    if !clap.is_empty() {
+        item.attrs.push(parse_quote!(#[command(#clap)]));
+    }
+    let input = command.input;
+    let any = input.any.is_present();
+    let console = any || input.console.is_present();
+    let server_console = console || input.server_console.is_present();
+    let chat = any || input.chat.is_present();
+    let discord = any || input.discord.is_present();
+    let args = &item.ident;
+    Ok(quote! {
+        #item
+        ::inventory::submit! {
+            crate::unchained::commands::CommandDeclaration {
+                name: || <#args as ::clap::CommandFactory>::command().get_name().to_owned(),
+                args: ::std::any::TypeId::of::<#args>,
+                sources: crate::unchained::commands::CommandSources {
+                    console: #console,
+                    server_console: #server_console,
+                    chat: #chat,
+                    discord: #discord,
+                },
+                rpc: #rpc_role,
+            }
+        }
+    })
+}
+
+impl Inputs {
+    fn validate(self) -> darling::Result<Self> {
+        let named = [self.console, self.server_console, self.chat, self.discord];
+        match (self.any.is_present(), named.iter().any(Flag::is_present)) {
+            (false, false) => Err(Error::custom("input list cannot be empty")),
+            (true, true) => Err(Error::custom("any cannot be combined with named inputs")),
+            _ => Ok(self),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use test_case::test_case;
+
+    #[test_case(quote!(name = "test"); "missing input")]
+    #[test_case(quote!(input(chat, chat)); "duplicate source")]
+    #[test_case(quote!(input(unknown)); "unknown source")]
+    #[test_case(quote!(input()); "empty input")]
+    #[test_case(quote!(input(any, chat)); "mixed wildcard")]
+    #[test_case(quote!(input(chat = false)); "input must be a flag")]
+    #[test_case(quote!(input(any), rpc = true, rpc = false); "conflicting rpc flags")]
+    #[test_case(quote!(input(any), rpc = false, role = "admin"); "local role")]
+    #[test_case(quote!(input(any), role = "admin\0"); "nul in role")]
+    fn rejects_invalid_declaration(args: TokenStream) {
+        let item = quote!(
+            struct Args;
+        );
+        assert!(expand(args, item).is_err());
+    }
 }
