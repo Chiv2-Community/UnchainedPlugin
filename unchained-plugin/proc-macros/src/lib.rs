@@ -44,7 +44,7 @@ fn expand(args: TokenStream, item: TokenStream) -> darling::Result<TokenStream> 
     let command = GameCommand::from_list(&NestedMeta::parse_meta_list(args)?)?;
     let rpc = match (command.rpc.map(|flag| flag.value), command.role) {
         (Some(false), Some(role)) => {
-            return Err(Error::custom("a role requires server RPC execution").with_span(&role));
+            return Err(Error::custom("Role-based command restrictions are only valid for RPCs").with_span(&role));
         }
         (_, Some(role)) => {
             let name = role.value();
