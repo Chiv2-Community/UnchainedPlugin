@@ -165,66 +165,39 @@ pub struct CLIArgs {
 // Keep redaction on the type so every Debug caller gets the same protection.
 impl std::fmt::Debug for CLIArgs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // No `..`: new fields must receive an explicit logging decision.
-        let Self {
-            server_mods, ini_overrides, is_unchained, rcon_port, apply_desync_patch,
-            #[cfg(feature = "move-autonomous-desync")]
-            tick_actor_patch,
-            legacy_backend_banlist, ban_list_file, ban_list_check_interval_secs, is_headless, next_map, launched_profile,
-            unchained_profile_location, playable_listen, register, no_validate_players, server_browser_backend: _,
-            local_ip, server_password, platform, saved_dir_suffix, log4rs_yaml, attach_stdio, force_colored_stdout, no_spawn_console,
-            game_server_ping_port, game_server_query_port, game_port, mod_map_batch, mod_asset_registry_only,
-            discord_admin_channel_id, discord_general_channel_id, discord_dashboard_channel_id,
-            discord_event_log_channel_id, discord_moderator_mention_role_id, discord_role_map, discord_bot_token,
-            discord_mention_admins, motd, extra_args, local_ip_explicit, use_ipv6,
-        } = self;
         let mut debug = f.debug_struct("CLIArgs");
+        // Exhaustive destructuring forces a logging decision for every new flag.
+        macro_rules! public_fields {
+            ($($field:ident),+ $(,)?) => {
+                let Self {
+                    $($field,)+
+                    #[cfg(feature = "move-autonomous-desync")]
+                    tick_actor_patch,
+                    ini_overrides: _, extra_args: _, server_browser_backend: _,
+                    server_password: _, discord_bot_token: _,
+                } = self;
+                $(debug.field(stringify!($field), $field);)+
+                #[cfg(feature = "move-autonomous-desync")]
+                debug.field("tick_actor_patch", tick_actor_patch);
+            };
+        }
+        public_fields!(
+            legacy_backend_banlist, ban_list_file, ban_list_check_interval_secs, server_mods,
+            is_unchained, rcon_port, apply_desync_patch, is_headless, next_map, launched_profile,
+            unchained_profile_location, playable_listen, register, no_validate_players,
+            local_ip, local_ip_explicit, use_ipv6, platform, saved_dir_suffix, log4rs_yaml,
+            attach_stdio, force_colored_stdout, no_spawn_console, game_server_ping_port,
+            game_server_query_port, game_port, mod_map_batch, mod_asset_registry_only,
+            discord_admin_channel_id, discord_general_channel_id, discord_dashboard_channel_id,
+            discord_event_log_channel_id, discord_moderator_mention_role_id, discord_role_map,
+            discord_mention_admins, motd,
+        );
         debug
-            .field("legacy_backend_banlist", legacy_backend_banlist)
-            .field("ban_list_file", ban_list_file)
-            .field("ban_list_check_interval_secs", ban_list_check_interval_secs)
-            .field("server_mods", server_mods)
-            .field("ini_overrides", &format_args!("[REDACTED; {} files]", ini_overrides.len()))
-            .field("is_unchained", is_unchained)
-            .field("rcon_port", rcon_port)
-            .field("apply_desync_patch", apply_desync_patch);
-        #[cfg(feature = "move-autonomous-desync")]
-        debug.field("tick_actor_patch", tick_actor_patch);
-        debug
-            .field("is_headless", is_headless)
-            .field("next_map", next_map)
-            .field("launched_profile", launched_profile)
-            .field("unchained_profile_location", unchained_profile_location)
-            .field("playable_listen", playable_listen)
-            .field("register", register)
-            .field("no_validate_players", no_validate_players)
-            // URLs may contain credentials in userinfo, query strings or paths.
             .field("server_browser_backend", &"[REDACTED]")
-            .field("local_ip", local_ip)
-            .field("local_ip_explicit", local_ip_explicit)
-            .field("use_ipv6", use_ipv6)
-            .field("server_password", &server_password.as_ref().map(|_| "[REDACTED]"))
-            .field("platform", platform)
-            .field("saved_dir_suffix", saved_dir_suffix)
-            .field("log4rs_yaml", log4rs_yaml)
-            .field("attach_stdio", attach_stdio)
-            .field("force_colored_stdout", force_colored_stdout)
-            .field("no_spawn_console", no_spawn_console)
-            .field("game_server_ping_port", game_server_ping_port)
-            .field("game_server_query_port", game_server_query_port)
-            .field("game_port", game_port)
-            .field("mod_map_batch", mod_map_batch)
-            .field("mod_asset_registry_only", mod_asset_registry_only)
-            .field("discord_admin_channel_id", discord_admin_channel_id)
-            .field("discord_general_channel_id", discord_general_channel_id)
-            .field("discord_dashboard_channel_id", discord_dashboard_channel_id)
-            .field("discord_event_log_channel_id", discord_event_log_channel_id)
-            .field("discord_moderator_mention_role_id", discord_moderator_mention_role_id)
-            .field("discord_role_map", discord_role_map)
-            .field("discord_bot_token", &discord_bot_token.as_ref().map(|_| "[REDACTED]"))
-            .field("discord_mention_admins", discord_mention_admins)
-            .field("motd", motd)
-            .field("extra_args", &format_args!("[REDACTED; {} arguments]", extra_args.len()))
+            .field("server_password", &self.server_password.as_ref().map(|_| "[REDACTED]"))
+            .field("discord_bot_token", &self.discord_bot_token.as_ref().map(|_| "[REDACTED]"))
+            .field("ini_overrides", &format_args!("[REDACTED; {} files]", self.ini_overrides.len()))
+            .field("extra_args", &format_args!("[REDACTED; {} arguments]", self.extra_args.len()))
             .finish()
     }
 }

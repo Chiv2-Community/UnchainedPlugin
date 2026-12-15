@@ -313,7 +313,8 @@ mod tests {
         assert!(declaration.rpc.is_none());
         assert!(declaration.sources.contains(&CommandSource::Discord));
         for server in [false, true] {
-            (request.source, request.actor) = crate::unchained::events::models::CommandActor::console(server);
+            request.source = CommandSource::console(server);
+            request.actor = crate::unchained::events::models::CommandActor::console(server);
             assert!(declaration.sources.contains(&request.source));
             assert!(declaration.has_grant(&request));
         }

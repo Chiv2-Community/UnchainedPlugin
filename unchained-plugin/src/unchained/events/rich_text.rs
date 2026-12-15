@@ -14,7 +14,7 @@ pub enum RichTextChunk {
 }
 
 #[derive(Clone, Copy)]
-enum Format {
+pub(super) enum Format {
     Plain,
     Discord,
     Game,
@@ -56,8 +56,12 @@ impl RichText {
 
     fn render(&self, format: Format) -> String {
         let mut output = String::new();
-        self.write(&mut output, format, 0);
+        self.write_to(&mut output, format);
         output
+    }
+
+    pub(super) fn write_to(&self, output: &mut String, format: Format) {
+        self.write(output, format, 0);
     }
 
     fn write(&self, output: &mut String, format: Format, active: u8) {

@@ -8,15 +8,32 @@ pub struct Command {
 }
 
 impl Command {
+    pub(crate) fn from_words(content: &str, name: String, args: Vec<String>) -> Self {
+        Self { name, args, raw_args: raw_arguments(content).to_owned() }
+    }
+
     pub fn into_request(self, actor: CommandActor, source: CommandSource) -> CommandRequest {
         CommandRequest { name: self.name, args: self.args, raw_args: self.raw_args, actor, source }
     }
 }
 
 pub fn parse_command(content: &str) -> Option<Command> {
-    let mut parts = shlex::split(content)?.into_iter();
-    let name = parts.next()?.to_lowercase();
-    Some(Command { name, args: parts.collect(), raw_args: raw_arguments(content).to_owned() })
+    let (name, args) = command_words(content)?;
+    Some(Command::from_words(content, name, args))
+}
+
+/// Validate the entire line before deciding whether the native console can handle it.
+pub(crate) fn command_words(content: &str) -> Option<(String, Vec<String>)> {
+    let mut words = shlex::Shlex::new(content);
+    let mut name = words.next()?;
+    let args = words.by_ref().collect();
+    if words.had_error { return None; }
+    if name.is_ascii() {
+        name.make_ascii_lowercase();
+    } else {
+        name = name.to_lowercase();
+    }
+    Some((name, args))
 }
 
 // shlex validates and decodes the words but doesn't expose their original spans.
