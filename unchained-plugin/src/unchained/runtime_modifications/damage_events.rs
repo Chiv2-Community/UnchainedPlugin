@@ -50,6 +50,8 @@ pub(crate) unsafe fn on_killed_detour(
             victim,
             other_killers: killers.collect(),
             kill_reason,
+            random_seed: death_event.random_seed,
+            dead_character_id: death_event.dead_character_id,
             attach_to_projectile: death_event.b_attach_to_projectile,
             damage: source,
         }));

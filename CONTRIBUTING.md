@@ -372,6 +372,7 @@ The macro supplies the same declaration to the handler and the native role index
 - Derive `clap::Parser` for arguments; it also supplies `CommandFactory`.
 - Declare sources on the argument struct with `input(chat, discord)`, for example. Use `input(any)` alone for all sources.
   `console` accepts client and host consoles; `server_console` accepts only the host console.
+- Use `discord_role = "admin"` for a local command like `listmodmaps` that requires a role only on Discord.
 - Set `role = "referee"` to require a named role. A role implies RPC. The host console can execute directly
   when allowed by `input`.
 - For client console commands, `rpc = true` sends the original line through `ServerAdminCmd`.
@@ -420,6 +421,11 @@ commands.register(ExampleLogCommand);
 ```
 
 Invalid arguments, disallowed inputs and missing grants produce `CommandRejectedEvent`.
+Override `async fn on_unauthorized(&self, request: &CommandRequest) -> Option<String>` to customize
+the reply for disallowed inputs or missing grants. `request.actor` identifies the sender.
+Return `Some(message)` to reply in the originating Discord channel, to the player privately, or
+on the console. Return `None` to stay silent. The command remains rejected either way.
+
 Return `Err` for an operation that failed after dispatch. Its message appears in `CommandFailedEvent`
 and may be shown in chat, so omit secrets. `Ok(())` produces `CommandExecutedEvent`.
 

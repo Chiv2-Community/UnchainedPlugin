@@ -24,6 +24,8 @@ pub struct CommandDeclaration {
     pub sources: &'static [CommandSource],
     /// `None` is local execution. Every RPC has a server-side role policy.
     pub rpc: Option<RpcRole>,
+    /// Restrict Discord without forwarding a local console command to the server.
+    pub discord_role: Option<&'static str>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

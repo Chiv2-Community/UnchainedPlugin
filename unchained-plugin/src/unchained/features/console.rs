@@ -2,7 +2,7 @@
 use crate::unchained::features::administration::command_permissions::{CommandPermissions, RequiredPermission};
 use crate::unchained::{
     commands::CommandDeclaration,
-    events::models::{ActorIdentity, CommandActor, CommandRejected, CommandRequest, CommandSource, GameEvent},
+    events::models::{ActorIdentity, CommandActor, CommandRejected, CommandRequest, CommandSource, GameEvent, RejectionReason},
     features::events::EVENT_SYSTEM,
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
     tools::{
@@ -79,7 +79,9 @@ fn player_event(mut request: CommandRequest, verdict: Result<std::any::TypeId, &
         }
         Err(reason) => {
             swarn!("Command '{}' rejected: {reason}", request.name);
-            GameEvent::CommandRejectedEvent(CommandRejected { request, rejection_reason: reason.into() })
+            GameEvent::CommandRejectedEvent(CommandRejected {
+                request, rejection_reason: RejectionReason::Unauthorized(reason.into()),
+            })
         }
     }
 }
@@ -118,7 +120,7 @@ fn console_verdict_preserves_arguments_and_only_grants_the_selected_handler() {
     let GameEvent::CommandRejectedEvent(denied) = player_event(request.clone(), Err("Denied")) else {
         panic!("expected rejection");
     };
-    assert_eq!(denied.rejection_reason, "Denied");
+    assert!(matches!(denied.rejection_reason, RejectionReason::Unauthorized(reason) if reason == "Denied"));
     assert!(matches!(denied.request.actor.identity, ActorIdentity::GamePlayer { .. }));
     let expected = std::any::TypeId::of::<SayArgs>();
     let GameEvent::CommandRequestEvent(granted) = player_event(request, Ok(expected)) else {
