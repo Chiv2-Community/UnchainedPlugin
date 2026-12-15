@@ -1,61 +1,39 @@
-use crate::unchained::events::broadcast::{BroadcastMessage, Notify};
-use crate::unchained::events::bus::Subscriber;
-use crate::unchained::features::discord::{outbound::DiscordOutbox, SharedDiscordConfig};
+use crate::unchained::events::{
+    broadcast::BroadcastMessage, bus::Subscriber, models::{ChatSource, GameEvent},
+};
+use crate::unchained::features::discord::outbound::DiscordOutbox;
 use async_trait::async_trait;
-use serenity::all::RoleId;
-use serenity::builder::{CreateAllowedMentions, CreateMessage};
+use serenity::all::{ChannelId, CreateAllowedMentions, CreateMessage};
 
-pub struct DiscordBroadcastSubscriber {
-    discord_config: SharedDiscordConfig,
-    outbox: DiscordOutbox,
+#[derive(Clone)]
+pub struct DiscordChat {
+    pub channel: ChannelId,
+    pub outbox: DiscordOutbox,
 }
 
-impl DiscordBroadcastSubscriber {
-    pub fn new(outbox: DiscordOutbox, discord_config: SharedDiscordConfig) -> Self {
-        Self {
-            discord_config,
-            outbox,
-        }
+impl DiscordChat {
+    pub fn send(&self, message: CreateMessage) {
+        self.outbox.send(Some(self.channel), message.allowed_mentions(CreateAllowedMentions::new()));
     }
 }
 
 #[async_trait]
-impl Subscriber<BroadcastMessage> for DiscordBroadcastSubscriber {
-    fn identifier(&self) -> &'static str {
-        "DiscordBroadcastSubscriber"
-    }
+impl Subscriber<BroadcastMessage> for DiscordChat {
+    fn identifier(&self) -> &'static str { "DiscordChat" }
 
     async fn on_event(&mut self, event: &BroadcastMessage) {
-        let config = self.discord_config;
-        let moderator_mention_role_id = config.moderator_mention_role_id.map(RoleId::new);
+        self.send(event.into());
+    }
+}
 
-        let mut discord_message = CreateMessage::from(event);
+#[async_trait]
+impl Subscriber<GameEvent> for DiscordChat {
+    fn identifier(&self) -> &'static str { "DiscordChat" }
 
-        if config.mention_on_admin && !event.notify_roles().is_empty() {
-            let mut content = event.content_ref().map(|text| text.to_discord()).unwrap_or_default();
-
-            for notify_role in event.notify_roles().iter() {
-                let notify_role_id = match notify_role {
-                    Notify::Admin => moderator_mention_role_id,
-                };
-
-                if let Some(notify_role_id) = notify_role_id {
-                    let notify_string = format!("\n<@&{}> ", notify_role_id);
-                    content.push_str(&notify_string);
-                }
-            }
-
-            discord_message = discord_message.content(content);
+    async fn on_event(&mut self, event: &GameEvent) {
+        let GameEvent::GameChatMessageEvent(chat) = event else { return };
+        if chat.chat_source != ChatSource::Discord && chat.is_relayable() {
+            self.send(CreateMessage::new().content(format!("**{}**: {}", chat.sender, chat.message)));
         }
-
-        let allowed_mention = CreateAllowedMentions::new().roles(
-            moderator_mention_role_id
-                .filter(|_| config.mention_on_admin)
-                .into_iter(),
-        );
-        discord_message = discord_message.allowed_mentions(allowed_mention);
-
-        self.outbox
-            .send(config.general_chat_channel_id, discord_message);
     }
 }

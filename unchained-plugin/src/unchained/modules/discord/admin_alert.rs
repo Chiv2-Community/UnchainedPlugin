@@ -63,7 +63,7 @@ impl Subscriber<GameEvent> for AdminAlertModule {
 }
 
 #[unchained_plugin_proc_macros::game_command(input(any), name = "admin-alert", about = "Notify the admins in discord")]
-#[derive(Parser, Clone)]
+#[derive(Parser)]
 pub struct AdminAlertArgs {
     #[arg(trailing_var_arg = true)]
     pub message: Vec<String>,

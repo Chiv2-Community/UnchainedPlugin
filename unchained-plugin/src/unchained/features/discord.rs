@@ -1,11 +1,10 @@
-use crate::unchained::events::broadcast_message::discord::DiscordBroadcastSubscriber;
+use crate::unchained::events::broadcast_message::discord::DiscordChat;
 use crate::unchained::events::bus::EventPublisher;
 use crate::unchained::events::models::{
     ChatSource, CommandActor, CommandSource, GameChatMessage, GameEvent,
 };
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
-use crate::unchained::modules::chat::DiscordChatSink;
 use crate::unchained::modules::discord::admin_alert::AdminAlertModule;
 use crate::unchained::modules::discord::dashboard::DashboardSubscriber;
 use crate::unchained::modules::discord::event_log::EventLogSubscriber;
@@ -118,10 +117,11 @@ async fn register_discord_subscribers(config: SharedDiscordConfig, outbox: Disco
     let game = &EVENT_SYSTEM.game_event_bus;
     let messages = &EVENT_SYSTEM.message_broadcast_event_bus;
 
-    if config.general_chat_channel_id.is_some() {
-        game.subscribe(DiscordChatSink::new(config, outbox.clone())).await;
-        messages.subscribe(DiscordBroadcastSubscriber::new(outbox.clone(), config)).await;
-        EVENT_SYSTEM.command_subscriber.set_discord_connection(config, outbox.clone());
+    if let Some(channel) = config.general_chat_channel_id {
+        let chat = DiscordChat { channel, outbox: outbox.clone() };
+        game.subscribe(chat.clone()).await;
+        messages.subscribe(chat.clone()).await;
+        EVENT_SYSTEM.command_subscriber.set_discord_connection(chat);
     } else {
         swarn!("Discord chat relay disabled: no general chat channel configured.");
     }

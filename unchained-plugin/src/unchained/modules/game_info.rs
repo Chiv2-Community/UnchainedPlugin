@@ -10,7 +10,7 @@ use clap::Parser;
 use itertools::Itertools;
 
 #[unchained_plugin_proc_macros::game_command(input(server_console), role = "admin", name = "game-info", about = "show game info")]
-#[derive(Parser, Clone)]
+#[derive(Parser)]
 pub struct GameInfoArgs {}
 
 pub struct GameInfoCommand;

@@ -7,7 +7,7 @@ use clap::Parser;
 #[unchained_plugin_proc_macros::game_command(
     input(console), name = "listmodmaps", about = "Lists mod assets currently known to the Asset Registry under /Game/Mods"
 )]
-#[derive(Parser, Clone)]
+#[derive(Parser)]
 pub struct ListModMapsArgs {}
 
 pub struct ListModMapsCommand;

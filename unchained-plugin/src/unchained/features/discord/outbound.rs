@@ -852,13 +852,13 @@ mod tests {
 
     #[tokio::test]
     async fn discord_callbacks_never_wait_for_a_blocked_transport() {
-        use crate::unchained::events::broadcast_message::discord::DiscordBroadcastSubscriber;
+        use crate::unchained::events::broadcast::BroadcastMessage;
+        use crate::unchained::events::broadcast_message::discord::DiscordChat;
         use crate::unchained::events::bus::{EventPublisher, Subscriber};
         use crate::unchained::events::models::{
             AdminAlert, ChatSource, CommandSource, GameChatMessage,
         };
         use crate::unchained::features::discord::DiscordConfig;
-        use crate::unchained::modules::chat::DiscordChatSink;
         use crate::unchained::modules::command::CommandSubscriber;
         use crate::unchained::modules::discord::{
             admin_alert::AdminAlertModule, dashboard::DashboardSubscriber,
@@ -888,13 +888,12 @@ mod tests {
         sending.recv().await.unwrap();
         let (publisher, _) = EventPublisher::channel();
         let (broadcast, mut general_messages) = EventPublisher::channel();
-        let mut relay = DiscordChatSink::new(config, outbox.clone());
+        let mut relay = DiscordChat { channel: id, outbox: outbox.clone() };
         let mut alerts = AdminAlertModule::new(outbox.clone(), config, &publisher);
         let mut dashboard = DashboardSubscriber::new(outbox.clone(), config);
         let mut logs = EventLogSubscriber::new(outbox.clone(), config);
-        let mut broadcasts = DiscordBroadcastSubscriber::new(outbox.clone(), config);
         let mut commands = CommandSubscriber::new(&broadcast, &publisher);
-        commands.set_discord_connection(config, outbox.clone());
+        commands.set_discord_connection(relay.clone());
         commands.register(crate::unchained::modules::say::SayCommand::new(&broadcast));
         let mut help = crate::unchained::test_utils::mock_command_request(
             crate::unchained::test_utils::mock_actor("Admin"),
@@ -927,7 +926,7 @@ mod tests {
             dashboard.on_event(&event("Player")).await;
             dashboard.on_tick().await;
             logs.on_event(&event("Player")).await;
-            broadcasts.on_event(&"broadcast".to_string().into()).await;
+            relay.on_event(&BroadcastMessage::new().content("broadcast")).await;
             commands
                 .on_event(&GameEvent::CommandRequestEvent(help))
                 .await;
@@ -981,7 +980,7 @@ mod tests {
         use crate::unchained::events::bus::Subscriber;
         use crate::unchained::events::models::{ChatSource, GameChatMessage, NativeChat};
         use crate::unchained::features::discord::DiscordConfig;
-        use crate::unchained::modules::chat::DiscordChatSink;
+        use crate::unchained::events::broadcast_message::discord::DiscordChat;
         let id = ChannelId::new(1);
         let config = Box::leak(Box::new(DiscordConfig {
             bot_token: "unused".into(), moderator_mention_role_id: None, mention_on_admin: false,
@@ -991,7 +990,7 @@ mod tests {
         }));
         let (sender, _receiver) = super::channel();
         let outbox = DiscordOutbox { channels: Arc::new(HashMap::from([(id, sender)])) };
-        let mut relay = DiscordChatSink::new(config, outbox.clone());
+        let mut relay = DiscordChat { channel: id, outbox: outbox.clone() };
         let mut logs = EventLogSubscriber::new(outbox.clone(), config);
         let (native, text) = if system {
             (NativeChat::System { channel }, "system text")
@@ -1010,10 +1009,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queued_broadcasts_preserve_the_admin_mention_setting() {
-        use crate::unchained::events::broadcast::{BroadcastMessage, Notify};
-        use crate::unchained::events::broadcast_message::discord::DiscordBroadcastSubscriber;
-        use crate::unchained::events::bus::Subscriber;
+    async fn only_admin_alerts_can_mention_the_configured_role() {
+        use crate::unchained::events::broadcast::BroadcastMessage;
+        use crate::unchained::events::broadcast_message::discord::DiscordChat;
+        use crate::unchained::events::bus::{EventPublisher, Subscriber};
+        use crate::unchained::events::models::AdminAlert;
+        use crate::unchained::modules::discord::admin_alert::AdminAlertModule;
         use crate::unchained::features::discord::DiscordConfig;
         for mentions in [false, true] {
             let id = ChannelId::new(1);
@@ -1023,7 +1024,7 @@ mod tests {
                 role_map: vec![],
                 mention_on_admin: mentions,
                 general_chat_channel_id: Some(id),
-                admin_notification_channel_id: None,
+                admin_notification_channel_id: Some(id),
                 dashboard_channel_id: None,
                 event_log_channel_id: None,
             }));
@@ -1031,22 +1032,21 @@ mod tests {
             let outbox = DiscordOutbox {
                 channels: Arc::new(HashMap::from([(id, sender)])),
             };
-            let mut subscriber = DiscordBroadcastSubscriber::new(outbox, config);
-            subscriber
-                .on_event(
-                    &BroadcastMessage::new()
-                        .content(crate::rich_text!("**{}**", "alert"))
-                        .notify(Notify::Admin),
-                )
-                .await;
+            let mut chat = DiscordChat { channel: id, outbox: outbox.clone() };
+            chat.on_event(&BroadcastMessage::new().content("<@&7>")).await;
+            let public = serde_json::to_value(receiver.messages.try_recv().unwrap().value).unwrap();
+            assert_eq!(public["allowed_mentions"]["parse"], serde_json::json!([]));
+            assert_eq!(public["allowed_mentions"]["roles"], serde_json::json!([]));
+
+            let (events, _) = EventPublisher::channel();
+            let mut alerts = AdminAlertModule::new(outbox, config, &events);
+            alerts.on_event(&GameEvent::AdminAlertEvent(AdminAlert {
+                reporter: "Player".into(), reason: "help".into(),
+            })).await;
             let value = serde_json::to_value(receiver.messages.try_recv().unwrap().value).unwrap();
-            assert!(value["content"].as_str().unwrap().starts_with("**alert**"));
+            assert_eq!(value["content"].as_str().unwrap_or_default().contains("<@&7>"), mentions);
             assert_eq!(
-                value["content"].as_str().unwrap().contains("<@&7>"),
-                mentions
-            );
-            assert_eq!(
-                value["allowed_mentions"]["roles"].as_array().unwrap().len(),
+                value["allowed_mentions"]["roles"].as_array().map_or(0, Vec::len),
                 usize::from(mentions)
             );
         }

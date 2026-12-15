@@ -8,7 +8,7 @@ use crate::unchained::events::models::{
 use async_trait::async_trait;
 use std::sync::{Arc, OnceLock, RwLock};
 use std::collections::BTreeMap;
-use crate::unchained::features::discord::{outbound::DiscordOutbox, SharedDiscordConfig};
+use crate::unchained::events::broadcast_message::discord::DiscordChat;
 
 type Handlers = BTreeMap<String, Arc<dyn ErasedCommand>>;
 
@@ -18,7 +18,7 @@ pub struct CommandSubscriber {
     commands: Arc<RwLock<Handlers>>,
     broadcaster: EventPublisher<BroadcastMessage>,
     game_event_publisher: EventPublisher<GameEvent>,
-    discord: Arc<OnceLock<(SharedDiscordConfig, DiscordOutbox)>>,
+    discord: Arc<OnceLock<DiscordChat>>,
 }
 
 impl CommandSubscriber {
@@ -34,8 +34,8 @@ impl CommandSubscriber {
         }
     }
 
-    pub fn set_discord_connection(&self, config: SharedDiscordConfig, outbox: DiscordOutbox) {
-        let _ = self.discord.set((config, outbox));
+    pub fn set_discord_connection(&self, chat: DiscordChat) {
+        let _ = self.discord.set(chat);
     }
 
     pub(crate) fn declaration(&self, name: &str) -> Option<&'static CommandDeclaration> {
@@ -78,8 +78,8 @@ impl CommandSubscriber {
         let Some(help) = self.help(source, show_all) else { return };
         match source {
             CommandSource::Discord => {
-                if let Some((config, outbox)) = self.discord.get() {
-                    outbox.send(config.general_chat_channel_id, help.into());
+                if let Some(chat) = self.discord.get() {
+                    chat.send(help.into());
                 }
             }
             CommandSource::GameChat => crate::unchained::features::native_chat::send_ingame_message(help.to_plain_text(), None),

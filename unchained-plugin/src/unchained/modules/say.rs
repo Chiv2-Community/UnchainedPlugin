@@ -7,7 +7,7 @@ use crate::unchained::commands::Command;
 use crate::unchained::events::models::{CommandRequest, CommandSource};
 
 #[unchained_plugin_proc_macros::game_command(input(any), role = "admin", name = "say", about = "Send a global message to the server")]
-#[derive(Parser, Clone)]
+#[derive(Parser)]
 pub struct SayArgs {
     #[arg(trailing_var_arg = true)]
     pub message: Vec<String>,

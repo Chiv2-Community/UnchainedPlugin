@@ -1,32 +1,5 @@
-//! The broadcast system is used for distributing rich messages to multiple message backends.
-//!
-//! # Architecture
-//!
-//! [`BroadcastMessage`] is the core model that represents a notification to be sent to users.
-//! It supports both simple text content and "rich" features (title, fields, footer, color, embed support)
-//! that can be rendered by sophisticated backends like Discord.
-//!
-//! # Backends
-//!
-//! The system broadcasts messages to several backends via subscribers:
-//! - **Discord**: Messages are converted to embeds or content and sent via [`DiscordBroadcastSubscriber`].
-//! - **Game Chat**: Messages are sent to the in-game chat via [`InGameChatBroadcastSubscriber`].
-//! - **Server Console**: Messages are printed to the server console via [`ConsoleChatBroadcastSubscriber`].
-//!
-//! # Usage in Project
-//!
-//! Broadcasts are triggered throughout the project for:
-//! - **Game Events**: Announcements like killstreaks, player joins/leaves.
-//! - **Admin Notifications**: Critical server alerts or crash reports (using [`Notify::Admin`]).
-//! - **Commands**: Feedback from commands like `!say` or `!vote`.
-//!
-//! Messages are typically published to the `message_broadcast_event_bus` defined in `src/features/events.rs`.
+//! Shared messages rendered for the console, game chat and Discord.
 use serenity::builder::{CreateEmbed, CreateEmbedFooter, CreateMessage};
-
-#[derive(Clone, Debug)]
-pub enum Notify {
-    Admin
-}
 
 pub use crate::unchained::events::rich_text::{RichText, RichTextChunk};
 
@@ -37,7 +10,6 @@ pub struct BroadcastMessage {
     pub fields: Vec<(RichText, RichText)>,
     pub footer: Option<RichText>,
     pub color: Option<u32>,
-    pub notify: Vec<Notify>,
 }
 
 impl BroadcastMessage {
@@ -70,17 +42,8 @@ impl BroadcastMessage {
         self
     }
 
-    pub fn notify(mut self, notify: Notify) -> Self {
-        self.notify.push(notify);
-        self
-    }
-
     pub fn content_ref(&self) -> Option<&RichText> {
         self.content.as_ref()
-    }
-
-    pub fn notify_roles(&self) -> &[Notify] {
-        &self.notify
     }
 
     pub fn to_plain_text(&self) -> String {
@@ -116,7 +79,6 @@ impl From<&BroadcastMessage> for CreateMessage {
             fields,
             footer,
             color,
-            notify: _,
         } = broadcast_message;
 
         let should_create_embed = title.is_some() || !fields.is_empty() || footer.is_some() || color.is_some();
