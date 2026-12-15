@@ -6,14 +6,14 @@ use crate::unchained::events::models::GameEvent;
 
 pub struct KillstreakSubscriber {
     streaks: HashMap<String, u32>,
-    broadcaster: &'static EventPublisher<BroadcastMessage>,
+    broadcaster: EventPublisher<BroadcastMessage>,
 }
 
 impl KillstreakSubscriber {
-    pub fn new(broadcaster: &'static EventPublisher<BroadcastMessage>) -> Self {
+    pub fn new(broadcaster: &EventPublisher<BroadcastMessage>) -> Self {
         Self {
             streaks: HashMap::new(),
-            broadcaster,
+            broadcaster: broadcaster.clone(),
         }
     }
 
@@ -56,5 +56,4 @@ impl Subscriber<GameEvent> for KillstreakSubscriber {
         }
     }
 
-    async fn on_tick(&mut self) {}
 }

@@ -1,4 +1,4 @@
-use crate::unchained::commands::NATIVE_COMMAND_QUEUE;
+use crate::unchained::commands::queue_native_command;
 use crate::unchained::modules::vote::VoteType;
 use clap::Parser;
 
@@ -18,8 +18,7 @@ impl VoteType<AddBotsVoteArgs> for AddBotsVote {
     fn min_yes_vote_ratio(&self) -> f32 { 0.5 }
     fn min_votes_required_ratio(&self) -> f32 { 0.3 }
     fn on_success(&self, args: AddBotsVoteArgs) {
-        let mut queue = NATIVE_COMMAND_QUEUE.lock().unwrap();
-        queue.push(format!("addplayerbots {}", args.count));
+        queue_native_command(format!("addplayerbots {}", args.count));
     }
 }
 
@@ -37,7 +36,6 @@ impl VoteType<NoBotsVoteArgs> for NoBotsVote {
     fn min_yes_vote_ratio(&self) -> f32 { 0.5 }
     fn min_votes_required_ratio(&self) -> f32 { 0.1 }
     fn on_success(&self, _args: NoBotsVoteArgs) {
-        let mut queue = NATIVE_COMMAND_QUEUE.lock().unwrap();
-        queue.push("disablespawningbots".into());
+        queue_native_command("disablespawningbots");
     }
 }

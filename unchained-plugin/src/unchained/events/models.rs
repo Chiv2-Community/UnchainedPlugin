@@ -52,14 +52,10 @@ pub struct MatchEnd {
 
 #[derive(Debug, Display, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
 pub enum ChatSource {
-    Discord(ChatType),
-    Console(ChatType),
+    Discord,
     #[strum(to_string = "Game")]
     Native(NativeChat),
 }
-
-#[derive(Debug, Display, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
-pub enum ChatType { Admin, Global, Team }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameChatMessage {
@@ -75,31 +71,24 @@ pub enum NativeChat {
 }
 
 impl GameChatMessage {
-    pub fn chat_type(&self) -> ChatType {
+    pub fn channel(&self) -> &'static str {
         match self.chat_source {
-            ChatSource::Discord(channel) | ChatSource::Console(channel) => channel,
-            ChatSource::Native(NativeChat::Player { channel, .. }) => match channel {
-                EChatType::AllSay => ChatType::Global,
-                EChatType::Admin => ChatType::Admin,
-                _ => ChatType::Team,
-            },
-            ChatSource::Native(NativeChat::System { .. }) => ChatType::Global,
+            ChatSource::Discord => "Global",
+            ChatSource::Native(NativeChat::Player { channel, .. } | NativeChat::System { channel }) => channel.as_str(),
         }
     }
 
     pub fn faction(&self) -> &'static str {
         match self.chat_source {
-            ChatSource::Discord(_) => "Discord",
+            ChatSource::Discord => "Discord",
             ChatSource::Native(NativeChat::System { .. }) => "System",
             ChatSource::Native(NativeChat::Player { faction, .. }) => faction.map(EFaction::as_str).unwrap_or("Unknown"),
-            ChatSource::Console(_) => "Console",
         }
     }
 
     pub fn chat_label(&self) -> String {
         let label = match self.chat_source {
-            ChatSource::Discord(_) => "Discord",
-            ChatSource::Console(channel) => channel.into(),
+            ChatSource::Discord => "Discord",
             ChatSource::Native(NativeChat::System { channel: EChatType::AllSay }) if !self.sender.is_empty() => "All",
             ChatSource::Native(NativeChat::System { .. }) => "System",
             ChatSource::Native(NativeChat::Player { channel, faction }) => match channel {
@@ -114,22 +103,28 @@ impl GameChatMessage {
         label.to_ascii_uppercase()
     }
 
-    /// Only non-command native global player records may be relayed externally.
+    /// Discord logs may include Discord messages and ordinary global player chat.
     pub fn is_relayable(&self) -> bool {
         match self.chat_source {
             ChatSource::Native(NativeChat::Player { channel: EChatType::AllSay, .. }) => !self.message.starts_with('!'),
             ChatSource::Native(_) => false,
-            ChatSource::Discord(_) | ChatSource::Console(_) => true,
+            ChatSource::Discord => true,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Display)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display)]
 pub enum CommandSource {
     GameChat,
     Discord,
     ClientConsole,
     ServerConsole
+}
+
+impl CommandSource {
+    pub fn is_console(self) -> bool {
+        matches!(self, Self::ServerConsole | Self::ClientConsole)
+    }
 }
 
 #[derive(Debug, Clone)]

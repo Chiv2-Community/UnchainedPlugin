@@ -21,14 +21,14 @@ enum DuelState {
 
 pub struct DuelManagerSubscriber {
     state: DuelState,
-    broadcaster: &'static EventPublisher<BroadcastMessage>,
+    broadcaster: EventPublisher<BroadcastMessage>,
 }
 
 impl DuelManagerSubscriber {
-    pub fn new(broadcaster: &'static EventPublisher<BroadcastMessage>) -> Self {
+    pub fn new(broadcaster: &EventPublisher<BroadcastMessage>) -> Self {
         Self {
             state: DuelState::Idle,
-            broadcaster,
+            broadcaster: broadcaster.clone(),
         }
     }
 
@@ -132,5 +132,4 @@ impl Subscriber<GameEvent> for DuelManagerSubscriber {
         }
     }
 
-    async fn on_tick(&mut self) {}
 }

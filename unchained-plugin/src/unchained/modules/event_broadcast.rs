@@ -8,15 +8,17 @@ const MAX_BATCH_SIZE: usize = 10;
 pub struct EventBroadcastSubscriber {
     pending_joins: Vec<String>,
     pending_leaves: Vec<String>,
-    broadcaster: &'static EventPublisher<BroadcastMessage>,
+    broadcaster: EventPublisher<BroadcastMessage>,
+    server_started: bool,
 }
 
 impl EventBroadcastSubscriber {
-    pub fn new(broadcaster: &'static EventPublisher<BroadcastMessage>) -> Self {
+    pub fn new(broadcaster: &EventPublisher<BroadcastMessage>) -> Self {
         Self {
             pending_joins: Vec::new(),
             pending_leaves: Vec::new(),
-            broadcaster,
+            broadcaster: broadcaster.clone(),
+            server_started: false,
         }
     }
 
@@ -49,8 +51,6 @@ enum PresenceAction {
     Left,
 }
 
-static mut SERVER_STARTED: bool = false;
-
 #[async_trait]
 impl Subscriber<GameEvent> for EventBroadcastSubscriber {
     fn identifier(&self) -> &'static str {
@@ -74,14 +74,14 @@ impl Subscriber<GameEvent> for EventBroadcastSubscriber {
             GameEvent::MapChangeEvent(map_change) => {
                 let new_map_name = &map_change.new_map_name;
 
-                if !unsafe { SERVER_STARTED } {
+                if !self.server_started {
                     self.broadcaster.publish(
                         BroadcastMessage::new()
                             .title("🚀️ Server Started")
                             .content(format!("Map {new_map_name}."))
                             .color(0x5865F2)
                     );
-                    unsafe { SERVER_STARTED = true };
+                    self.server_started = true;
                 } else {
                     self.broadcaster.publish(
                         BroadcastMessage::new()
@@ -134,9 +134,8 @@ mod tests {
 
     #[tokio::test]
     async fn tick_flushes_joins_then_leaves_without_repeating_them() {
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let broadcaster = Box::leak(Box::new(EventPublisher::new(sender)));
-        let mut subscriber = EventBroadcastSubscriber::new(broadcaster);
+        let (broadcaster, mut receiver) = EventPublisher::channel();
+        let mut subscriber = EventBroadcastSubscriber::new(&broadcaster);
         subscriber.pending_joins.push("Alice".into());
         subscriber.pending_leaves.push("Bob".into());
         subscriber.on_tick().await;

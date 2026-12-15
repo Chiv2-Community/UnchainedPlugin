@@ -1,5 +1,5 @@
 ﻿use clap::Parser;
-use crate::unchained::commands::NATIVE_COMMAND_QUEUE;
+use crate::unchained::commands::queue_native_command;
 use crate::unchained::modules::vote::VoteType;
 
 #[derive(Parser, Clone, Debug)]
@@ -17,7 +17,6 @@ impl VoteType<EndMapVoteArgs> for EndMapVote {
     fn min_yes_vote_ratio(&self) -> f32 { 0.6 }
     fn min_votes_required_ratio(&self) -> f32 { 0.5 }
     fn on_success(&self, _args: EndMapVoteArgs) {
-        let mut queue = NATIVE_COMMAND_QUEUE.lock().unwrap();
-        queue.push("tbsendgame 1".into());
+        queue_native_command("tbsendgame 1");
     }
 }

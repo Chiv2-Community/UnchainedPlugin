@@ -3,12 +3,11 @@
 //! or `features/discord.rs`. [`CommandHandler`] exposes it to the
 //! [subscriber](crate::unchained::modules::command::CommandSubscriber) as an [`ErasedCommand`].
 use std::marker::PhantomData;
-use std::sync::Mutex;
 use async_trait::async_trait;
 use clap::Parser;
 use crate::unchained::events::models::{CommandRequest, CommandSource};
 
-pub static NATIVE_COMMAND_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+pub use crate::unchained::runtime_modifications::unchained_integration::game_thread::queue_native_command;
 
 /// Routing metadata emitted by `#[game_command]`.
 #[derive(Debug)]
@@ -41,7 +40,7 @@ pub enum CommandError {
     Failed(String),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CommandSources {
     pub console: bool,
     pub server_console: bool,
@@ -66,36 +65,19 @@ impl CommandSources {
             .into_iter().filter(move |source| self.accepts(source))
     }
 
-    fn labels(self, emoji: bool) -> impl Iterator<Item = &'static str> {
-        self.allowed()
-            .filter(move |source| !(self.console && *source == CommandSource::ServerConsole))
-            .map(move |source| match (source, emoji) {
-                (CommandSource::ServerConsole, false) => "Server Console",
-                (CommandSource::ClientConsole, false) => "Console",
-                (CommandSource::ClientConsole, true) => "🖳",
-                (CommandSource::ServerConsole, true) => "🖥",
-                (CommandSource::GameChat, false) => "Game",
-                (CommandSource::GameChat, true) => "🎮",
-                (CommandSource::Discord, false) => "Discord",
-                (CommandSource::Discord, true) => "💬",
-            })
-    }
-
-    fn tag(self, emoji: bool) -> String {
+    fn label(self) -> String {
         if self == Self::ALL {
-            return if emoji { "🌐" } else { "[Global]" }.into();
+            return "Global".into();
         }
-        let labels: Vec<_> = self.labels(emoji).collect();
-        if emoji { labels.concat() } else { format!("[{}]", labels.join("+")) }
-    }
-
-    pub fn legend(self, emoji: bool) -> String {
-        let description = match self.labels(false).collect::<Vec<_>>().as_slice() {
-            _ if self == Self::ALL => "Executable from anywhere".to_owned(),
-            [single] => format!("{single} Only"),
-            labels => labels.join(" or "),
-        };
-        format!("{}-{description}", self.tag(emoji))
+        self.allowed()
+            .filter(|source| !(self.console && *source == CommandSource::ServerConsole))
+            .map(|source| match source {
+                CommandSource::ServerConsole => "Server Console",
+                CommandSource::ClientConsole => "Console",
+                CommandSource::GameChat => "Game",
+                CommandSource::Discord => "Discord",
+            })
+            .collect::<Vec<_>>().join("+")
     }
 }
 
@@ -118,7 +100,7 @@ pub trait ErasedCommand: Send + Sync {
     fn group(&self) -> &'static str;
     fn declaration(&self) -> &'static CommandDeclaration;
     fn sources(&self) -> CommandSources { self.declaration().sources }
-    fn help(&self, show_emojis: bool, show_key: bool) -> String;
+    fn help(&self, source: CommandSource, show_all: bool) -> String;
     async fn execute(&self, command: &CommandRequest) -> Result<(), CommandError>;
 }
 
@@ -127,11 +109,7 @@ pub struct CommandHandler<T, Args> {
     _phantom: PhantomData<Args>,
 }
 
-impl<T, Args> CommandHandler<T, Args>
-where
-    T: Command<Args>,
-    Args: CommandArgs,
-{
+impl<T: Command<Args>, Args: CommandArgs> CommandHandler<T, Args> {
     pub fn new(command: T) -> Self {
         Self {
             command,
@@ -154,17 +132,17 @@ where
         &Args::DECLARATION
     }
 
-    fn help(&self, show_emojis: bool, show_key: bool) -> String {
-        let source_tag = if show_key { self.sources().tag(show_emojis) } else { String::new() };
-
+    fn help(&self, source: CommandSource, show_all: bool) -> String {
+        let prefix = if source.is_console() { "" } else { "!" };
+        let source_tag = if show_all { format!("[{}] ", self.sources().label()) } else { String::new() };
         let role = match &self.declaration().rpc {
-            Some(RpcRole::Required(role)) => format!("[{role}]"),
-            Some(RpcRole::Inherit) => "[native role]".into(),
+            Some(RpcRole::Required(role)) => format!("[{role}] "),
+            Some(RpcRole::Inherit) => "[native role] ".into(),
             None => String::new(),
         };
         let cmd = Args::command();
         let description = cmd.get_about().map(|about| about.to_string()).unwrap_or_default();
-        format!("`{}` - {source_tag}{role} *{description}*", usage("!", &cmd))
+        format!("{} - {source_tag}{role}{description}", usage(prefix, &cmd))
     }
 
     async fn execute(&self, command: &CommandRequest) -> Result<(), CommandError> {

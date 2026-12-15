@@ -12,19 +12,19 @@ use crate::unchained::events::models::{AdminAlert, CommandRequest, GameEvent};
 pub struct AdminAlertModule {
     outbox: DiscordOutbox,
     discord_config: SharedDiscordConfig,
-    game_event_publisher: &'static EventPublisher<GameEvent>,
+    game_event_publisher: EventPublisher<GameEvent>,
 }
 
 impl AdminAlertModule {
     pub fn new(
         outbox: DiscordOutbox,
         discord_config: SharedDiscordConfig,
-        game_event_publisher: &'static EventPublisher<GameEvent>,
+        game_event_publisher: &EventPublisher<GameEvent>,
     ) -> Self {
         Self {
             outbox,
             discord_config,
-            game_event_publisher,
+            game_event_publisher: game_event_publisher.clone(),
         }
     }
 }
