@@ -1,11 +1,11 @@
 //! Route console input through the command bus or the native engine.
 #[cfg(feature = "server_registration")]
 use crate::unchained::features::console::try_forward_console;
-use crate::unchained::tools::command_parser::{parse_command, Command};
 use crate::unchained::{
     commands::{queue_native_command, CommandDeclaration},
-    events::models::{CommandActor, GameEvent},
+    events::models::{CommandActor, CommandSource, GameEvent},
     features::events::EVENT_SYSTEM,
+    tools::command_parser::{command_words, Command},
 };
 
 #[derive(Clone, Copy)]
@@ -18,9 +18,6 @@ pub(crate) enum ConsoleInput {
 impl ConsoleInput {
     pub(super) fn read_lines(self, reader: impl std::io::BufRead) {
         for line in reader.lines().map_while(Result::ok) {
-            if matches!(self, Self::Rcon) && !line.trim().is_empty() {
-                swarn!("RCON Received: {}", line.trim());
-            }
             if let Some(native) = dispatch_console_line(&line, self) {
                 queue_native_command(native);
             }
@@ -33,14 +30,10 @@ impl ConsoleInput {
     }
 }
 
-/// Where one console line goes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum ConsoleRoute {
-    /// Nothing to do (empty line, or a server line that cannot be tokenized).
     Ignore,
-    /// Forward the line verbatim to the native engine console.
     Native,
-    /// Publish a plugin command request.
     Command(Command),
 }
 
@@ -51,9 +44,9 @@ fn route_console_line(line: &str, is_server: bool, is_plugin_command: impl Fn(&s
         return ConsoleRoute::Ignore;
     }
 
-    match parse_command(line) {
-        Some(command) if command.name == "help" || is_plugin_command(&command.name) => {
-            ConsoleRoute::Command(command)
+    match command_words(line) {
+        Some((name, args)) if name == "help" || is_plugin_command(&name) => {
+            ConsoleRoute::Command(Command::from_words(line, name, args))
         }
         None if is_server => ConsoleRoute::Ignore,
         _ => ConsoleRoute::Native,
@@ -64,16 +57,20 @@ fn route_console_line(line: &str, is_server: bool, is_plugin_command: impl Fn(&s
 pub(crate) fn dispatch_console_line(line: &str, input: ConsoleInput) -> Option<&str> {
     let is_server = crate::cli_args().is_server();
     let line = line.trim();
+    if matches!(input, ConsoleInput::Rcon) && !line.is_empty() {
+        swarn!("RCON Received: {line}");
+    }
     if !is_server && try_forward_console(line) {
         return None;
     }
-    let (source, actor) = CommandActor::console(is_server);
+    let source = CommandSource::console(is_server);
     let registered = |name: &str| EVENT_SYSTEM.command_subscriber.declaration(name)
-        .is_some_and(|d| d.sources.contains(&source) && input.allows(name, d));
+        .is_some_and(|d| input.allows(name, d) && d.sources.contains(&source));
     match route_console_line(line, is_server, registered) {
         ConsoleRoute::Ignore => None,
         ConsoleRoute::Native => Some(line),
         ConsoleRoute::Command(command) => {
+            let actor = CommandActor::console(is_server);
             EVENT_SYSTEM.game_event_publisher.publish(GameEvent::CommandRequestEvent(command.into_request(actor, source)));
             None
         }

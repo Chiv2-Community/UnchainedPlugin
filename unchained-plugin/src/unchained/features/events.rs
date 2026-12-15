@@ -109,9 +109,8 @@ mod tests {
         let vote = mock_command_request(mock_actor("Player"), "vote", vec!["next-map".into()]);
         commands.on_event(&GameEvent::CommandRequestEvent(vote)).await;
         assert!(matches!(events.try_recv(), Ok(GameEvent::CommandExecutedEvent(_))));
-        let (source, actor) = CommandActor::console(true);
-        let mut cancel = mock_command_request(actor, "cancel", vec![]);
-        cancel.source = source;
+        let mut cancel = mock_command_request(CommandActor::console(true), "cancel", vec![]);
+        cancel.source = crate::unchained::commands::CommandSource::ServerConsole;
         let event = GameEvent::CommandRequestEvent(cancel);
         commands.on_event(&event).await;
         assert!(matches!(events.try_recv(), Ok(GameEvent::CommandExecutedEvent(_))));
