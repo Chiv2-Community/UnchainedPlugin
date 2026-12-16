@@ -1,19 +1,14 @@
 //! Capture player/system chat and dispatch chat commands.
 
-use unchained_sdk::Chivalry2::Engine::AActor;
-use unchained_sdk::Chivalry2::Engine::AController;
-use unchained_sdk::Chivalry2::Engine::FName;
-use unchained_sdk::Chivalry2::Engine::FString;
-use unchained_sdk::Chivalry2::Engine::*;
+use unchained_sdk::Chivalry2::Engine::{AActor, AController, APawn, APlayerController, FName, FString, UObjectType};
 use unchained_sdk::Chivalry2::TBL::{ATBLGameMode, ATBLPlayerController, ATBLPlayerState, EChatType::EChatType};
 use crate::unchained::events::models::GameChatMessage;
 use crate::unchained::events::models::GameEvent;
-use crate::unchained::events::models::NativeChat;
 use crate::unchained::events::models::{
-    ActorIdentity, ActorPermissions, ChatSource, CommandActor, CommandRequest, CommandSource,
-    PermissionFlags,
+    ChatSource, CommandActor, CommandRequest, CommandSource,
 };
 use crate::unchained::features::events::EVENT_SYSTEM;
+use crate::unchained::features::administration::is_local_host;
 use crate::unchained::tools::command_parser::parse_command;
 use regex::Regex;
 
@@ -29,9 +24,15 @@ pub(crate) unsafe fn client_receive_chat_detour(
     // Hosts capture once at BroadcastChat, not once per local recipient.
     if !has_authority() {
         if let Some(player) = unsafe { ATBLPlayerState::from_ptr(sender) } {
-            capture_chat(player, message, chat_type);
+            capture_chat(player, message, chat_type, false);
         }
     }
+    // Only the host's own chat gets a local dev marker. Keep native flags for all senders.
+    let is_sender_dev = is_sender_dev || !sender.is_null() && unsafe {
+        ATBLPlayerController::from_ptr(this).is_some_and(|recipient| {
+            recipient.base.base.player_state == sender.cast() && is_local_host(recipient)
+        })
+    };
     unsafe {
         this.ClientReceiveChat_Implementation(sender, message, chat_type, is_sender_dev, override_color);
     }
@@ -48,7 +49,9 @@ pub(crate) unsafe fn broadcast_chat_detour(
     if let Some(player) =
         unsafe { AActor::from_ptr(sender).and_then(|actor| actor_player_state(actor)) }
     {
-        if capture_chat(player, message, chat_type) { return; }
+        if capture_chat(player, message, chat_type, crate::cli_args().is_server() && has_authority()) {
+            return;
+        }
     }
     unsafe {
         this.BroadcastChat(sender, message, chat_type, override_color);
@@ -64,13 +67,7 @@ pub(crate) unsafe fn client_message_detour(
 ) {
     if let Some(message) = (unsafe { message.as_ref() }).and_then(|s| s.copy_to_string().ok()) {
         if let Some((chat_type, sender, message)) = system_message(&message) {
-            EVENT_SYSTEM
-                .game_event_publisher
-                .publish(GameEvent::GameChatMessageEvent(GameChatMessage {
-                    sender: sender.unwrap_or_default().into(),
-                    message: message.into(),
-                    chat_source: ChatSource::Native(NativeChat::System { channel: chat_type }),
-                }));
+            record_system_message(chat_type, sender.unwrap_or_default(), message);
         }
     }
     unsafe {
@@ -78,7 +75,15 @@ pub(crate) unsafe fn client_message_detour(
     }
 }
 
-pub(crate) fn has_authority() -> bool {
+pub(super) fn record_system_message(channel: EChatType, sender: &str, message: &str) {
+    EVENT_SYSTEM.game_event_publisher.publish(GameEvent::GameChatMessageEvent(GameChatMessage {
+        sender: sender.into(),
+        message: message.into(),
+        chat_source: ChatSource::System { channel },
+    }));
+}
+
+fn has_authority() -> bool {
     crate::globals()
         .world()
         .is_some_and(|world| unsafe { !(*world).authority_game_mode.is_null() })
@@ -86,90 +91,69 @@ pub(crate) fn has_authority() -> bool {
 
 /// # Safety
 /// UObjectType::from_ptr's game-thread, lifetime and layout requirements apply.
-pub(crate) unsafe fn actor_player_state(sender: &AActor) -> Option<&ATBLPlayerState> {
-    use unchained_sdk::Chivalry2::Engine::APawn;
+unsafe fn actor_player_state(sender: &AActor) -> Option<&ATBLPlayerState> {
     // BroadcastChat accepts either a pawn or a controller, not a PlayerState.
     unsafe {
         let object = &sender.base;
         let player = if let Some(pawn) = object.uobj_cast::<APawn>() {
             pawn.player_state()?
-        } else if let Some(controller) = object.uobj_cast::<AController>() {
-            controller.player_state()?
         } else {
-            return None;
+            object.uobj_cast::<AController>()?.player_state()?
         };
         player.base.base.base.uobj_cast::<ATBLPlayerState>()
     }
 }
 
-/// Returns true when a private command should be withheld from the native broadcast.
-pub(crate) fn capture_chat(player: &ATBLPlayerState, message: *const FString, chat_type: u32) -> bool {
+/// Return true when a role edit must not reach the native chat broadcast.
+fn capture_chat(player: &ATBLPlayerState, message: *const FString, chat_type: u32, authoritative: bool) -> bool {
     let Some(message) = (unsafe { message.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
         return false;
     };
-    let Some(chat_type) = u8::try_from(chat_type)
-        .ok()
-        .and_then(|value| EChatType::try_from(value).ok())
-    else {
+    let Some(chat_type) = EChatType::from_repr(chat_type as usize) else {
         swarn!("Invalid native chat type: {chat_type}");
         return false;
     };
     #[cfg(feature = "server_registration")]
-    let private = crate::unchained::tools::hook_globals::cli_args().is_server()
+    let private = crate::cli_args().is_server()
         && message.strip_prefix('!').and_then(|line| line.split_whitespace().next())
             .is_some_and(crate::unchained::modules::administration_roles::is_role_command);
+    #[cfg(not(feature = "server_registration"))]
+    let private = false;
     let Ok(sender) = player.base.player_name_private.copy_to_string() else {
-        #[cfg(feature = "server_registration")]
         return private;
-        #[cfg(not(feature = "server_registration"))]
-        return false;
     };
-    let command = player_command_event(&sender, &message, chat_type);
+    let player_id = authoritative.then_some(player.base.player_id as u64);
+    let command = player_command(&sender, &message, chat_type, player_id);
     #[cfg(feature = "server_registration")]
-    let command = command.filter(|_| {
-        !crate::unchained::features::console::handle_chat(player, message.strip_prefix('!').unwrap_or(&message), has_authority())
-    });
+    let private = private || command.as_ref().is_some_and(|(_, req)|
+        crate::unchained::modules::administration_roles::is_role_command(&req.name));
     #[cfg(feature = "server_registration")]
-    if private { return true; }
-    EVENT_SYSTEM
-        .game_event_publisher
-        .publish(GameEvent::GameChatMessageEvent(GameChatMessage {
+    let command = command.map(|(line, request)| crate::unchained::features::console::handle_chat(player, line, request));
+    #[cfg(not(feature = "server_registration"))]
+    let command = command.map(|(_, request)| GameEvent::CommandRequestEvent(request));
+    let events = &EVENT_SYSTEM.game_event_publisher;
+    if !private {
+        events.publish(GameEvent::GameChatMessageEvent(GameChatMessage {
             sender,
             message,
-            chat_source: ChatSource::Native(NativeChat::Player {
-                channel: chat_type,
-                faction: Some(player.faction),
-            }),
+            chat_source: ChatSource::Player { channel: chat_type, faction: Some(player.faction) },
         }));
-    if let Some(event) = command {
-        EVENT_SYSTEM.game_event_publisher.publish(event);
     }
-    false
+    if let Some(event) = command {
+        events.publish(event);
+    }
+    private
 }
 
-fn player_command_event(sender: &str, message: &str, chat_type: EChatType) -> Option<GameEvent> {
+fn player_command<'a>(sender: &str, message: &'a str, chat_type: EChatType, player_id: Option<u64>) -> Option<(&'a str, CommandRequest)> {
+    let player_id = player_id?;
     if chat_type != EChatType::AllSay {
         return None;
     }
     let content = message.strip_prefix('!')?;
-    let (name, args, raw_args) = parse_command(content)?;
-    let actor = CommandActor {
-        display_name: sender.into(),
-        identity: ActorIdentity::GamePlayer {
-            player_id: 0, // TODO
-            display_name: sender.into(),
-        },
-        permissions: ActorPermissions {
-            flags: PermissionFlags::USER | PermissionFlags::START_VOTE, // TODO: Figure out when this is an admin user
-        },
-    };
-    Some(GameEvent::CommandRequestEvent(CommandRequest {
-        name,
-        args,
-        raw_args,
-        actor,
-        source: CommandSource::GameChat,
-    }))
+    let command = parse_command(content)?;
+    let actor = CommandActor::player(player_id, sender.into());
+    Some((content, command.into_request(actor, CommandSource::GameChat)))
 }
 
 fn system_message(line: &str) -> Option<(EChatType, Option<&str>, &str)> {
@@ -181,11 +165,7 @@ fn system_message(line: &str) -> Option<(EChatType, Option<&str>, &str)> {
         if caps.name("player").is_some() {
             return None;
         }
-        match caps["channel"]
-            .parse::<u8>()
-            .ok()
-            .and_then(|value| EChatType::try_from(value).ok())
-        {
+        match caps["channel"].parse().ok().and_then(EChatType::from_repr) {
             Some(channel) => (channel, &line[caps.get(0).unwrap().end()..]),
             None => (EChatType::ServerSay, line),
         }
@@ -209,17 +189,21 @@ fn system_message(line: &str) -> Option<(EChatType, Option<&str>, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::unchained::events::models::ActorIdentity;
 
     #[test]
     fn global_player_command_preserves_arguments() {
-        let Some(GameEvent::CommandRequestEvent(command)) =
-            player_command_event("Player", "!vote kick\nreason", EChatType::AllSay)
-        else {
-            panic!("missing command event");
-        };
+        let (line, command) = player_command("Player", "!vote kick\nreason", EChatType::AllSay, Some(42)).unwrap();
+        assert_eq!(line, "vote kick\nreason");
         assert_eq!(command.name, "vote");
+        assert!(matches!(command.actor.identity, ActorIdentity::GamePlayer { player_id: 42, .. }));
         assert_eq!(command.args, ["kick", "reason"]);
         assert_eq!(command.raw_args, "kick\nreason");
+    }
+
+    #[test]
+    fn receiving_clients_never_dispatch_player_commands() {
+        assert!(player_command("Player", "!help", EChatType::AllSay, None).is_none());
     }
 
     #[test]
@@ -229,32 +213,24 @@ mod tests {
             .copied()
             .filter(|channel| *channel != EChatType::AllSay)
         {
-            assert!(player_command_event("Player", "!vote kick", channel).is_none());
+            assert!(player_command("Player", "!vote kick", channel, Some(42)).is_none());
         }
     }
 
     #[test_case::test_case("hello\nworld"; "ordinary_chat")]
     #[test_case::test_case("!"; "empty_command")]
     fn global_noncommands_are_ignored(message: &str) {
-        assert!(player_command_event("Player", message, EChatType::AllSay).is_none());
+        assert!(player_command("Player", message, EChatType::AllSay, Some(42)).is_none());
     }
 
     #[test]
-    fn console_named_player_keeps_game_chat_permissions() {
-        let Some(GameEvent::CommandRequestEvent(command)) =
-            player_command_event("Console", "!cmd quit", EChatType::AllSay)
-        else {
-            panic!("missing command event");
-        };
+    fn console_named_player_keeps_game_chat_identity() {
+        let (_, command) = player_command("Console", "!cmd quit", EChatType::AllSay, Some(42)).unwrap();
         assert_eq!(command.source, CommandSource::GameChat);
         assert!(matches!(
             command.actor.identity,
             ActorIdentity::GamePlayer { .. }
         ));
-        assert_eq!(
-            command.actor.permissions.flags,
-            PermissionFlags::USER | PermissionFlags::START_VOTE
-        );
     }
 
     #[test_case::test_case("Player Name <0>: [Console] Hello"; "console_prefix_in_body")]

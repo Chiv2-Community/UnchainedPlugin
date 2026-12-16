@@ -1,169 +1,152 @@
-//! Route host and client stdin and queue commands for the native console.
-#[cfg(all(feature = "cli_commands", not(feature = "server_registration")))]
-use crate::unchained::commands::CommandDeclaration;
-use crate::unchained::modules::administration::HostModerationCommand;
-#[cfg(feature = "cli_commands")]
+//! Route console input through the command bus or the native engine.
+#[cfg(feature = "server_registration")]
+use crate::unchained::features::console::try_forward_console;
 use crate::unchained::{
-    events::models::{
-        ActorIdentity, ActorPermissions, CommandActor, CommandRequest, CommandSource, GameEvent, PermissionFlags,
-    },
+    commands::{queue_native_command, CommandDeclaration},
+    events::models::{CommandActor, CommandSource, GameEvent},
     features::events::EVENT_SYSTEM,
+    modules::administration::HostModerationCommand,
+    tools::command_parser::{command_words, Command},
 };
-use std::sync::Mutex;
 
-pub static NATIVE_COMMAND_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// Where one console (stdin) line goes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConsoleRoute {
-    /// Nothing to do (empty line, or a server line that cannot be tokenized).
-    Ignore,
-    /// Forward the line verbatim to the native engine console.
-    Native(String),
-    /// Local server stdin only. RCON also uses CommandSource::ServerConsole.
-    HostModeration(Result<HostModerationCommand, String>),
-    /// Publish a plugin command request.
-    Command { name: String, args: Vec<String> },
+#[derive(Clone, Copy)]
+pub(crate) enum ConsoleInput {
+    Stdin,
+    Engine,
+    Rcon,
 }
 
-/// Decides what to do with one console line. Pure logic.
-///
-/// `is_plugin_command` gets the lowercased first token and tells whether it
-/// names a registered, console-eligible plugin command. On a client every line
-/// that is not `help` or a plugin command goes to the engine console verbatim,
-/// including lines shlex cannot tokenize (`say it's me`).
-#[cfg_attr(not(feature = "cli_commands"), allow(dead_code))]
-pub fn route_console_line(line: &str, is_server: bool, is_plugin_command: impl Fn(&str) -> bool) -> ConsoleRoute {
+impl ConsoleInput {
+    pub(super) fn read_lines(self, reader: impl std::io::BufRead) {
+        for line in reader.lines().map_while(Result::ok) {
+            if let Some(native) = dispatch_console_line(&line, self) {
+                queue_native_command(native);
+            }
+        }
+    }
+
+    fn allows(self, name: &str, declaration: &CommandDeclaration) -> bool {
+        declaration.rpc.is_none() || match self {
+            Self::Stdin => true,
+            Self::Engine => false,
+            Self::Rcon => name == "say" || (cfg!(feature = "server_registration") && matches!(name, "add-role" | "remove-role")),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ConsoleRoute {
+    Ignore,
+    Native,
+    HostModeration(Result<HostModerationCommand, String>),
+    Command(Command),
+}
+
+/// Both consoles forward unknown commands to the engine. Only clients forward malformed input.
+fn route_console_line(line: &str, is_server: bool, is_plugin_command: impl Fn(&str) -> bool) -> ConsoleRoute {
     let line = line.trim();
-    if line.is_empty() {
+    if line.is_empty() || line.starts_with('#') {
         return ConsoleRoute::Ignore;
     }
-    let Some(parts) = shlex::split(line) else {
-        return if is_server {
-            ConsoleRoute::Ignore
-        } else {
-            ConsoleRoute::Native(line.to_string())
-        };
+
+    let Some((name, args)) = command_words(line) else {
+        return if is_server { ConsoleRoute::Ignore } else { ConsoleRoute::Native };
     };
-    let Some(first) = parts.first() else {
-        return ConsoleRoute::Ignore;
-    };
-    let name = first.to_lowercase();
     if is_server {
-        if let Some(command) = HostModerationCommand::parse(&name, &parts[1..]) {
+        if let Some(command) = HostModerationCommand::parse(&name, &args) {
             return ConsoleRoute::HostModeration(command);
         }
     }
-    if name == "help" {
-        ConsoleRoute::Command {
-            name: "help".to_string(),
-            args: parts[1..].to_vec(),
-        }
-    } else if is_plugin_command(&name) {
-        ConsoleRoute::Command {
-            name: first.clone(),
-            args: parts[1..].to_vec(),
-        }
-    } else if is_server {
-        // Server: unrecognized lines go to the engine's `cmd`.
-        ConsoleRoute::Command {
-            name: "cmd".to_string(),
-            args: parts,
-        }
+    if name == "help" || is_plugin_command(&name) {
+        ConsoleRoute::Command(Command::from_words(line, name, args))
     } else {
-        ConsoleRoute::Native(line.to_string())
+        ConsoleRoute::Native
     }
 }
 
-#[cfg(feature = "cli_commands")]
-pub fn spawn_cli_handler() {
-    std::thread::spawn(move || {
-        let input_source = std::io::stdin();
-        let mut buffer = String::new();
-
-        let is_server = crate::cli_args().is_server();
-        let source = if is_server {
-            CommandSource::ServerConsole
-        } else {
-            CommandSource::ClientConsole
-        };
-        while input_source.read_line(&mut buffer).is_ok_and(|count| count != 0) {
-            let line = buffer.trim();
-            if !is_server {
-                #[cfg(feature = "server_registration")]
-                let handled = crate::unchained::features::console::try_forward_console(line);
-                #[cfg(not(feature = "server_registration"))]
-                let handled = line.split_whitespace().next().is_some_and(|name| {
-                    inventory::iter::<CommandDeclaration>
-                        .into_iter()
-                        .any(|d| d.rpc.is_some() && (d.name)().eq_ignore_ascii_case(name))
-                });
-                if handled {
-                    #[cfg(not(feature = "server_registration"))]
-                    swarn!("Admin RPC support is disabled");
-                    buffer.clear();
-                    continue;
-                }
-            }
-            // A line names a plugin command when it matches a registered
-            // command that is console-eligible (ServerConsole or
-            // source-agnostic). This check runs on every instance so the
-            // console works for both dedicated servers and clients.
-            let is_plugin_command = |name: &str| {
-                EVENT_SYSTEM
-                    .command_subscriber
-                    .blocking_lock()
-                    .get_registered_commands()
-                    .iter()
-                    .any(|registered_command| {
-                        registered_command.name().to_lowercase() == name
-                            && registered_command.sources().accepts(&source)
-                    })
-            };
-
-            match route_console_line(&buffer, is_server, is_plugin_command) {
-                ConsoleRoute::Ignore => {}
-                ConsoleRoute::HostModeration(command) => match command.and_then(HostModerationCommand::run) {
+/// Return the native fallback to the caller: stdin queues it, the engine runs it directly.
+pub(crate) fn dispatch_console_line(line: &str, input: ConsoleInput) -> Option<&str> {
+    let is_server = crate::cli_args().is_server();
+    let line = line.trim();
+    if matches!(input, ConsoleInput::Rcon) && !line.is_empty() {
+        swarn!("RCON Received: {line}");
+    }
+    if !is_server && try_forward_console(line) {
+        return None;
+    }
+    let source = CommandSource::console(is_server);
+    let registered = |name: &str| EVENT_SYSTEM.command_subscriber.declaration(name)
+        .is_some_and(|d| input.allows(name, d) && d.sources.contains(&source));
+    match route_console_line(line, is_server, registered) {
+        ConsoleRoute::Ignore => None,
+        ConsoleRoute::Native => Some(line),
+        ConsoleRoute::HostModeration(command) => {
+            if matches!(input, ConsoleInput::Stdin) {
+                match command.and_then(HostModerationCommand::run) {
                     Ok(message) => sinfo!("{message}"),
                     Err(error) => swarn!("{error}"),
-                },
-                ConsoleRoute::Native(line) => NATIVE_COMMAND_QUEUE.lock().unwrap().push(line),
-                ConsoleRoute::Command { name, args } => {
-                    EVENT_SYSTEM
-                        .game_event_publisher
-                        .publish(GameEvent::CommandRequestEvent(CommandRequest {
-                            name,
-                            args,
-                            raw_args: buffer.clone(),
-                            actor: CommandActor {
-                                identity: if is_server {
-                                    ActorIdentity::ServerConsole
-                                } else {
-                                    ActorIdentity::ClientConsole
-                                },
-                                permissions: ActorPermissions {
-                                    flags: PermissionFlags::all(),
-                                },
-                                display_name: if is_server { "Server Console" } else { "Client Console" }.to_string(),
-                            },
-                            source: source.clone(),
-                        }));
                 }
             }
-            buffer.clear();
+            None
         }
+        ConsoleRoute::Command(command) => {
+            let actor = CommandActor::console(is_server);
+            EVENT_SYSTEM.game_event_publisher.publish(GameEvent::CommandRequestEvent(command.into_request(actor, source)));
+            None
+        }
+    }
+}
+
+#[cfg(not(feature = "server_registration"))]
+fn try_forward_console(line: &str) -> bool {
+    use std::sync::LazyLock;
+
+    // Remote handlers are declared in inventory but aren't registered on clients.
+    static RPC_NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
+        inventory::iter::<CommandDeclaration>
+            .into_iter()
+            .filter(|d| d.rpc.is_some())
+            .map(|d| (d.name)())
+            .collect()
     });
+    let Some(name) = line.split_whitespace().next() else { return false };
+    if !RPC_NAMES.iter().any(|rpc| rpc.eq_ignore_ascii_case(name)) {
+        return false;
+    }
+    swarn!("Admin RPC support is disabled");
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn command(name: &str, args: &[&str]) -> ConsoleRoute {
-        ConsoleRoute::Command {
+    #[test]
+    fn rcon_grants_say_and_role_edits_but_not_cmd() {
+        use crate::unchained::commands::CommandArgs;
+        use crate::unchained::modules::{cmd::CmdArgs, say::SayArgs};
+        assert!(ConsoleInput::Rcon.allows("say", &SayArgs::DECLARATION));
+        assert!(!ConsoleInput::Rcon.allows("cmd", &CmdArgs::DECLARATION));
+        #[cfg(feature = "server_registration")]
+        {
+            use crate::unchained::modules::administration_roles::{AddRoleArgs, RemoveRoleArgs};
+            assert!(ConsoleInput::Rcon.allows("add-role", &AddRoleArgs::DECLARATION));
+            assert!(ConsoleInput::Rcon.allows("remove-role", &RemoveRoleArgs::DECLARATION));
+        }
+        assert!(!ConsoleInput::Engine.allows("cmd", &CmdArgs::DECLARATION));
+        assert!(ConsoleInput::Stdin.allows("cmd", &CmdArgs::DECLARATION));
+        assert_eq!(
+            route_console_line("SaY \"!cmd quit\"", true, |name| name == "say"),
+            command("say", &["!cmd quit"], "\"!cmd quit\"")
+        );
+    }
+
+    fn command(name: &str, args: &[&str], raw_args: &str) -> ConsoleRoute {
+        ConsoleRoute::Command(Command {
             name: name.to_string(),
             args: args.iter().map(|a| a.to_string()).collect(),
-        }
+            raw_args: raw_args.into(),
+        })
     }
 
     #[test]
@@ -172,10 +155,9 @@ mod tests {
         for line in ["say it's me\n", "open \"Some Map", "exec foo\\"] {
             assert_eq!(
                 route_console_line(line, false, known),
-                ConsoleRoute::Native(line.trim().to_string())
+                ConsoleRoute::Native
             );
         }
-        // Servers never forwarded these lines; that is unchanged.
         assert_eq!(route_console_line("say it's me", true, known), ConsoleRoute::Ignore);
     }
 
@@ -184,29 +166,30 @@ mod tests {
         let known = |name: &str| name == "mod-list";
         assert_eq!(route_console_line("  \r\n", false, known), ConsoleRoute::Ignore);
         assert_eq!(route_console_line("", true, known), ConsoleRoute::Ignore);
+        assert_eq!(route_console_line("# comment", false, known), ConsoleRoute::Ignore);
+        assert_eq!(
+            route_console_line("say  \"hello world\"\r\n", true, |name| name == "say"),
+            command("say", &["hello world"], "\"hello world\"")
+        );
         assert_eq!(
             route_console_line("Mod-List -v\n", false, known),
-            command("Mod-List", &["-v"])
+            command("mod-list", &["-v"], "-v")
         );
         assert_eq!(
             route_console_line("HELP mod-list", true, known),
-            command("help", &["mod-list"])
+            command("help", &["mod-list"], "mod-list")
         );
-        assert_eq!(
-            route_console_line("stat fps\n", false, known),
-            ConsoleRoute::Native("stat fps".to_string())
-        );
-        assert_eq!(
-            route_console_line("stat fps", true, known),
-            command("cmd", &["stat", "fps"])
-        );
+        let native = r#"Open  "Some Map" -Flag"#;
+        for is_server in [false, true] {
+            assert_eq!(route_console_line(native, is_server, known), ConsoleRoute::Native);
+        }
     }
 
-    #[test_case::test_case("BanById abc permanent", &["BanById", "abc", "permanent"]; "ban id")]
-    #[test_case::test_case("BanByName abc permanent", &["BanByName", "abc", "permanent"]; "ban name")]
-    #[test_case::test_case("UnbanById abc", &["UnbanById", "abc"]; "unban id")]
-    fn account_moderation_routes_to_native_cmd(line: &str, tokens: &[&str]) {
-        assert_eq!(route_console_line(line, true, |_| false), command("cmd", tokens));
+    #[test_case::test_case("BanById abc permanent"; "ban id")]
+    #[test_case::test_case("BanByName abc permanent"; "ban name")]
+    #[test_case::test_case("UnbanById abc"; "unban id")]
+    fn account_moderation_routes_to_native_cmd(line: &str) {
+        assert_eq!(route_console_line(line, true, |_| false), ConsoleRoute::Native);
     }
 
     #[test_case::test_case("192.0.2.1"; "IPv4")]
@@ -235,7 +218,7 @@ mod tests {
                 route_console_line(&line, true, |_| false),
                 ConsoleRoute::HostModeration(Ok(expected))
             );
-            assert_eq!(route_console_line(&line, false, |_| false), ConsoleRoute::Native(line));
+            assert_eq!(route_console_line(&line, false, |_| false), ConsoleRoute::Native);
         }
     }
 
@@ -281,7 +264,7 @@ mod tests {
         );
         assert_eq!(
             route_console_line(line, false, |_| false),
-            ConsoleRoute::Native(line.into())
+            ConsoleRoute::Native
         );
     }
 }

@@ -7,11 +7,13 @@
 //! [`scan_map_markers`] reads every marker in the Asset Registry into
 //! [`map_marker_cache`]; `unchained::runtime_modifications::custom_loading_screens` looks maps up there.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::collections::{hash_map::Entry, HashMap};
+use std::sync::{LazyLock, Mutex};
 
-use crate::unchained::blueprints::mod_assets::MapMarkerOffsets;
-use crate::unchained::blueprints::mod_assets::MapMarkerRow;
+use crate::unchained::blueprints::mod_assets::{MapMarkerOffsets, MapMarkerRow};
+use super::mod_maps::{load_markers, marker_object_paths};
+
+static CACHE: LazyLock<MapMarkerCache> = LazyLock::new(MapMarkerCache::default);
 
 /// Asset Registry class name of the V2 map marker.
 pub const MAP_MARKER_V2_CLASS: &str = "DA_MapMarker_V2_C";
@@ -42,8 +44,7 @@ pub struct MapMarkerInfo {
 /// the `.Object` suffix or `?options`.
 pub fn map_name_from_path(path: &str) -> &str {
     let name = path.rsplit('/').next().unwrap_or(path);
-    let name = name.split('?').next().unwrap_or(name);
-    name.split('.').next().unwrap_or(name)
+    name.split(['?', '.']).next().unwrap_or(name)
 }
 
 /// One marker's fields as read from the engine object.
@@ -59,27 +60,25 @@ pub struct MapMarkerData {
 impl MapMarkerData {
     /// The cache entries this marker contributes, one per shipped (non-Held) map.
     pub fn map_infos(&self) -> Vec<MapMarkerInfo> {
-        self.rows
-            .iter()
-            .filter(|row| !row.held && !map_name_from_path(&row.map_path).is_empty())
-            .map(|row| {
-                let texture = if row.loading_screen.is_empty() {
-                    &self.default_loading_screen
-                } else {
-                    &row.loading_screen
-                };
-                MapMarkerInfo {
-                    marker_path: self.marker_path.clone(),
-                    map_name: map_name_from_path(&row.map_path).to_string(),
-                    map_path: row.map_path.clone(),
-                    loading_screen: (!texture.is_empty()).then(|| texture.clone()),
-                    title: row.map_name.clone(),
-                    subtitle: row.description.clone(),
-                    gamemode: row.gamemode,
-                    faction: row.faction,
-                }
+        self.entries().collect()
+    }
+
+    fn entries(&self) -> impl Iterator<Item = MapMarkerInfo> + '_ {
+        self.rows.iter().filter_map(|row| {
+            let name = map_name_from_path(&row.map_path);
+            if row.held || name.is_empty() { return None; }
+            let texture = if row.loading_screen.is_empty() { &self.default_loading_screen } else { &row.loading_screen };
+            Some(MapMarkerInfo {
+                marker_path: self.marker_path.clone(),
+                map_name: name.into(),
+                map_path: row.map_path.clone(),
+                loading_screen: (!texture.is_empty()).then(|| texture.clone()),
+                title: row.map_name.clone(),
+                subtitle: row.description.clone(),
+                gamemode: row.gamemode,
+                faction: row.faction,
             })
-            .collect()
+        })
     }
 }
 
@@ -96,12 +95,16 @@ impl MapMarkerCache {
 
     /// Adds an entry unless the map already has one. Returns whether it was added.
     pub fn insert(&self, info: MapMarkerInfo) -> bool {
-        let mut by_map = self.by_map.lock().unwrap();
-        let key = Self::key(&info.map_name);
-        if by_map.contains_key(&key) {
+        Self::insert_into(&mut self.by_map.lock().unwrap(), info)
+    }
+
+    fn insert_into(maps: &mut HashMap<String, MapMarkerInfo>, info: MapMarkerInfo) -> bool {
+        let Entry::Vacant(slot) = maps.entry(Self::key(&info.map_name)) else {
+            swarn!("Map marker {} lists {} ({}), which another marker already provides; keeping the first",
+                info.marker_path, info.map_name, info.map_path);
             return false;
-        }
-        by_map.insert(key, info);
+        };
+        slot.insert(info);
         true
     }
 
@@ -125,8 +128,7 @@ impl MapMarkerCache {
 
 /// The process-wide map marker cache.
 pub fn map_marker_cache() -> &'static MapMarkerCache {
-    static CACHE: OnceLock<MapMarkerCache> = OnceLock::new();
-    CACHE.get_or_init(MapMarkerCache::default)
+    &CACHE
 }
 
 /// Rebuilds the cache from every `DA_MapMarker_V2_C` asset in the Asset
@@ -136,74 +138,23 @@ pub fn map_marker_cache() -> &'static MapMarkerCache {
 /// # Safety
 /// Must run on the game thread, after mod assets were registered.
 pub unsafe fn scan_map_markers() -> usize {
-    // A failed query means no map marker is installed.
-    use unchained_sdk::Chivalry2::Engine::{EFindName, FAssetData, FName, IAssetRegistry, TArray};
-    let marker_paths: Vec<String> = match IAssetRegistry::asset_registry_interface() {
-        Ok(registry) => {
-            let mut assets = TArray::<FAssetData>::default();
-            if registry.GetAssetsByClass(
-                FName::with_type(MAP_MARKER_V2_CLASS, EFindName::Find),
-                &mut assets,
-                true,
-            ) {
-                assets.as_slice()
-                    .iter()
-                    .filter(|asset| asset.ObjectPath.comparison_index.value != 0)
-                    .map(|asset| asset.ObjectPath.to_string())
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        }
-        Err(_) => Vec::new(),
-    };
-
-    let cache = map_marker_cache();
-    cache.clear();
-    // Offsets are per class; every map marker normally shares one class.
-    let mut offsets_by_class: HashMap<usize, Option<MapMarkerOffsets>> = HashMap::new();
-    for marker_path in &marker_paths {
-        let marker = unchained_sdk::Chivalry2::Engine::UObject::get_uobject_from_path(marker_path, true);
-        if marker.is_null() {
-            unchained_log4rs::swarn!("Could not load map marker {}", marker_path);
-            continue;
-        }
-        let marker_class = (*marker).uobject_base_utility.uobject_base.class_private;
-        let offsets = *offsets_by_class.entry(marker_class as usize).or_insert_with(|| {
-            match MapMarkerOffsets::resolve(marker_class) {
-                Ok(offsets) => Some(offsets),
-                Err(error) => {
-                    unchained_log4rs::serror!("Cannot read map markers of this class: {}", error);
-                    None
-                }
-            }
-        });
-        let Some(offsets) = offsets else { continue };
-
+    let marker_paths = marker_object_paths(MAP_MARKER_V2_CLASS);
+    // Publish the complete scan at once; never hold the cache lock while loading assets.
+    let mut maps = HashMap::new();
+    for (path, marker, offsets) in load_markers(&marker_paths, "map", MapMarkerOffsets::resolve) {
         let data = MapMarkerData {
-            marker_path: marker_path.clone(),
+            marker_path: path.into(),
             default_loading_screen: offsets.default_loading_screen(marker),
             rows: offsets.rows(marker),
         };
-        // unchained_log4rs::sdebug!(
-        //     "Map marker {}: {} row(s) ({} held), default loading screen {:?}",
-        //     marker_path,
-        //     data.rows.len(),
-        //     data.rows.iter().filter(|row| row.held).count(),
-        //     data.default_loading_screen
-        // );
-        for info in data.map_infos() {
-            let (map_name, map_path) = (info.map_name.clone(), info.map_path.clone());
-            if !cache.insert(info) {
-                unchained_log4rs::swarn!(
-                    "Map marker {} lists {} ({}), which another marker already provides; keeping the first",
-                    marker_path, map_name, map_path
-                );
-            }
+        for info in data.entries() {
+            MapMarkerCache::insert_into(&mut maps, info);
         }
     }
-    unchained_log4rs::sdebug!("[mapmarkers] cached {} map(s) from {} map marker(s)", cache.len(), marker_paths.len());
-    cache.len()
+    let count = maps.len();
+    *CACHE.by_map.lock().unwrap() = maps;
+    sdebug!("[mapmarkers] cached {count} map(s) from {} map marker(s)", marker_paths.len());
+    count
 }
 
 #[cfg(test)]

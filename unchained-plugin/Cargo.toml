@@ -10,6 +10,7 @@ pre-build-steps = ["generate-native-binding-docs", "embed-build-metadata"]
 [[bin]]
 name = "mock_server"
 path = "src/mock_server/mock_server.rs"
+required-features = ["discord_integration"]
 
 [lib]
 name = "UnchainedPlugin"
@@ -31,7 +32,6 @@ default = [
         "dev",
         # "loose_assets",
         "verbose_hooks",
-        "cli_commands",
         "rcon_commands",
         "server_registration",
         "mod_management",
@@ -54,11 +54,10 @@ loose_assets = ["unchained-sdk/loose_assets"] # Load assets in addition to paks
 verbose_hooks = [] # print (some) hook triggers to console
 config_overrides_verbose_hooks = [] # print (config_override) hook triggers to console
 map_profiles = [] # ini-overrides: replace the map-indices layer with map-profiles looked up from unchained.yaml
-cli_commands = [] # process commands from plugin windows
 rcon_commands = [] # process commands from rcon
 server_registration = ["unchained-sdk/server_registration", "a2s", "backon"] # register server with backend
 mod_management = [] # info about mod markers and actors
-discord_integration = [ "crossbeam-channel", "serenity", "discord-http" ]
+discord_integration = ["serenity", "discord-http"]
 move-autonomous-desync = ["unchained-sdk/move-autonomous-desync"]
 loading_screen_texture_fallback = [] # GetDataForMap: if no config is injected/found, patch only the texture FName
 
@@ -93,11 +92,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
 tracing = { workspace = true }
-futures = { workspace = true }
 paste = { workspace = true }
 memmap2 = { workspace = true }
 widestring = { workspace = true }
-bitflags = { workspace = true }
 log = { workspace = true, features = ["kv"] }
 parking_lot = { workspace = true }
 inventory = { workspace = true }
@@ -137,9 +134,7 @@ tokio-util = { workspace = true }
 serenity = { workspace = true, optional = true }
 discord-http = { workspace = true, optional = true }
 shlex = { workspace = true }
-crossbeam-channel = { workspace = true, optional = true }
 rand = { workspace = true }
-censor = { workspace = true }
 crc32c = { workspace = true }
 strum = { workspace = true }
 emojis = { workspace = true }
@@ -149,6 +144,7 @@ unicode-segmentation = { workspace = true }
 winapi-util.workspace = true
 
 [dev-dependencies]
+futures.workspace = true
 log4rs.workspace = true
 object = { workspace = true }
 test-case = { workspace = true }

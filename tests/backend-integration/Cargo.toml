@@ -52,7 +52,6 @@ jsonwebtoken = { version = "9.3", default-features = false }
 rsa = "0.9"
 serde_json.workspace = true
 clap = { workspace = true }
-censor = { workspace = true }
 serde = { workspace = true }
 backon = { workspace = true }
 test-case = { workspace = true }

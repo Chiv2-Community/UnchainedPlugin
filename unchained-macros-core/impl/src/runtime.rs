@@ -95,6 +95,7 @@ fn expand_impl(implementation: &mut syn::ItemImpl) -> syn::Result<Tokens> {
         let args = attribute.meta.require_list()?.tokens.clone();
 
         let function = ItemFn {
+            modifiers: method.modifiers.clone(),
             attrs: method.attrs.clone(),
             vis: method.vis.clone(),
             sig: method.sig.clone(),

@@ -13,12 +13,9 @@ dependencies = [
  "backon",
  "base64 0.22.1",
  "binary_bloodhound",
- "bitflags 2.11.0",
- "censor",
  "chrono",
  "clap",
  "crc32c",
- "crossbeam-channel",
  "embed-resource",
  "emojis",
  "futures",
@@ -329,7 +326,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 [[package]]
 name = "binary_bloodhound"
 version = "0.1.0"
-source = "git+https://github.com/Jacoby6000/binarybloodhound?rev=4f188fd5dec3d8310351b3dab33d29c74e0ac799#4f188fd5dec3d8310351b3dab33d29c74e0ac799"
+source = "git+https://github.com/Jacoby6000/binarybloodhound?rev=1b20425aee96cc17eb4692c6af6819aa71b4af3f#1b20425aee96cc17eb4692c6af6819aa71b4af3f"
 dependencies = [
  "futures",
  "iced-x86",
@@ -537,15 +534,6 @@ dependencies = [
  "jobserver",
  "libc",
  "shlex",
-]
-
-[[package]]
-name = "censor"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d41e3b9fdbb9b3edc10dc66a06dc255822f699c432e19403fb966e6d60e0dec4"
-dependencies = [
- "once_cell",
 ]
 
 [[package]]
@@ -2510,7 +2498,6 @@ dependencies = [
  "a2s",
  "backon",
  "base64 0.22.1",
- "censor",
  "clap",
  "jsonwebtoken",
  "log",
@@ -4297,6 +4284,7 @@ dependencies = [
 name = "unchained-macros-core"
 version = "0.1.0"
 dependencies = [
+ "iced-x86",
  "inventory",
  "log",
  "paste",
@@ -4313,7 +4301,7 @@ version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.117",
+ "syn 3.0.10",
  "test-case",
  "unchained-build-plan",
 ]
@@ -4322,8 +4310,10 @@ dependencies = [
 name = "unchained-macros-kismet"
 version = "0.1.0"
 dependencies = [
+ "binary_bloodhound",
  "iced-x86",
  "log",
+ "patternsleuth",
  "test-case",
  "unchained-build-plan",
  "unchained-log4rs",
@@ -4337,9 +4327,11 @@ dependencies = [
 name = "unchained-macros-kismet-impl"
 version = "0.1.0"
 dependencies = [
+ "darling",
  "proc-macro2",
  "quote",
- "syn 2.0.117",
+ "syn 3.0.10",
+ "test-case",
  "unchained-build-plan",
 ]
 
@@ -4353,7 +4345,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde_json",
- "syn 2.0.117",
+ "syn 3.0.10",
  "toml 0.8.23",
  "tree-sitter",
  "tree-sitter-cpp",
@@ -4383,7 +4375,7 @@ version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.117",
+ "syn 3.0.10",
  "test-case",
  "unchained-build-plan",
 ]
@@ -4393,10 +4385,13 @@ name = "unchained-plugin-proc-macros"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "darling",
  "inventory",
  "proc-macro2",
  "quote",
- "syn 2.0.117",
+ "strum 0.26.3",
+ "syn 3.0.10",
+ "test-case",
  "unchained-build-plan",
 ]
 
@@ -4406,6 +4401,7 @@ version = "0.1.0"
 dependencies = [
  "binary_bloodhound",
  "bitflags 2.11.0",
+ "iced-x86",
  "inventory",
  "patternsleuth",
  "region",

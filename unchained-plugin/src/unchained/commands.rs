@@ -1,270 +1,156 @@
-//! The command system provides a trait-based approach to defining and handling game commands.
-//!
-//! # Architecture
-//!
-//! - [`Command<Args>`]: The primary trait for defining a new command with specific arguments.
-//!   It leverages [`clap`] for argument parsing and provides hooks for execution, ticks, and events.
-//! - [`ErasedCommand`]: A type-erased version of the `Command` trait, allowing different commands
-//!   to be stored and managed in a single collection.
-//! - [`CommandHandler`]: A wrapper that bridges the gap between `Command<Args>` and `ErasedCommand`.
-//!
-//! # Adding New Commands
-//!
-//! To add a new command to the project:
-//! 1. Define a struct for your command arguments and derive [`clap::Parser`] and [`clap::CommandFactory`].
-//! 2. Define a struct for your command and implement `Command<MyCommandArgs>` for it.
-//! 3. Register your command in the appropriate place:
-//!    - **Always active**: Register in `src/features/events.rs` within `initialize_subscribers`.
-//!    - **Discord only**: Register in `src/features/discord.rs` if it should only be active with Discord.
-//!
-//! # Registration & Execution
-//!
-//! Commands are registered to a [`CommandSubscriber`], which is defined in `src/modules/command.rs`.
-//! The `CommandSubscriber` is initialized in `src/features/events.rs` and subscribed to the
-//! central game event bus to listen for [`CommandRequest`](crate::unchained::events::models::CommandRequest) events.
-use std::marker::PhantomData;
+//! Put `#[game_command(input(...))]` above `#[derive(clap::Parser)]` on the argument
+//! struct, implement [`Command`], and register the handler in `features/events.rs`
+//! or `features/discord.rs`. [`CommandHandler`] exposes it to the
+//! [subscriber](crate::unchained::modules::command::CommandSubscriber) as an [`ErasedCommand`].
+use std::{fmt::Write, marker::PhantomData, sync::OnceLock};
 use async_trait::async_trait;
-use clap::{CommandFactory, Parser};
-use crate::unchained::events::models::{CommandRequest, CommandSource, GameEvent, PermissionFlags};
+use itertools::Itertools;
+use crate::unchained::events::models::{ActorIdentity, CommandRequest, RejectionReason};
 
-pub type CommandResult = anyhow::Result<()>;
+pub use crate::unchained::runtime_modifications::unchained_integration::game_thread::queue_native_command;
 
-// Preserve the existing public console API for callers outside the plugin.
-pub use crate::unchained::features::console_input::{route_console_line, ConsoleRoute, NATIVE_COMMAND_QUEUE};
-#[cfg(feature = "cli_commands")]
-pub use crate::unchained::features::console_input::spawn_cli_handler;
+mod declaration;
+pub use declaration::*;
 
-/// Routing metadata emitted by `#[game_command]`.
+pub type CommandResult = Result<(), String>;
+
 #[derive(Debug)]
-pub struct CommandDeclaration {
-    pub name: fn() -> String,
-    pub args: fn() -> std::any::TypeId,
-    pub sources: CommandSources,
-    /// `None` is local execution. Every RPC has a server-side role policy.
-    pub rpc: Option<RpcRole>,
+pub enum CommandError {
+    Rejected(RejectionReason),
+    Failed(String),
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum RpcRole {
-    /// Use the native validator's requirement for the original command.
-    Inherit,
-    Required(&'static str),
-}
-
-inventory::collect!(CommandDeclaration);
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct CommandSources {
-    pub console: bool,
-    pub server_console: bool,
-    pub chat: bool,
-    pub discord: bool,
-}
-
-impl CommandSources {
-    const ALL: Self = Self { console: true, server_console: true, chat: true, discord: true };
-
-    fn from_required(source: Option<CommandSource>) -> Self {
-        let Some(source) = source else { return Self::ALL };
-        Self {
-            console: source == CommandSource::ClientConsole,
-            server_console: source == CommandSource::ServerConsole,
-            chat: source == CommandSource::GameChat,
-            discord: source == CommandSource::Discord,
+impl CommandDeclaration {
+    pub(crate) fn has_grant(&self, request: &CommandRequest) -> bool {
+        match (request.source, &request.actor.identity) {
+            (CommandSource::Discord, ActorIdentity::DiscordUser { roles, .. }) => {
+                let required = match self.rpc {
+                    Some(RpcRole::Inherit) => return false,
+                    Some(RpcRole::Required(role)) => Some(role),
+                    None => self.discord_role,
+                };
+                required.is_none_or(|role| roles.iter().any(|r| r == role))
+            }
+            (CommandSource::Discord, _) => false,
+            (_, ActorIdentity::AuthorizedRpcPlayer { command_type, .. }) => {
+                self.rpc.is_some() && self.command_type == *command_type
+            }
+            (CommandSource::ServerConsole, ActorIdentity::ServerConsole) => true,
+            _ => self.rpc.is_none(),
         }
     }
 
-    pub fn accepts(&self, source: &CommandSource) -> bool {
-        match source {
-            CommandSource::ServerConsole => self.server_console,
-            CommandSource::ClientConsole => self.console,
-            CommandSource::GameChat => self.chat,
-            CommandSource::Discord => self.discord,
+    fn authorize(&self, request: &CommandRequest) -> Result<(), RejectionReason> {
+        if !self.has_grant(request) {
+            return Err(RejectionReason::Unauthorized("Missing command grant".into()));
         }
+        if !self.sources.contains(&request.source) {
+            let allowed = self.sources.iter().format(" or ");
+            return Err(RejectionReason::Unauthorized(format!(
+                "Command '{}' must be executed from {}, but request source was {}", request.name, allowed, request.source
+            )));
+        }
+        Ok(())
     }
 
-    pub fn allowed(self) -> impl Iterator<Item = CommandSource> {
-        [CommandSource::ServerConsole, CommandSource::ClientConsole, CommandSource::GameChat, CommandSource::Discord]
-            .into_iter().filter(move |source| self.accepts(source))
-    }
-
-    fn labels(self, emoji: bool) -> impl Iterator<Item = &'static str> {
-        self.allowed()
-            .filter(move |source| !(self.console && *source == CommandSource::ServerConsole))
-            .map(move |source| match (source, emoji) {
-                (CommandSource::ServerConsole, false) => "Server Console",
-                (CommandSource::ClientConsole, false) => "Console",
-                (CommandSource::ClientConsole, true) => "🖳",
-                (CommandSource::ServerConsole, true) => "🖥",
-                (CommandSource::GameChat, false) => "Game",
-                (CommandSource::GameChat, true) => "🎮",
-                (CommandSource::Discord, false) => "Discord",
-                (CommandSource::Discord, true) => "💬",
+    fn source_label(&self) -> String {
+        if self.sources == CommandSource::ALL {
+            return "Global".into();
+        }
+        self.sources.iter()
+            .filter_map(|source| match source {
+                CommandSource::ServerConsole if self.sources.contains(&CommandSource::ClientConsole) => None,
+                CommandSource::ServerConsole => Some("Server Console"),
+                CommandSource::ClientConsole => Some("Console"),
+                CommandSource::GameChat => Some("Game"),
+                CommandSource::Discord => Some("Discord"),
             })
+            .join("+")
     }
+}
 
-    fn tag(self, emoji: bool) -> String {
-        if self == Self::ALL {
-            return if emoji { "🌐" } else { "[Global]" }.into();
-        }
-        let labels: Vec<_> = self.labels(emoji).collect();
-        if emoji { labels.concat() } else { format!("[{}]", labels.join("+")) }
+pub(crate) fn help_parts(cmd: &clap::Command) -> (String, String) {
+    let mut line = cmd.get_name().to_owned();
+    for arg in cmd.get_positionals() {
+        write!(line, " <{}>", arg.get_id()).unwrap();
     }
-
-    pub fn legend(self, emoji: bool) -> String {
-        let description = match self.labels(false).collect::<Vec<_>>().as_slice() {
-            _ if self == Self::ALL => "Executable from anywhere".to_owned(),
-            [single] => format!("{single} Only"),
-            labels => labels.join(" or "),
-        };
-        format!("{}-{description}", self.tag(emoji))
-    }
+    (line, cmd.get_about().map(ToString::to_string).unwrap_or_default())
 }
 
 #[async_trait]
-pub trait Command<Args: Parser + CommandFactory + Send + Sync>: Send + Sync {
-    fn name(&self) -> String {
-        Args::command().get_name().to_string()
+pub trait Command<Args: CommandArgs>: Send + Sync {
+    const GROUP: &'static str = "General";
+    /// Called after denial, before any argument parsing or execution. Return `None` for silence.
+    async fn on_unauthorized(&self, request: &CommandRequest) -> Option<String> {
+        Some(format!("You are not authorized to use '{}'.", request.name))
     }
-    fn description(&self) -> String {
-        Args::command().get_about().map(|a| a.to_string()).unwrap_or_default()
-    }
-    fn usage(&self) -> String {
-        let cmd = Args::command();
-        let name = cmd.get_name();
-        let mut usage = format!("!{}", name);
-        for arg in cmd.get_positionals() {
-            usage.push_str(&format!(" <{}>", arg.get_id()));
-        }
-        usage
-    }
-    fn group(&self) -> String {
-        "General".to_string()
-    }
-    fn required_permissions(&self) -> PermissionFlags { PermissionFlags::USER }
-    fn required_source(&self) -> Option<CommandSource> {
-        None
-    }
-
-    async fn execute(&self, args: Args, command: &CommandRequest);
-    async fn on_tick(&self) {}
-    async fn on_event(&self, _event: &GameEvent) {}
+    async fn execute(&self, args: Args, command: &CommandRequest) -> CommandResult;
 }
 
 #[async_trait]
 pub trait ErasedCommand: Send + Sync {
-    fn name(&self) -> String;
-    fn description(&self) -> String;
-    fn usage(&self) -> String;
-    fn group(&self) -> String;
-    fn sources(&self) -> CommandSources;
-    fn declaration(&self) -> Option<&'static CommandDeclaration>;
-    fn handler_permissions(&self) -> PermissionFlags;
-    fn required_permissions(&self) -> PermissionFlags;
-    fn help(&self, show_emojis: bool, show_key: bool) -> String;
-    async fn execute(&self, command: &CommandRequest);
-    async fn on_tick(&self);
-    async fn on_event(&self, _event: &GameEvent) {}
+    fn group(&self) -> &'static str;
+    fn declaration(&self) -> &'static CommandDeclaration;
+    fn help(&self, source: CommandSource, show_all: bool) -> String;
+    async fn on_unauthorized(&self, request: &CommandRequest) -> Option<String>;
+    async fn execute(&self, command: &CommandRequest) -> Result<(), CommandError>;
 }
 
 pub struct CommandHandler<T, Args> {
     command: T,
-    declaration: Option<&'static CommandDeclaration>,
-    _phantom: PhantomData<Args>,
+    help: OnceLock<(String, String)>,
+    args: PhantomData<Args>,
 }
 
-impl<T, Args> CommandHandler<T, Args>
-where
-    T: Command<Args>,
-    Args: Parser + Send + Sync + 'static,
-{
+impl<T: Command<Args>, Args: CommandArgs> CommandHandler<T, Args> {
     pub fn new(command: T) -> Self {
-        Self {
-            command,
-            declaration: inventory::iter::<CommandDeclaration>.into_iter()
-                .find(|d| (d.args)() == std::any::TypeId::of::<Args>()),
-            _phantom: PhantomData,
-        }
+        Self { command, help: OnceLock::new(), args: PhantomData }
     }
 }
 
 #[async_trait]
 impl<T, Args> ErasedCommand for CommandHandler<T, Args>
 where
-    T: Command<Args> + Send + Sync,
-    Args: Parser + CommandFactory + Send + Sync,
+    T: Command<Args>,
+    Args: CommandArgs,
 {
-    fn name(&self) -> String {
-        self.command.name()
+    fn group(&self) -> &'static str {
+        T::GROUP
     }
 
-    fn description(&self) -> String {
-        self.command.description()
+    fn declaration(&self) -> &'static CommandDeclaration {
+        &Args::DECLARATION
     }
 
-    fn usage(&self) -> String {
-        self.command.usage()
-    }
-
-    fn group(&self) -> String {
-        self.command.group()
-    }
-
-    fn declaration(&self) -> Option<&'static CommandDeclaration> {
-        self.declaration
-    }
-
-    fn sources(&self) -> CommandSources {
-        self.declaration.map_or_else(|| CommandSources::from_required(self.command.required_source()), |d| d.sources)
-    }
-
-    fn handler_permissions(&self) -> PermissionFlags {
-        self.command.required_permissions()
-    }
-
-    fn required_permissions(&self) -> PermissionFlags {
-        let mut permissions = self.handler_permissions();
-        if let Some(RpcRole::Required(role)) = self.declaration.and_then(|d| d.rpc.as_ref()) {
-            match *role {
-                "admin" => permissions.insert(PermissionFlags::ADMIN),
-                "moderator" => permissions.insert(PermissionFlags::MODERATOR),
-                _ => (), // Other named roles are checked by the RPC authorization path.
-            }
+    fn help(&self, source: CommandSource, show_all: bool) -> String {
+        let prefix = if source.is_console() { "" } else { "!" };
+        let declaration = self.declaration();
+        let (usage, about) = self.help.get_or_init(|| help_parts(&Args::command()));
+        let mut line = format!("{prefix}{usage} - ");
+        if show_all {
+            write!(line, "[{}] ", declaration.source_label()).unwrap();
         }
-        permissions
-    }
-
-    fn help(&self, show_emojis: bool, show_key: bool) -> String {
-        let source_tag = if show_key { self.sources().tag(show_emojis) } else { String::new() };
-
-        let lock = if self.required_permissions().contains(PermissionFlags::ADMIN) { 
-            if show_emojis { "🔒" } else { "[Admin]" }
-        } else { 
-            "" 
-        };
-
-        format!("`{}` - {}{} *{}*", self.usage(), source_tag, lock, self.description())
-    }
-
-    async fn execute(&self, command: &CommandRequest) {
-        let mut args = vec![command.name.clone()];
-        args.extend(command.args.clone());
-
-        match Args::try_parse_from(args) {
-            Ok(parsed) => {
-                self.command.execute(parsed, command).await;
+        match (&declaration.rpc, declaration.discord_role) {
+            (Some(RpcRole::Required(role)), _) => write!(line, "[{role}] ").unwrap(),
+            (Some(RpcRole::Inherit), _) => line.push_str("[native role] "),
+            (None, Some(role)) if show_all || source == CommandSource::Discord => {
+                write!(line, "[Discord: {role}] ").unwrap();
             }
-            Err(e) => {
-                swarn!("Failed to parse command arguments for {}: {}", command.name, e);
-            }
+            _ => {}
         }
+        line.push_str(about);
+        line
     }
 
-    async fn on_tick(&self) {
-        self.command.on_tick().await;
+    async fn on_unauthorized(&self, request: &CommandRequest) -> Option<String> {
+        self.command.on_unauthorized(request).await
     }
 
-    async fn on_event(&self, event: &GameEvent) {
-        self.command.on_event(event).await;
+    async fn execute(&self, command: &CommandRequest) -> Result<(), CommandError> {
+        self.declaration().authorize(command).map_err(CommandError::Rejected)?;
+        let args = std::iter::once(&command.name).chain(&command.args);
+        let parsed = Args::try_parse_from(args)
+            .map_err(|error| CommandError::Rejected(RejectionReason::InvalidInput(error.to_string())))?;
+        self.command.execute(parsed, command).await.map_err(CommandError::Failed)
     }
 }

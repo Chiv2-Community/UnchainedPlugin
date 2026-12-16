@@ -55,7 +55,7 @@ pub(crate) fn expand(args: Tokens, item: Tokens) -> syn::Result<Tokens> {
         ));
     };
 
-    if pointer.mutability.is_none() {
+    if !matches!(pointer.mutability, syn::PointerMutability::Mut(_)) {
         return Err(syn::Error::new_spanned(pointer, "static native globals require *mut T"));
     }
 

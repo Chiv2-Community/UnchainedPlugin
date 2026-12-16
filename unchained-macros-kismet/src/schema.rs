@@ -147,7 +147,9 @@ mod tests {
         (
             crate::FunctionMetadata {
                 is_native: true,
-                exec_thunk: 1,
+                is_static: true,
+                network: crate::NetworkRole::Local,
+                exec_thunk: crate::LiveThunkAddress(1),
                 num_parms: 2,
                 return_value_offset: 8,
             },
@@ -187,95 +189,64 @@ mod tests {
         assert_eq!(validate(&function, &schema, &[BOOL], Some(BOOL)).unwrap(), [3]);
     }
 
-    #[test]
-    fn mismatched_counts_results_types_and_layouts_fail_closed() {
+    #[test_case::test_case(&[], Some(BOOL); "missing input")]
+    #[test_case::test_case(&[BOOL], None; "missing result")]
+    fn mismatched_declarations_fail_closed(inputs: &[Parameter], result: Option<Parameter>) {
         let (function, schema) = fixture();
-
-        assert!(validate(&function, &schema, &[], Some(BOOL)).is_err());
-
-        assert!(validate(&function, &schema, &[BOOL], None).is_err());
-
-        let mut wrong = schema.clone();
-
-        wrong.parameters[0].kind = PropertyKind::Int;
-
-        assert!(validate(&function, &wrong, &[BOOL], Some(BOOL)).is_err());
-
-        wrong = schema.clone();
-
-        wrong.parameters[1].offset = 9;
-
-        assert!(validate(&function, &wrong, &[BOOL], Some(BOOL)).is_err());
-
-        wrong = schema.clone();
-
-        wrong.parameters[1].size = 4;
-
-        assert!(validate(&function, &wrong, &[BOOL], Some(BOOL)).is_err());
+        assert!(validate(&function, &schema, inputs, result).is_err());
     }
 
-    #[test]
-    fn mutable_references_out_parameters_and_arrays_are_rejected() {
-        let (function, schema) = fixture();
-
-        for flags in [PARM | OUT_PARM, PARM | REFERENCE_PARM, PARM | OUT_PARM | CONST_PARM] {
-            let mut wrong = schema.clone();
-
-            wrong.parameters[0].flags = flags;
-
-            assert!(validate(&function, &wrong, &[BOOL], Some(BOOL)).is_err());
-        }
-
-        let mut wrong = schema.clone();
-
-        wrong.parameters[0].array_dim = 2;
-
-        assert!(validate(&function, &wrong, &[BOOL], Some(BOOL)).is_err());
-
-        let mut constant = schema.clone();
-
-        constant.parameters[0].flags = PARM | REFERENCE_PARM | CONST_PARM;
-
-        assert!(validate(&function, &constant, &[BOOL], Some(BOOL)).is_ok());
+    #[test_case::test_case(|p| p[0].kind = PropertyKind::Int; "wrong input type")]
+    #[test_case::test_case(|p| p[1].offset = 9; "wrong result offset")]
+    #[test_case::test_case(|p| p[1].size = 4; "wrong result size")]
+    #[test_case::test_case(|p| p[0].array_dim = 2; "array input")]
+    fn invalid_property_layout_is_rejected(change: fn(&mut [PropertyMetadata])) {
+        let (function, mut schema) = fixture();
+        change(&mut schema.parameters);
+        assert!(validate(&function, &schema, &[BOOL], Some(BOOL)).is_err());
     }
 
-    #[test]
-    fn owned_results_require_exact_native_storage_size_and_kind() {
-        for (kind, name, size) in [
-            (PropertyKind::String, "StrProperty", 16),
-            (PropertyKind::Text, "TextProperty", 24),
-            (
-                PropertyKind::Struct("LinearColor".into()),
-                "StructProperty:LinearColor",
-                16,
-            ),
-        ] {
-            let function = crate::FunctionMetadata {
-                is_native: true,
-                exec_thunk: 1,
-                num_parms: 1,
-                return_value_offset: 0,
-            };
+    #[test_case::test_case(OUT_PARM, false; "out")]
+    #[test_case::test_case(REFERENCE_PARM, false; "mutable reference")]
+    #[test_case::test_case(OUT_PARM | CONST_PARM, false; "const out")]
+    #[test_case::test_case(REFERENCE_PARM | CONST_PARM, true; "const reference")]
+    fn input_flags_require_immutable_borrows(flags: u64, should_accept: bool) {
+        let (function, mut schema) = fixture();
+        schema.parameters[0].flags = PARM | flags;
+        assert_eq!(validate(&function, &schema, &[BOOL], Some(BOOL)).is_ok(), should_accept);
+    }
 
-            let mut schema = FunctionSchema {
-                function_identity: 2,
-                parameters: vec![PropertyMetadata {
-                    identity: 3,
-                    kind,
-                    size,
-                    array_dim: 1,
-                    flags: PARM | RETURN_PARM,
-                    offset: 0,
-                }],
-            };
+    #[test_case::test_case(PropertyKind::String, "StrProperty", 16; "string")]
+    #[test_case::test_case(PropertyKind::Text, "TextProperty", 24; "text")]
+    #[test_case::test_case(PropertyKind::Struct("LinearColor".into()), "StructProperty:LinearColor", 16; "linear color")]
+    fn owned_results_require_exact_native_storage_size_and_kind(kind: PropertyKind, name: &'static str, size: usize) {
+        let function = crate::FunctionMetadata {
+            is_native: true,
+            is_static: true,
+            network: crate::NetworkRole::Local,
+            exec_thunk: crate::LiveThunkAddress(1),
+            num_parms: 1,
+            return_value_offset: 0,
+        };
 
-            let result = Parameter { kind: name, size };
+        let mut schema = FunctionSchema {
+            function_identity: 2,
+            parameters: vec![PropertyMetadata {
+                identity: 3,
+                kind,
+                size,
+                array_dim: 1,
+                flags: PARM | RETURN_PARM,
+                offset: 0,
+            }],
+        };
 
-            assert!(validate(&function, &schema, &[], Some(result)).is_ok());
+        let result = Parameter { kind: name, size };
 
-            schema.parameters[0].size -= 1;
+        assert!(validate(&function, &schema, &[], Some(result)).is_ok());
 
-            assert!(validate(&function, &schema, &[], Some(result)).is_err());
-        }
+        schema.parameters[0].size -= 1;
+
+        assert!(validate(&function, &schema, &[], Some(result)).is_err());
     }
 }

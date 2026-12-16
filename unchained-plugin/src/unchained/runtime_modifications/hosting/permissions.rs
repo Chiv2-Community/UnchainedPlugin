@@ -1,65 +1,90 @@
 //! Bridge host-managed roles to native player accounts.
 use crate::unchained::{
-    features::administration::permissions::{self, Permissions},
+    events::models::RolePrincipal,
+    features::{
+        administration::{is_local_host, permissions::{self, Permissions}},
+        native_chat::player_controller,
+    },
     tools::hook_globals::cli_args,
 };
 use std::{cell::RefCell, sync::Arc};
 use unchained_sdk::Chivalry2::{
-    Engine::{FString, FWeakObjectPtr, GUObjectArray, TArray, UObject},
+    Engine::{FString, FWeakObjectPtr, GUObjectArray, TArray, UObject, UObjectType},
     TBL::{ATBLPlayerState, TBLOnlineAccount::FTBLOnlineAccount},
 };
 
 thread_local! {
-    static PLAYERS: RefCell<Vec<(FWeakObjectPtr, String)>> = const { RefCell::new(Vec::new()) };
+    static PLAYERS: RefCell<Vec<(FWeakObjectPtr, RolePrincipal)>> = const { RefCell::new(Vec::new()) };
     static APPLIED: RefCell<Option<Arc<Permissions>>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn tracked_account(player: *const ATBLPlayerState) -> Option<String> {
+fn local_host(player: &ATBLPlayerState) -> bool {
+    unsafe { player_controller(player).is_some_and(|owner| is_local_host(&*owner)) }
+}
+
+pub(crate) fn principal(player: &ATBLPlayerState) -> Option<RolePrincipal> {
+    if local_host(player) {
+        return Some(RolePrincipal::LocalHost);
+    }
+    if !cli_args().is_server() {
+        return None;
+    }
     let objects = unsafe { &*GUObjectArray.read() };
     PLAYERS.with_borrow(|players| {
-        players.iter().find_map(|(weak, id)| {
-            (unsafe { weak.get_live_ptr(objects) }?.cast_const().cast() == player).then(|| id.clone())
+        players.iter().find_map(|(weak, principal)| {
+            let RolePrincipal::Account(_) = principal else { return None };
+            std::ptr::eq(unsafe { weak.get_live_ptr(objects) }?.cast(), player).then(|| principal.clone())
         })
     })
 }
 
 pub(crate) unsafe fn remember(player: *mut ATBLPlayerState, account: String) {
-    let Some(object) = (unsafe { UObject::from_ptr(player.cast()) }) else {
-        return;
-    };
-    let account = account.to_ascii_uppercase();
+    let Some(object) = (unsafe { UObject::from_ptr(player.cast()) }) else { return };
+    let principal = RolePrincipal::Account(account.to_ascii_uppercase());
+    let groups = native_groups(&permissions::snapshot(), Some(&principal));
+    track(object, principal);
+    unsafe { (*player).online_account.access_groups = groups };
+}
+
+fn track(object: &UObject, principal: RolePrincipal) {
     let objects = unsafe { &*GUObjectArray.read() };
     PLAYERS.with_borrow_mut(|players| {
         players.retain(|(weak, _)| {
-            unsafe { weak.get_live_ptr(objects) }.is_some_and(|p| p.cast::<ATBLPlayerState>() != player)
+            unsafe { weak.get_live_ptr(objects) }.is_some_and(|p| !std::ptr::eq(p.cast(), object))
         });
         players.push((
             FWeakObjectPtr::new(&object.uobject_base_utility.uobject_base),
-            account.clone(),
+            principal,
         ));
     });
-    unsafe {
-        (*player).online_account.access_groups = native_groups(permissions::snapshot().as_deref(), Some(&account))
-    };
 }
 
-fn native_groups(grants: Option<&Permissions>, id: Option<&str>) -> TArray<FString> {
+fn native_groups(grants: &Permissions, principal: Option<&RolePrincipal>) -> TArray<FString> {
     let mut native = TArray::new();
-    if let Some((grants, id)) = grants.zip(id) {
-        for group in grants.effective_roles(id) {
+    if let Some(principal) = principal {
+        for group in grants.roles_for(principal) {
             native.push(FString::from(group.as_str()));
         }
     }
     native
 }
 
-#[unchained_macros_core::bind_func_detour(FTBLOnlineAccount::OnLoaded, || cli_args().is_server())]
-unsafe fn on_loaded(account: *mut FTBLOnlineAccount, _groups: *const TArray<FString>, owned_apps: *const TArray<i32>) {
+#[unchained_macros_core::bind_func_detour(FTBLOnlineAccount::OnLoaded)]
+unsafe fn on_loaded(account: *mut FTBLOnlineAccount, original: *const TArray<FString>, owned_apps: *const TArray<i32>) {
     let player = unsafe { (*account).player_state }.cast::<ATBLPlayerState>();
-    let verified = tracked_account(player);
-    let groups = native_groups(permissions::snapshot().as_deref(), verified.as_deref());
-    let owner = unsafe { UObject::from_ptr(player.cast()) }
-        .map(|object| FWeakObjectPtr::new(&object.uobject_base_utility.uobject_base));
+    let verified = unsafe { ATBLPlayerState::from_ptr(player) }.and_then(principal);
+    let object = unsafe { UObject::from_ptr(player.cast()) };
+    match (cli_args().is_server(), &verified) {
+        (false, None) => return unsafe { account.OnLoaded(original, owned_apps) },
+        (true, Some(RolePrincipal::LocalHost)) => {
+            if let Some(object) = object {
+                track(object, RolePrincipal::LocalHost);
+            }
+        }
+        _ => {}
+    }
+    let groups = native_groups(&permissions::snapshot(), verified.as_ref());
+    let owner = object.map(|object| FWeakObjectPtr::new(&object.uobject_base_utility.uobject_base));
     unsafe { account.OnLoaded(&groups, owned_apps) };
     // Keep host-defined groups if native completion added its own defaults.
     let objects = unsafe { &*GUObjectArray.read() };
@@ -71,7 +96,7 @@ unsafe fn on_loaded(account: *mut FTBLOnlineAccount, _groups: *const TArray<FStr
 }
 
 pub(crate) fn apply_reload() {
-    let Some(next) = permissions::snapshot() else { return };
+    let next = permissions::snapshot();
     if !APPLIED.with_borrow_mut(|last| {
         if last.as_ref().is_some_and(|value| Arc::ptr_eq(value, &next)) {
             return false;
@@ -83,13 +108,14 @@ pub(crate) fn apply_reload() {
     }
     let objects = unsafe { &*GUObjectArray.read() };
     PLAYERS.with_borrow_mut(|players| {
-        players.retain(|(weak, id)| {
+        players.retain(|(weak, principal)| {
             let Some(player) = (unsafe { weak.get_live_ptr(objects) }) else {
                 return false;
             };
             let player = player.cast::<ATBLPlayerState>();
-            unsafe { (*player).online_account.access_groups = native_groups(Some(&next), Some(id)) };
-            true
+            let active = !matches!(principal, RolePrincipal::LocalHost) || local_host(unsafe { &*player });
+            unsafe { (*player).online_account.access_groups = native_groups(&next, active.then_some(principal)) };
+            active
         })
     });
 }

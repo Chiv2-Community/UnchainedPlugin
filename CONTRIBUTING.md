@@ -365,13 +365,16 @@ Test replacement behavior, not native signatures, layouts, or registrations.
 
 ## Creating commands
 
-Implement `Command<Args>` and register it with the command subscriber.
+Declare arguments with `#[game_command]`, implement `Command<Args>`, and register the handler.
+The macro supplies the same declaration to the handler and the native role index.
 
 - Add the implementation under `unchained-plugin/src/unchained/modules/`; declare it in `unchained-plugin/src/unchained/modules/mod.rs`.
 - Derive `clap::Parser` for arguments; it also supplies `CommandFactory`.
-- Declare inputs on the argument struct: `input = [chat, discord]`, for example, or `input = any`.
+- Declare sources on the argument struct with `input(chat, discord)`, for example. Use `input(any)` alone for all sources.
   `console` accepts client and host consoles; `server_console` accepts only the host console.
-- Set `role = "admin"` to require admin access. A role implies RPC; a trusted host console can execute directly.
+- Use `discord_role = "admin"` for a local command like `listmodmaps` that requires a role only on Discord.
+- Set `role = "referee"` to require a named role. A role implies RPC. The host console can execute directly
+  when allowed by `input`.
 - For client console commands, `rpc = true` sends the original line through `ServerAdminCmd`.
   At engine startup the plugin indexes the seven native command lists and then applies command
   declarations. The client and server entries for a name are independent. An RPC override inherits
@@ -382,7 +385,10 @@ Implement `Command<Args>` and register it with the command subscriber.
   dispatching; clients receiving a chat message do not forward it. Discord uses its configured
   role mapping and cannot inherit a native player's authorization.
 - Register server commands in `unchained-plugin/src/unchained/features/events.rs::initialize_subscribers`.
-- Add client-safe commands separately in `initialize_client_commands`.
+- Register shared client and host diagnostics in `initialize_console_commands`.
+- A local player in an authoritative world (standalone or listen host) sees their own chat as `dev`.
+  The host starts with `dev`, which inherits `superadmin` → `admin` → `limitedadmin` by default.
+  Server-only handlers still require server startup.
 - Register Discord-dependent commands during Discord initialization in
   `unchained-plugin/src/unchained/features/discord.rs`.
 
@@ -392,7 +398,9 @@ use clap::Parser;
 use crate::unchained::commands::Command;
 use crate::unchained::events::models::CommandRequest;
 
-#[unchained_plugin_proc_macros::game_command(input = [server_console], role = "admin", name = "example-log", about = "Write a diagnostic message")]
+#[unchained_plugin_proc_macros::game_command(
+    input(server_console), role = "admin", name = "example-log", about = "Write a diagnostic message"
+)]
 #[derive(Parser, Clone)]
 pub struct ExampleLogArgs {
     pub message: String,
@@ -402,79 +410,53 @@ pub struct ExampleLogCommand;
 
 #[async_trait]
 impl Command<ExampleLogArgs> for ExampleLogCommand {
-    async fn execute(&self, args: ExampleLogArgs, _request: &CommandRequest) {
+    async fn execute(&self, args: ExampleLogArgs, _request: &CommandRequest) -> Result<(), String> {
         sinfo!("{}", args.message);
+        Ok(())
     }
 }
 ```
 
-Registration inside `initialize_subscribers`, while its subscriber lock is held:
+Registration inside `initialize_subscribers`:
 
 ```rust
-command_subscriber.register(ExampleLogCommand);
+commands.register(ExampleLogCommand);
 ```
+
+Invalid arguments, disallowed inputs and missing grants produce `CommandRejectedEvent`.
+Override `async fn on_unauthorized(&self, request: &CommandRequest) -> Option<String>` to customize
+the reply for disallowed inputs or missing grants. `request.actor` identifies the sender.
+Return `Some(message)` to reply in the originating Discord channel, to the player privately, or
+on the console. Return `None` to stay silent. The command remains rejected either way.
+
+Return `Err` for an operation that failed after dispatch. Its message appears in `CommandFailedEvent`
+and may be shown in chat, so omit secrets. `Ok(())` produces `CommandExecutedEvent`.
 
 ## Creating vote types
 
-Implement `VoteType<Args>` and register it with `VotingState`.
+Add a variant to [`Vote`](unchained-plugin/src/unchained/modules/votes.rs). Its fields define
+the arguments and its doc comment appears in `!vote help`. See `Speed` for an example.
 
-- Add the implementation under `unchained-plugin/src/unchained/modules/votes/`; update its `mod.rs`.
-- Derive `Parser` and `Clone` for arguments; derive `Clone` for vote logic.
-- Implement the title, description, thresholds, success action, and `clone_box`.
-- Use `check_prerequisites` to reject invalid requests before starting a vote.
-- Register with `state.register(MyVote)` in
-  `unchained-plugin/src/unchained/features/events.rs::initialize_vote_commands`.
-- See [speed votes](unchained-plugin/src/unchained/modules/votes/votespeed.rs) for argument handling and
-  the [vote API](unchained-plugin/src/unchained/modules/vote.rs) for prerequisite checks and thresholds.
-
-Existing end-map vote pattern:
-
-```rust
-use clap::Parser;
-use crate::unchained::commands::NATIVE_COMMAND_QUEUE;
-use crate::unchained::modules::vote::{ErasedVoteType, VoteType, VoteTypeHandler};
-
-#[derive(Parser, Clone)]
-#[command(name = "example-next-map")]
-pub struct ExampleNextMapArgs;
-
-#[derive(Clone)]
-pub struct ExampleNextMapVote;
-
-impl VoteType<ExampleNextMapArgs> for ExampleNextMapVote {
-    fn title(&self) -> String { "End match".into() }
-    fn description(&self) -> String { "End the current match".into() }
-    fn vote_description(&self, _args: ExampleNextMapArgs) -> String {
-        self.description()
-    }
-    fn min_yes_vote_ratio(&self) -> f32 { 0.6 }
-    fn min_votes_required_ratio(&self) -> f32 { 0.5 }
-    fn on_success(&self, _args: ExampleNextMapArgs) {
-        NATIVE_COMMAND_QUEUE.lock().unwrap().push("tbsendgame 1".into());
-    }
-    fn clone_box(&self) -> Box<dyn ErasedVoteType> {
-        Box::new(VoteTypeHandler::new(self.clone()))
-    }
-}
-```
-
-Registration inside `initialize_vote_commands`, before constructing shared state:
-
-```rust
-state.register(ExampleNextMapVote);
-```
+- Set minimum turnout and the required yes fraction in `thresholds`.
+- Describe the proposed change in `description`. Use the parsed values in `execute`.
+- [Voting](unchained-plugin/src/unchained/modules/vote.rs) retains the proposal until the poll
+  closes and runs it only if both thresholds are met.
 
 ## Creating subscribers
 
 Implement `Subscriber<T>` to consume events or periodic ticks.
 
+When commands read live state, register them on the same subscriber. For example,
+[`StatsTrackerSubscriber`](unchained-plugin/src/unchained/modules/stats.rs) tracks kills for
+`!top`, `!mystats` and streak announcements. Match ends, map changes and server restarts save
+changed totals to `stats.json`. Streaks and match counts stay in memory.
+
 - Add a module under `unchained-plugin/src/unchained/modules/` and declare it in `mod.rs`.
 - Use `GameEvent` for gameplay events or
   `crate::unchained::events::broadcast::BroadcastMessage` for outgoing messages.
-- Give each subscriber a unique `identifier`.
-- Implement `on_event`; override `on_tick` only when periodic work is needed.
+- Implement `on_event` for events or `on_tick` for periodic work. Only the gameplay bus ticks.
 - Subscribe to the matching bus in `unchained-plugin/src/unchained/features/events.rs::initialize_subscribers`.
-- Check subscription errors; duplicate identifiers are rejected.
+- `subscribe` logs duplicate subscriber types on the same bus and returns `false`. Start dependent work only after successful registration.
 - Keep handlers brief; slow work delays other subscribers.
 
 ```rust
@@ -486,13 +468,9 @@ pub struct MapLogSubscriber;
 
 #[async_trait]
 impl Subscriber<GameEvent> for MapLogSubscriber {
-    fn identifier(&self) -> &'static str {
-        "MapLogSubscriber"
-    }
-
     async fn on_event(&mut self, event: &GameEvent) {
-        if let GameEvent::MapChangeEvent(change) = event {
-            sinfo!("Map changed to {}", change.new_map_name);
+        if let GameEvent::MapChangeEvent(url) = event {
+            sinfo!("Map changed to {url}");
         }
     }
 }
@@ -501,8 +479,7 @@ impl Subscriber<GameEvent> for MapLogSubscriber {
 Registration inside `initialize_subscribers`:
 
 ```rust
-game_event_bus.subscribe(Box::new(MapLogSubscriber)).await
-    .expect("MapLogSubscriber must be registered once");
+game.subscribe(MapLogSubscriber).await;
 ```
 
 ## State and game-thread work
@@ -516,7 +493,7 @@ Keep native access on the correct thread and shared state explicit.
   `unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread`.
 - Capture owned data; look up native objects inside the queued job.
 - Do not hold locks while waiting for game-thread work.
-- Use `NATIVE_COMMAND_QUEUE` for native console commands, as in the vote example.
+- Use `queue_native_command` to run native console commands on the game thread.
 
 ## Logging
 

@@ -7,6 +7,7 @@ pub use unchained_macros_core_impl::{
 
 mod binding;
 mod detour;
+pub mod instruction_utls;
 mod listener;
 mod patch;
 mod registry;
@@ -18,8 +19,9 @@ pub use target::{NativeTarget, SupportsDetour};
 
 pub use binding::{
     binding_inventory_for, function_is_bound_for, has_value_binding, initialize_bindings_for,
-    initialize_value_bindings, require_function_bindings_for, value_inventory_for, FunctionBinding, NativeGlobal,
-    NativeSignature, ResolvedAddress, ValueBinding, ValueRegistration,
+    initialize_selected_bindings, initialize_value_bindings, require_function_bindings_for, selected_bindings_for,
+    value_inventory_for, FunctionBinding, NativeGlobal, NativeSignature, ResolvedAddress, ValueBinding,
+    ValueRegistration,
 };
 
 pub use detour::{detour_is_attached, NativeHook};

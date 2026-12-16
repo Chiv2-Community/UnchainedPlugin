@@ -8,25 +8,46 @@
 //! during registration. Paks that ship a `ModAssetRegistry.bin` are merged
 //! natively instead.
 //!
-//! Only `register_filtered_assets_sync` and what it calls touch the engine, and
-//! must run on the game thread.
+//! Registry calls and marker loading must run on the game thread.
 //!
 //! NOTE: the `repak` crate is pulled from https://github.com/trumank/repak —
 //! the crates.io crate of that name is an unrelated name-squatter.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use aes::cipher::KeyInit;
 use anyhow::{Context, Result};
+use itertools::Itertools;
+use unchained_sdk::Chivalry2::Engine::{EFindName, FAssetData, FName, FString, IAssetRegistry, TArray, UClass, UObject};
+
+static AUTO_ALL_ASSETS_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) const MOD_MARKER_V1_CLASS: &str = "DA_ModMarker_C";
+pub(super) const MOD_MARKER_V2_CLASS: &str = "DA_ModMarker_V2_C";
 
 /// Segment that marks a physical content root; everything after the first
 /// `.../Content/` maps to `/Game/...` (standard UE mount-point convention).
 const CONTENT_SEGMENT: &str = "/Content/";
 
-/// Characters rejected in long package names; mirrors the FPackageName rules
-/// already mirrored in `features::mod_management` (`UE_INVALID_LONG_PACKAGE_CHARS`).
-const INVALID_PACKAGE_CHARS: &str = "\\:*?\"<>|' ,.&!~\n\r\t@#;";
+/// Shared by map discovery and the package portion of mod class paths.
+pub(super) fn valid_package_path(path: &str) -> bool {
+    const INVALID: &str = "\\:*?\"<>|' ,.&!~\n\r\t@#;\0";
+    path.starts_with('/') && !path.ends_with('/') && !path.contains("//")
+        && !path.contains(|c: char| INVALID.contains(c))
+}
+
+fn is_mod_pak(path: &Path) -> bool {
+    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pak")) { return false; }
+    if path.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().starts_with("pakchunk")) {
+        sdebug!("Skipping game pak {}", path.display());
+        return false;
+    }
+    true
+}
 
 /// Source of mod pak files to scan.
 #[derive(Debug, Clone)]
@@ -46,22 +67,9 @@ fn list_pak_files(dir: &Path) -> Result<Vec<PathBuf>> {
     for entry in entries {
         let entry = entry.with_context(|| format!("failed to iterate {}", dir.display()))?;
         let path = entry.path();
-        if !path.is_file() {
-            continue;
+        if path.is_file() && is_mod_pak(&path) {
+            paks.push(path);
         }
-        let is_pak = path
-            .extension()
-            .map(|e| e.eq_ignore_ascii_case("pak"))
-            .unwrap_or(false);
-        if !is_pak {
-            continue;
-        }
-        let file_name = entry.file_name().to_string_lossy().to_lowercase();
-        if file_name.starts_with("pakchunk") {
-            sdebug!( "Skipping game pak {}", path.display());
-            continue;
-        }
-        paks.push(path);
     }
     paks.sort();
     Ok(paks)
@@ -73,27 +81,11 @@ fn list_pak_files(dir: &Path) -> Result<Vec<PathBuf>> {
 /// characters, and for anything that is not a `.umap`.
 fn physical_path_to_package_path(full_path: &str) -> Option<String> {
     let normalized = full_path.replace('\\', "/");
-    let content_start = normalized.find(CONTENT_SEGMENT)? + CONTENT_SEGMENT.len();
-    let remainder = normalized.get(content_start..)?;
-    let stem = strip_umap(remainder)?;
-    let package_path = format!("/Game/{}", stem);
-    if !package_path.contains("//")
-        && !package_path.contains('\0')
-        && !package_path.ends_with('/')
-        && !package_path.chars().any(|c| INVALID_PACKAGE_CHARS.contains(c))
-    {
-        Some(package_path)
-    } else {
-        None
-    }
-}
-
-/// Case-insensitive `.umap` suffix check + strip.
-fn strip_umap(name: &str) -> Option<&str> {
-    match name.get(name.len().saturating_sub(5)..) {
-        Some(tail) if tail.eq_ignore_ascii_case(".umap") => Some(&name[..name.len() - 5]),
-        _ => None,
-    }
+    let (_, relative) = normalized.split_once(CONTENT_SEGMENT)?;
+    let (stem, extension) = relative.rsplit_once('.')?;
+    if !extension.eq_ignore_ascii_case("umap") { return None; }
+    let package = format!("/Game/{stem}");
+    valid_package_path(&package).then_some(package)
 }
 
 /// Decodes an AES-256 key given as base64 or hex (optionally `0x`-prefixed),
@@ -121,18 +113,9 @@ fn decode_aes_key(key: &str) -> Result<aes::Aes256> {
     aes::Aes256::new_from_slice(&bytes).context("AES key must decode to 32 bytes")
 }
 
-// ---------------------------------------------------------------------------
-// Registration (game thread)
-// ---------------------------------------------------------------------------
-
-/// Splits package file paths into registration batches of `chunk_size` files
-/// (`--mod-map-batch`, default 128), one engine call each. Pure logic.
-pub fn registration_batches(file_paths: &[String], chunk_size: usize) -> Vec<Vec<String>> {
-    // `chunks` panics on 0 (`--mod-map-batch 0`); treat it as 1.
-    file_paths
-        .chunks(chunk_size.max(1))
-        .map(<[String]>::to_vec)
-        .collect()
+/// One engine call per batch. Treat `--mod-map-batch 0` as one file per call.
+pub fn registration_batches<T>(assets: &[T], chunk_size: usize) -> std::slice::Chunks<'_, T> {
+    assets.chunks(chunk_size.max(1))
 }
 
 /// One discovered asset file: the physical-relative pak path (mount_point +
@@ -144,10 +127,6 @@ pub struct DiscoveredAsset {
     /// entries that can't be mapped to a package (non-Content paths).
     pub package_path: Option<String>,
 }
-
-// ---------------------------------------------------------------------------
-// Filtered discovery (maps + marker packages) — the cheap main-menu path
-// ---------------------------------------------------------------------------
 
 /// Per-scan timing split, so we can see how long finding the pak assets costs
 /// vs how long the header parse ("finding markers") costs.
@@ -194,95 +173,73 @@ pub struct CategoryCounts {
     pub map_infos: usize,
 }
 
-/// Reads one pak: keeps every `.umap` (map) plus every `.uasset` package that
-/// contains a marker instance (V1/V2 mod marker, map info, map marker; detected
-/// via header parse).
-/// Other extensions (`.uexp`, `.ubulk`, `.ini`, ...) are skipped.
+fn open_pak(path: &Path, key: Option<&aes::Aes256>) -> Result<(repak::PakReader, BufReader<File>)> {
+    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let mut file = BufReader::new(file);
+    let mut builder = repak::PakBuilder::new();
+    if let Some(key) = key {
+        builder = builder.key(key.clone());
+    }
+    let reader = builder.reader(&mut file).context("failed to parse pak index")?;
+    Ok((reader, file))
+}
+
+/// Keep all maps and only those `.uasset` packages containing marker instances.
 fn read_pak_filtered_assets(
     pak_path: &Path,
     key: Option<&aes::Aes256>,
     stats: &mut FilterStats,
-) -> Result<(Vec<DiscoveredAsset>, usize, CategoryCounts)> {
-    let mut file = std::fs::File::open(pak_path)
-        .with_context(|| format!("failed to open {}", pak_path.display()))?;
-    let builder = repak::PakBuilder::new();
-    let builder = match key {
-        Some(k) => builder.key(k.clone()),
-        None => builder,
-    };
-    let mut br = std::io::BufReader::new(&mut file);
-    let reader = builder.reader(&mut br).context("failed to parse pak index")?;
-    let mount_point = reader.mount_point().to_string();
-
-    let index_t = std::time::Instant::now();
+) -> Result<(Vec<DiscoveredAsset>, CategoryCounts)> {
+    let index_t = Instant::now();
+    let (reader, mut file) = open_pak(pak_path, key)?;
     let entries = reader.files();
     stats.index_elapsed += index_t.elapsed();
     stats.total_paks += 1;
     stats.total_entries += entries.len();
 
     let mut assets = Vec::new();
-    let mut parsed = 0usize;
     let mut counts = CategoryCounts::default();
     for entry in entries {
-        let lower = entry.to_lowercase();
-        let full_path = format!("{}{}", mount_point, entry);
-        if lower.ends_with(".umap") {
-            // Maps are always wanted; no header read needed.
-            let package_path = physical_path_to_package_path(&full_path);
+        let Some((_, extension)) = entry.rsplit_once('.') else { continue };
+        let map = extension.eq_ignore_ascii_case("umap");
+        if map {
             counts.maps += 1;
-            assets.push(DiscoveredAsset { file_path: full_path, package_path });
-        } else if lower.ends_with(".uasset") {
-            // Read the package header and keep it only if it holds a marker instance.
-            let package_path = physical_path_to_package_path(&full_path);
+        } else if extension.eq_ignore_ascii_case("uasset") {
             stats.total_uasset += 1;
-            parsed += 1;
-            let parse_t = std::time::Instant::now();
+            let parse_t = Instant::now();
             let kind = reader
-                .get(&entry, &mut br)
+                .get(&entry, &mut file)
                 .map(|data| crate::unchained::features::cooked_header::marker_counts(&data))
                 .unwrap_or_default();
             stats.parse_elapsed += parse_t.elapsed();
-            if kind.any() {
-                counts.mod_markers += usize::from(kind.mod_markers_v1 > 0);
-                counts.mod_markers_v2 += usize::from(kind.mod_markers_v2 > 0);
-                counts.map_infos += usize::from(kind.map_infos > 0);
-                counts.map_markers += usize::from(kind.map_markers_v2 > 0);
-                assets.push(DiscoveredAsset { file_path: full_path, package_path });
-            }
+            if !kind.any() { continue; }
+            counts.mod_markers += usize::from(kind.mod_markers_v1 > 0);
+            counts.mod_markers_v2 += usize::from(kind.mod_markers_v2 > 0);
+            counts.map_infos += usize::from(kind.map_infos > 0);
+            counts.map_markers += usize::from(kind.map_markers_v2 > 0);
+        } else {
+            continue;
         }
-        // Non-package extensions are skipped.
+        let file_path = format!("{}{entry}", reader.mount_point());
+        let package_path = if map { physical_path_to_package_path(&file_path) } else { None };
+        assets.push(DiscoveredAsset { file_path, package_path });
     }
-    Ok((assets, parsed, counts))
+    Ok((assets, counts))
 }
 
 /// Read a namespaced runtime registry payload from one mod pak. This is pure
 /// Rust/pak I/O; the caller must hand the bytes to the engine only on the game
 /// thread. Project-root AssetRegistry.bin is intentionally never considered.
 fn read_pak_mod_asset_registry(pak_path: &Path, key: Option<&aes::Aes256>) -> Result<Option<Vec<u8>>> {
-    let mut file = std::fs::File::open(pak_path)
-        .with_context(|| format!("failed to open {}", pak_path.display()))?;
-    let builder = match key {
-        Some(key) => repak::PakBuilder::new().key(key.clone()),
-        None => repak::PakBuilder::new(),
-    };
-    let reader = builder.reader(&mut file).context("failed to parse pak index")?;
-    let mount_point = reader.mount_point().to_string();
+    use super::mod_asset_registry::MOD_ASSET_REGISTRY_FILENAME;
+    let (reader, mut file) = open_pak(pak_path, key)?;
     let entry = reader.files().into_iter().find(|entry| {
-        if !entry
-            .rsplit('/')
-            .next()
-            .map(|name| name.eq_ignore_ascii_case(crate::unchained::features::mod_asset_registry::MOD_ASSET_REGISTRY_FILENAME))
-            .unwrap_or(false)
-        {
+        if !entry.rsplit('/').next().is_some_and(|name| name.eq_ignore_ascii_case(MOD_ASSET_REGISTRY_FILENAME)) {
             return false;
         }
-        let full_path = format!("{}{}", mount_point, entry);
-        let normalized = full_path.replace('\\', "/");
-        normalized
-            .find(CONTENT_SEGMENT)
-            .and_then(|start| normalized.get(start + CONTENT_SEGMENT.len()..))
-            .map(|path| path.starts_with("Mods/"))
-            .unwrap_or(false)
+        format!("{}{entry}", reader.mount_point()).replace('\\', "/")
+            .split_once(CONTENT_SEGMENT)
+            .is_some_and(|(_, path)| path.starts_with("Mods/"))
     });
     match entry {
         Some(entry) => reader
@@ -293,47 +250,29 @@ fn read_pak_mod_asset_registry(pak_path: &Path, key: Option<&aes::Aes256>) -> Re
     }
 }
 
-/// Partition paks into the mutually exclusive native-registry and legacy
-/// discovery paths. A pak whose optional registry cannot be inspected is
-/// skipped rather than falling through to discovery, avoiding double work if
-/// the entry was present but unreadable.
-fn classify_paks_for_asset_registry(paks: Vec<PathBuf>) -> (Vec<(PathBuf, Vec<u8>)>, Vec<PathBuf>) {
-    let mut registry_paks = Vec::new();
-    let mut legacy_paks = Vec::new();
-    for pak_path in paks {
-        match read_pak_mod_asset_registry(&pak_path, None) {
-            Ok(Some(bytes)) => registry_paks.push((pak_path, bytes)),
-            Ok(None) => legacy_paks.push(pak_path),
-            Err(error) => serror!("[modregistry] failed to inspect {}; skipping pak: {}", pak_path.display(), error),
-        }
-    }
-    (registry_paks, legacy_paks)
-}
-
-/// Synchronously merge the registry-bearing half of a classified pak set with
-/// `merge` (the native merge in production; must then run on the game thread).
-/// Returns the number of merged paks and the paks whose merge failed, so the
-/// caller can send those through legacy header discovery instead of losing
-/// their maps and markers.
+/// Merge one registry at a time on the game thread. Only paks without a registry
+/// or with a failed merge need header discovery. Skip unreadable paks.
 fn merge_mod_asset_registries_sync<E: std::fmt::Display>(
-    registry_paks: Vec<(PathBuf, Vec<u8>)>,
+    paks: Vec<PathBuf>,
     mut merge: impl FnMut(&[u8]) -> Result<(), E>,
-) -> (usize, Vec<PathBuf>) {
-    let mut merged = 0usize;
+) -> (usize, Vec<PathBuf>, Vec<PathBuf>) {
+    let mut merged = 0;
+    let mut legacy = Vec::new();
     let mut failed = Vec::new();
-    for (pak_path, bytes) in registry_paks {
-        match merge(&bytes) {
-            Ok(()) => {
-                merged += 1;
-                // sdebug!("[modregistry] merged {} from {}", crate::unchained::features::mod_asset_registry::MOD_ASSET_REGISTRY_FILENAME, pak_path.display());
-            }
-            Err(error) => {
-                serror!("[modregistry] failed to merge {}: {}", pak_path.display(), error);
-                failed.push(pak_path);
-            }
+    for path in paks {
+        match read_pak_mod_asset_registry(&path, None) {
+            Ok(None) => legacy.push(path),
+            Ok(Some(bytes)) => match merge(&bytes) {
+                Ok(()) => merged += 1,
+                Err(error) => {
+                    serror!("[modregistry] failed to merge {}: {}", path.display(), error);
+                    failed.push(path);
+                }
+            },
+            Err(error) => serror!("[modregistry] failed to inspect {}; skipping pak: {}", path.display(), error),
         }
     }
-    (merged, failed)
+    (merged, legacy, failed)
 }
 
 /// Synchronous discovery of maps + marker packages across the source paks.
@@ -345,7 +284,7 @@ pub fn scan_filtered_assets(source: MapSource, aes_key: Option<String>) -> Resul
         MapSource::PakDir(dir) => list_pak_files(&dir)?,
         MapSource::PakFiles(files) => files,
     };
-    let key = aes_key.map(|k| decode_aes_key(&k)).transpose()?;
+    let key = aes_key.as_deref().map(decode_aes_key).transpose()?;
 
     let n = pak_paths.len();
     if n == 0 {
@@ -357,79 +296,53 @@ pub fn scan_filtered_assets(source: MapSource, aes_key: Option<String>) -> Resul
         .map(|p| p.get())
         .unwrap_or(4)
         .min(8)
-        .min(n)
-        .max(1);
+        .min(n);
 
-    // Each worker handles every `num_threads`th pak (strided interleave) and
-    // returns (pak_index, result, per-pak stats).
-    let results: Vec<(usize, Result<(Vec<DiscoveredAsset>, usize, CategoryCounts), String>, FilterStats)> =
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..num_threads)
-                .map(|t| {
-                    let pak_paths = &pak_paths;
-                    let key = &key;
-                    scope.spawn(move || {
-                        let mut out = Vec::new();
-                        let mut i = t;
-                        while i < pak_paths.len() {
-                            let mut stats = FilterStats::default();
-                            // A panic while reading one pak (third-party data)
-                            // only skips that pak.
-                            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                read_pak_filtered_assets(&pak_paths[i], key.as_ref(), &mut stats)
-                            }))
-                            .unwrap_or_else(|_| Err(anyhow::anyhow!("pak scan panicked")));
-                            out.push((i, r.map_err(|e| e.to_string()), stats));
-                            i += num_threads;
-                        }
-                        out
-                    })
-                })
-                .collect();
-            let mut all = Vec::new();
-            for (t, h) in handles.into_iter().enumerate() {
-                match h.join() {
-                    Ok(out) => all.extend(out),
-                    // Report every pak of a dead worker as skipped.
-                    Err(_) => all.extend(
-                        (t..pak_paths.len())
-                            .step_by(num_threads)
-                            .map(|i| (i, Err("pak scan worker panicked".to_string()), FilterStats::default())),
-                    ),
-                }
-            }
-            all
-        });
+    // Workers scan interleaved paths. Drain their results in the same round-robin
+    // order so the first pak wins duplicates regardless of completion order.
+    let scan_pak = |path: &PathBuf| {
+        let mut stats = FilterStats::default();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            read_pak_filtered_assets(path, key.as_ref(), &mut stats)
+        })).unwrap_or_else(|_| Err(anyhow::anyhow!("pak scan panicked")));
+        (result, stats)
+    };
+    let mut workers = std::thread::scope(|scope| {
+        let handles = (0..num_threads).map(|start| {
+            let paths = pak_paths.iter().skip(start).step_by(num_threads);
+            scope.spawn(move || paths.map(scan_pak).collect_vec())
+        }).collect_vec();
+        handles.into_iter().map(|h| h.join().unwrap_or_default().into_iter()).collect_vec()
+    });
 
     let mut scan = FilteredScan::default();
     scan.stats.threads = num_threads;
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut by_index: Vec<&(usize, Result<(Vec<DiscoveredAsset>, usize, CategoryCounts), String>, FilterStats)> =
-        results.iter().collect();
-    by_index.sort_by_key(|r| r.0);
-    for (idx, result, stats) in by_index {
+    let mut seen = HashSet::new();
+    for (idx, path) in pak_paths.iter().enumerate() {
+        let Some((result, stats)) = workers[idx % num_threads].next() else {
+            scan.skipped.push((path.display().to_string(), "pak scan worker panicked".into()));
+            continue;
+        };
+        scan.stats.index_elapsed += stats.index_elapsed;
+        scan.stats.parse_elapsed += stats.parse_elapsed;
         scan.stats.total_entries += stats.total_entries;
         scan.stats.total_uasset += stats.total_uasset;
         scan.stats.total_paks += stats.total_paks;
-        let name = pak_paths[*idx].display().to_string();
         match result {
-            Ok((assets, parsed, counts)) => {
-                scan.parsed_packages += parsed;
+            Ok((assets, counts)) => {
+                scan.parsed_packages += stats.total_uasset;
                 scan.counts.maps += counts.maps;
                 scan.counts.mod_markers += counts.mod_markers;
                 scan.counts.map_infos += counts.map_infos;
                 scan.counts.mod_markers_v2 += counts.mod_markers_v2;
                 scan.counts.map_markers += counts.map_markers;
-                for a in assets {
-                    let k = a.package_path.as_deref().unwrap_or(&a.file_path);
-                    if seen.insert(k.to_string()) {
-                        scan.assets.push(a.clone());
-                    }
-                }
+                scan.assets.extend(assets.into_iter().filter(|asset| {
+                    seen.insert(asset.package_path.as_ref().unwrap_or(&asset.file_path).clone())
+                }));
             }
             Err(e) => {
-                sdebug!( "Skipping pak {}: {}", name, e);
-                scan.skipped.push((name, e.clone()));
+                sdebug!("Skipping pak {}: {}", path.display(), e);
+                scan.skipped.push((path.display().to_string(), e.to_string()));
             }
         }
     }
@@ -437,13 +350,8 @@ pub fn scan_filtered_assets(source: MapSource, aes_key: Option<String>) -> Resul
 }
 
 
-static AUTO_ALL_ASSETS_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// One-shot auto-registration of maps + marker packages into the Asset Registry,
-/// fired after the mod paks are mounted (from `LoadFrontEndMap`, with a server
-/// `world_init` fallback). Uses the cheap filtered path (blanket all-assets or
-/// maps-only commands are still available explicitly). Runs synchronously on the
-/// game thread during init; the internal guard makes the call idempotent.
+/// Register maps and markers once on the game thread, from `LoadFrontEndMap`
+/// or the dedicated server startup fallback.
 pub fn auto_register_all_assets() {
     use std::sync::atomic::Ordering;
     if AUTO_ALL_ASSETS_STARTED.swap(true, Ordering::SeqCst) {
@@ -459,126 +367,114 @@ pub fn auto_register_all_assets() {
     });
 }
 
+/// Game thread only. A failed query means no markers of this class are installed.
+unsafe fn marker_assets(class_name: &str) -> Option<TArray<FAssetData>> {
+    let registry = IAssetRegistry::asset_registry_interface().ok()?;
+    let mut assets = TArray::default();
+    let class = FName::with_type(class_name, EFindName::Find);
+    registry.GetAssetsByClass(class, &mut assets, true).then_some(assets)
+}
+
+pub(super) unsafe fn marker_object_paths(class_name: &str) -> Vec<String> {
+    let Some(assets) = marker_assets(class_name) else { return Vec::new() };
+    assets.as_slice().iter()
+        .filter(|asset| asset.ObjectPath.comparison_index.value != 0)
+        .map(|asset| asset.ObjectPath.to_string())
+        .collect()
+}
+
+/// Load and consume on the game thread. Resolve each marker class once per scan,
+/// including failures, so a bad layout skips only markers of that class.
+pub(super) unsafe fn load_markers<'a, T: Copy>(
+    paths: &'a [String],
+    kind: &'static str,
+    resolve: unsafe fn(*const UClass) -> Result<T, String>,
+) -> impl Iterator<Item = (&'a str, *mut UObject, T)> {
+    let mut offsets = HashMap::new();
+    paths.iter().filter_map(move |path| {
+        let marker = UObject::get_uobject_from_path(path, true);
+        let Some(object) = marker.as_ref() else {
+            swarn!("Could not load {kind} marker {path}");
+            return None;
+        };
+        let class = object.uobject_base_utility.uobject_base.class_private;
+        let layout = *offsets.entry(class).or_insert_with(|| {
+            resolve(class).map_err(|error| serror!("Cannot read {kind} markers of this class: {error}")).ok()
+        });
+        Some((path.as_str(), marker, layout?))
+    })
+}
+
 /// Logs how many marker assets the Asset Registry holds after registration,
 /// per marker class. This covers both ways in: the header scan and a pak's
 /// merged `ModAssetRegistry.bin` (which the header scan never looks at).
 ///
 /// MUST run on the game thread.
 fn log_registered_markers() {
-    let counts: Vec<String> = ["DA_ModMarker_C", "DA_ModMarker_V2_C", "DA_MapInfo_C", "DA_MapMarker_V2_C"]
+    let counts = [MOD_MARKER_V1_CLASS, MOD_MARKER_V2_CLASS, "DA_MapInfo_C", super::map_markers::MAP_MARKER_V2_CLASS]
         .iter()
         .map(|class_name| {
-            // A failed query means the registry has no asset of that class.
-            let count = unsafe {
-                use unchained_sdk::Chivalry2::Engine::{EFindName, FAssetData, FName, IAssetRegistry, TArray};
-                IAssetRegistry::asset_registry_interface().map(|registry| {
-                    let mut assets = TArray::<FAssetData>::default();
-                    if registry.GetAssetsByClass(
-                        FName::with_type(class_name, EFindName::Find),
-                        &mut assets,
-                        true,
-                    ) {
-                        assets.len()
-                    } else {
-                        0
-                    }
-                })
-            }
-                .unwrap_or(0);
+            let count = unsafe { marker_assets(class_name) }.map_or(0, |assets| assets.len());
             format!("{count} {class_name}")
         })
-        .collect();
-    sdebug!("[markers] Asset Registry holds {}", counts.join(", "));
+        .join(", ");
+    sdebug!("[markers] Asset Registry holds {counts}");
 }
 
-/// Synchronous, game-thread registration of just the main-menu assets: every
-/// map plus every package containing a DA_ModMarker / DA_MapInfo instance. This
-/// is the production init path — far cheaper than the all-assets benchmark
-/// (dozens of packages vs thousands). All batches run back-to-back on the game
-/// thread inside the loading screen.
-///
-/// MUST run on the game thread (it drives `ScanPathsAndFilesSynchronous`).
+/// Merge registries, then register maps and markers from remaining paks on the game thread.
 pub fn register_filtered_assets_sync() {
-    let started = std::time::Instant::now();
+    let started = Instant::now();
 
     let paks = discovery_pak_paths();
     if paks.is_empty() {
         serror!("Synchronous filtered registration skipped: no mod paks found (mounted list empty and no default Content/Paks)");
         return;
     }
-    let (registry_paks, mut legacy_paks) = classify_paks_for_asset_registry(paks);
-    let (registry_merged, failed_merges) = merge_mod_asset_registries_sync(registry_paks, |bytes| unsafe {
+    let (registry_merged, mut legacy_paks, failed) = merge_mod_asset_registries_sync(paks, |bytes| unsafe {
         crate::unchained::features::mod_asset_registry::append_mod_asset_registry_on_game_thread(bytes)
     });
     if crate::cli_args().mod_asset_registry_only {
         sdebug!("[modregistry] registry-only test merged {} pak(s); legacy ScanPathsAndFilesSynchronous was not called", registry_merged);
         return;
     }
-    if !failed_merges.is_empty() {
-        // A registry pak normally skips the header scan; one whose merge
-        // failed would otherwise register nothing at all.
-        swarn!("[modregistry] {} pak(s) failed to merge; falling back to header discovery for them", failed_merges.len());
-        legacy_paks.extend(failed_merges);
+    if !failed.is_empty() {
+        swarn!("[modregistry] {} pak(s) failed to merge; falling back to header discovery for them", failed.len());
+        legacy_paks.extend(failed);
     }
     if legacy_paks.is_empty() {
         sdebug!("[modregistry] merged {} registry pak(s); no registry-less paks require legacy discovery", registry_merged);
         return;
     }
-    let source = MapSource::PakFiles(legacy_paks);
-
-    // Gathering + marker detection (pure Rust, no engine calls), parallel.
-    let marker_started = std::time::Instant::now();
-    let scan = match scan_filtered_assets(source, None) {
+    let marker_started = Instant::now();
+    let scan = match scan_filtered_assets(MapSource::PakFiles(legacy_paks), None) {
         Ok(scan) => scan,
-        Err(e) => {
-            serror!("Synchronous filtered scan failed: {}", e);
-            return;
-        }
+        Err(error) => return serror!("Synchronous filtered scan failed: {error}"),
     };
     let marker_elapsed = marker_started.elapsed();
 
-    let file_paths: Vec<String> = scan.assets.iter().map(|a| a.file_path.clone()).collect();
-
-    // Registration step — every batch back-to-back on the game thread.
-    let ar_started = std::time::Instant::now();
-    let chunk = crate::cli_args().mod_map_batch;
-    let mut registered = 0usize;
-    for (i, batch) in registration_batches(&file_paths, chunk).iter().enumerate() {
-        let outcome = unsafe {
-            use unchained_sdk::Chivalry2::Engine::{FString, IAssetRegistry, TArray};
-            IAssetRegistry::asset_registry_interface().map(|registry| {
-                let mut files = TArray::<FString>::default();
-                for file in batch {
-                    files.push(FString::from(file.as_str()));
-                }
-                registry.ScanFilesSynchronous(&files, false);
-            })
+    let ar_started = Instant::now();
+    if !scan.assets.is_empty() {
+        let registry = match unsafe { IAssetRegistry::asset_registry_interface() } {
+            Ok(registry) => registry,
+            Err(error) => return serror!("Cannot register mod assets: {error}"),
         };
-        if let Err(e) = outcome {
-            serror!("Synchronous filtered batch {} failed: {}", i, e);
-            return;
+        for batch in registration_batches(&scan.assets, crate::cli_args().mod_map_batch) {
+            let mut files = TArray::with_capacity(batch.len());
+            for asset in batch {
+                files.push(FString::from(asset.file_path.as_str()));
+            }
+            unsafe { registry.ScanFilesSynchronous(&files, false) };
         }
-        registered += batch.len();
     }
     let ar_elapsed = ar_started.elapsed();
 
     sdebug!( "[modmaps] registered {} package(s): {} map(s), {} DA_ModMarker, {} DA_ModMarker_V2, {} DA_MapInfo, {} DA_MapMarker_V2 (from {} .uasset across {} pak(s), {} thread(s))",
-        registered, scan.counts.maps, scan.counts.mod_markers, scan.counts.mod_markers_v2,
+        scan.assets.len(), scan.counts.maps, scan.counts.mod_markers, scan.counts.mod_markers_v2,
         scan.counts.map_infos, scan.counts.map_markers,
         scan.stats.total_uasset, scan.stats.total_paks, scan.stats.threads);
     sdebug!( "[modmaps] profiler: marker-detection ({}) {:?} | AR registration {:?} | total {:?}",
         scan.stats.threads, marker_elapsed, ar_elapsed, started.elapsed());
 
-    // List the loaded maps so the main-menu package set is easy to verify.
-    // let maps: Vec<&DiscoveredAsset> = scan
-    //     .assets
-    //     .iter()
-    //     .filter(|a| a.file_path.to_lowercase().ends_with(".umap"))
-    //     .collect();
-    // sdebug!( "Loaded {} map(s):", maps.len());
-    // for m in &maps {
-    //     sdebug!( "  {}", m.package_path.as_deref().unwrap_or(&m.file_path));
-    // }
 }
 
 /// The game's `Content/Paks` directory, derived from the running executable
@@ -586,12 +482,8 @@ pub fn register_filtered_assets_sync() {
 /// This is where the loader's mod paks live; the `pakchunk*` guard excludes the
 /// game's own paks.
 pub fn default_paks_dir() -> Option<PathBuf> {
-    std::env::current_exe().ok().and_then(|exe| {
-        exe.parent() // Binaries/Win64
-            .and_then(|p| p.parent()) // Binaries
-            .and_then(|p| p.parent()) // <Project>
-            .map(|project| project.join("Content").join("Paks"))
-    })
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.ancestors().nth(3)?.join("Content").join("Paks"))
 }
 
 /// Filter a mounted-pak filename list down to non-game (non-`pakchunk*`) `.pak`
@@ -600,12 +492,7 @@ fn filter_mounted_paks(mounted: &[String]) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = mounted
         .iter()
         .map(PathBuf::from)
-        .filter(|p| {
-            p.extension().map(|e| e.eq_ignore_ascii_case("pak")).unwrap_or(false)
-                && !p.file_name()
-                    .map(|n| n.to_string_lossy().to_lowercase().starts_with("pakchunk"))
-                    .unwrap_or(false)
-        })
+        .filter(|path| is_mod_pak(path))
         .collect();
     paths.sort();
     paths.dedup();
@@ -619,23 +506,12 @@ fn filter_mounted_paks(mounted: &[String]) -> Vec<PathBuf> {
 fn discovery_pak_paths() -> Vec<PathBuf> {
     use crate::unchained::runtime_modifications::pak_mount::mounted_pak_filenames;
     let mounted = mounted_pak_filenames();
-    let fallback = || {
-        default_paks_dir().and_then(|d| list_pak_files(&d).ok()).unwrap_or_default()
-    };
-    if mounted.is_empty() {
-        sdebug!("[modmaps] pak discovery: Mount list empty — falling back to Content/Paks scan");
-        return fallback();
-    }
     let paths = filter_mounted_paks(&mounted);
-    if paths.is_empty() {
-        sdebug!("[modmaps] pak discovery: {} mounted, all game (pakchunk) — falling back to Content/Paks scan", mounted.len());
-        return fallback();
+    if !paths.is_empty() {
+        return paths;
     }
-    // sdebug!("[modmaps] pak discovery: using Mount — {} mod pak(s) loaded:", paths.len());
-    // for p in &paths {
-    //     sdebug!("[modmaps]   {}", p.display());
-    // }
-    paths
+    sdebug!("[modmaps] no mod paks among {} mounts; falling back to Content/Paks scan", mounted.len());
+    default_paks_dir().and_then(|d| list_pak_files(&d).ok()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -661,14 +537,13 @@ mod tests {
 
     #[test]
     fn filtered_scan_keeps_maps_and_marker_packages_only() {
-        let tmp = std::env::temp_dir().join("mod_maps_test_filtered_scan");
-        std::fs::create_dir_all(&tmp).expect("create tmp dir");
+        let tmp = tempfile::tempdir().unwrap();
         let marker = std::fs::read(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("test-resources/cooked_header/NihiMaps_Marker.uasset"),
         )
         .expect("marker fixture");
         let pak = write_test_pak(
-            &tmp,
+            tmp.path(),
             "../../../TBL/Content/",
             &[
                 ("Mods/TestMod/Maps/MyMap.umap", b"fake"),
@@ -692,22 +567,39 @@ mod tests {
         assert_eq!(scan.counts.maps, 1);
         assert_eq!(scan.counts.mod_markers, 1);
         assert_eq!(scan.parsed_packages, 2);
+    }
 
-        std::fs::remove_dir_all(&tmp).ok();
+    #[test]
+    fn scan_preserves_pak_order_and_first_map_across_skipped_and_duplicate_paks() {
+        let first = tempfile::tempdir().unwrap();
+        let last = tempfile::tempdir().unwrap();
+        let a = write_test_pak(first.path(), "../../../First/Content/", &[("Mods/Z.UMAP", b"map")]);
+        let b = write_test_pak(last.path(), "../../../Last/Content/", &[
+            ("Mods/Z.umap", b"duplicate"), ("Mods/A.umap", b"map"),
+        ]);
+        let missing = first.path().join("missing.pak");
+        let mut paths = vec![a; 9];
+        paths.insert(1, missing.clone());
+        paths.push(b);
+        let scan = scan_filtered_assets(MapSource::PakFiles(paths), None).unwrap();
+        assert_eq!(scan.skipped.len(), 1);
+        assert_eq!(scan.skipped[0].0, missing.display().to_string());
+        assert_eq!(scan.stats.total_paks, 10);
+        assert_eq!(scan.counts.maps, 11);
+        assert_eq!(scan.assets.len(), 2);
+        assert_eq!(scan.assets[0].file_path, "../../../First/Content/Mods/Z.UMAP");
+        assert_eq!(scan.assets[1].file_path, "../../../Last/Content/Mods/A.umap");
     }
 
     #[test]
     fn unparseable_paks_are_skipped_with_a_reason() {
-        let tmp = std::env::temp_dir().join("mod_maps_test_garbage");
-        std::fs::create_dir_all(&tmp).expect("create tmp dir");
-        let pak = tmp.join("garbage.pak");
+        let tmp = tempfile::tempdir().unwrap();
+        let pak = tmp.path().join("garbage.pak");
         std::fs::write(&pak, b"definitely not a pak file").expect("write garbage");
 
         let scan = scan_filtered_assets(MapSource::PakFiles(vec![pak]), None).expect("scan ok");
         assert!(scan.assets.is_empty());
         assert_eq!(scan.skipped.len(), 1, "garbage pak must be reported as skipped");
-
-        std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]
@@ -726,22 +618,18 @@ mod tests {
 
     #[test]
     fn game_pak_names_are_guarded_in_pak_dirs() {
-        let tmp = std::env::temp_dir().join("mod_maps_test_guard");
-        std::fs::create_dir_all(&tmp).expect("create tmp dir");
-        std::fs::write(tmp.join("pakchunk0-WindowsNoEditor.pak"), b"game pak").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("pakchunk0-WindowsNoEditor.pak"), b"game pak").unwrap();
 
-        let paks = list_pak_files(&tmp).expect("list ok");
+        let paks = list_pak_files(tmp.path()).expect("list ok");
         assert!(paks.is_empty(), "pakchunk* must never be scanned");
-
-        std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]
     fn reads_only_namespaced_mod_asset_registry_payload() {
-        let tmp = std::env::temp_dir().join("mod_maps_test_asset_registry");
-        std::fs::create_dir_all(&tmp).expect("create tmp dir");
+        let tmp = tempfile::tempdir().unwrap();
         let pak = write_test_pak(
-            &tmp,
+            tmp.path(),
             "../../../TBL/Content/",
             &[
                 ("Mods/TestMod/ModAssetRegistry.bin", b"registry"),
@@ -752,94 +640,57 @@ mod tests {
             .expect("read pak")
             .expect("namespaced registry");
         assert_eq!(payload, b"registry");
-        std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]
     fn registry_paks_are_excluded_from_legacy_discovery() {
-        let tmp = std::env::temp_dir().join("mod_maps_test_registry_routing");
-        let with_registry = tmp.join("with_registry");
-        let without_registry = tmp.join("without_registry");
-        std::fs::create_dir_all(&with_registry).expect("create registry dir");
-        std::fs::create_dir_all(&without_registry).expect("create legacy dir");
+        let with_registry = tempfile::tempdir().unwrap();
+        let without_registry = tempfile::tempdir().unwrap();
         let registry_pak = write_test_pak(
-            &with_registry,
+            with_registry.path(),
             "../../../TBL/Content/",
             &[("Mods/RegistryMod/ModAssetRegistry.bin", b"registry")],
         );
         let legacy_pak = write_test_pak(
-            &without_registry,
+            without_registry.path(),
             "../../../TBL/Content/",
             &[("Mods/LegacyMod/Maps/Legacy.umap", b"map")],
         );
 
-        let (registry, legacy) = classify_paks_for_asset_registry(vec![registry_pak.clone(), legacy_pak.clone()]);
-        assert_eq!(registry, vec![(registry_pak, b"registry".to_vec())]);
+        let (merged, legacy, failed) = merge_mod_asset_registries_sync(vec![registry_pak, legacy_pak.clone()], |bytes| {
+            assert_eq!(bytes, b"registry");
+            Ok::<_, &str>(())
+        });
+        assert_eq!(merged, 1);
         assert_eq!(legacy, vec![legacy_pak]);
-        std::fs::remove_dir_all(&tmp).ok();
+        assert!(failed.is_empty());
     }
 
     #[test]
     fn failed_registry_merges_are_returned_for_legacy_discovery() {
-        let paks = vec![
-            (PathBuf::from("good.pak"), b"ok".to_vec()),
-            (PathBuf::from("bad.pak"), b"broken".to_vec()),
-        ];
-        let (merged, failed) = merge_mod_asset_registries_sync(paks, |bytes| {
-            if bytes == b"ok" { Ok(()) } else { Err("merge failed") }
-        });
-        assert_eq!(merged, 1);
-        assert_eq!(failed, vec![PathBuf::from("bad.pak")]);
+        let bad = tempfile::tempdir().unwrap();
+        let legacy = tempfile::tempdir().unwrap();
+        let broken = write_test_pak(bad.path(), "../../../TBL/Content/Mods/X/", &[("ModAssetRegistry.bin", b"broken")]);
+        let map = write_test_pak(legacy.path(), "../../../TBL/Content/Mods/Y/", &[("Y.umap", b"map")]);
+        let paks = vec![broken.clone(), bad.path().join("missing.pak"), map.clone()];
+        let (merged, legacy, failed) = merge_mod_asset_registries_sync(paks, |_| Err("merge failed"));
+        assert_eq!(merged, 0);
+        assert_eq!(legacy, [map]);
+        assert_eq!(failed, [broken]);
     }
 
-    #[test]
-    fn registration_batches_treat_zero_chunk_size_as_one() {
-        let files = vec!["a".to_string(), "b".to_string()];
-        assert_eq!(registration_batches(&files, 0), vec![vec!["a".to_string()], vec!["b".to_string()]]);
-        assert!(registration_batches(&[], 0).is_empty());
-    }
-
-    #[test]
-    fn registration_batches_chunk_and_preserve_order() {
-        let files: Vec<String> = (0..35)
-            .map(|i| format!("/Game/Mods/TestMod/Maps/Map{i}.umap"))
-            .collect();
-        let batches = registration_batches(&files, 16);
-        assert_eq!(batches.len(), 3);
-        assert_eq!(batches[0].len(), 16);
-        assert_eq!(batches[1].len(), 16);
-        assert_eq!(batches[2].len(), 3);
-        let flattened: Vec<String> = batches.concat();
-        assert_eq!(flattened, files, "batches must preserve order and content");
-    }
-
-    #[test]
-    fn exact_chunk_boundaries_do_not_spill() {
-        let files: Vec<String> = (0..16)
-            .map(|i| format!("/Game/Mods/M{i}.umap"))
-            .collect();
-        let batches = registration_batches(&files, 16);
-        assert_eq!(batches.len(), 1);
-        assert_eq!(batches[0].len(), 16);
-
-        let empty: Vec<String> = Vec::new();
-        assert!(registration_batches(&empty, 16).is_empty());
-    }
-
-    #[test]
-    fn custom_chunk_size_is_honored() {
-        let files: Vec<String> = (0..10)
-            .map(|i| format!("/Game/Mods/M{i}.umap"))
-            .collect();
-        let batches = registration_batches(&files, 4);
-        assert_eq!(
-            batches.iter().map(|b| b.len()).collect::<Vec<_>>(),
-            vec![4, 4, 2]
-        );
-        // A chunk larger than the total yields a single batch.
-        let large = registration_batches(&files, 100);
-        assert_eq!(large.len(), 1);
-        assert_eq!(large[0].len(), 10);
+    #[test_case::test_case(0, 0, &[]; "empty_zero_size")]
+    #[test_case::test_case(0, 16, &[]; "empty")]
+    #[test_case::test_case(2, 0, &[1, 1]; "zero_means_one")]
+    #[test_case::test_case(35, 16, &[16, 16, 3]; "partial_tail")]
+    #[test_case::test_case(16, 16, &[16]; "exact_boundary")]
+    #[test_case::test_case(10, 4, &[4, 4, 2]; "custom_size")]
+    #[test_case::test_case(10, 100, &[10]; "oversized")]
+    fn registration_batches_preserve_order(count: usize, size: usize, expected: &[usize]) {
+        let files = (0..count).collect_vec();
+        let batches = registration_batches(&files, size);
+        assert!(batches.clone().map(<[_]>::len).eq(expected.iter().copied()));
+        assert!(batches.flatten().eq(&files));
     }
 
     #[test]

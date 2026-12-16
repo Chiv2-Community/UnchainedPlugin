@@ -1,10 +1,8 @@
 //! Combat event snapshots. Resolve native objects on the game thread.
 
-use unchained_sdk::Chivalry2::Engine::ACharacter;
-use unchained_sdk::Chivalry2::Engine::AController;
-use unchained_sdk::Chivalry2::Engine::APlayerState;
+use super::models::{Damage, Kill};
+use unchained_sdk::Chivalry2::Engine::{ACharacter, AController, APlayerState, UObject};
 use unchained_sdk::Chivalry2::TBL::{ATBLCharacter, FDamageTakenEvent, FDeathDamageTakenEvent};
-use unchained_sdk::Chivalry2::Engine::UObject;
 use std::fmt;
 
 /// Combat participant's display name and bot status.
@@ -46,9 +44,10 @@ impl CombatActor {
         Some(Self::new(name, is_bot))
     }
 
-    unsafe fn from_player_state_view(ps: &APlayerState) -> Option<Self> {
+    fn from_player_state(ps: &APlayerState) -> Option<Self> {
         let name = ps.player_name_private.copy_to_string().ok()?;
-        (!name.trim().is_empty()).then(|| Self::new(name.trim().to_string(), ps.is_bot()))
+        let name = name.trim();
+        (!name.is_empty()).then(|| Self::new(name.into(), ps.is_bot()))
     }
 
     /// Resolve PlayerState identity, falling back to the UObject display name.
@@ -70,26 +69,13 @@ impl CombatActor {
             let actor = if let Some(character) = object.uobj_cast::<ACharacter>() {
                 let pawn = &character.base_pawn;
                 pawn.player_state()
-                    .and_then(|ps| Self::from_player_state_view(ps))
-                    .or_else(|| {
-                        pawn.controller()?
-                            .player_state()
-                            .and_then(|ps| Self::from_player_state_view(ps))
-                    })
-                    .or_else(|| {
-                        object
-                            .uobj_cast::<ATBLCharacter>()?
-                            .last_player_state()
-                            .and_then(|ps| Self::from_player_state_view(ps))
-                    })
+                    .and_then(Self::from_player_state)
+                    .or_else(|| Self::from_player_state(pawn.controller()?.player_state()?))
+                    .or_else(|| Self::from_player_state(object.uobj_cast::<ATBLCharacter>()?.last_player_state()?))
             } else if let Some(controller) = object.uobj_cast::<AController>() {
-                controller
-                    .player_state()
-                    .and_then(|ps| Self::from_player_state_view(ps))
+                controller.player_state().and_then(Self::from_player_state)
             } else {
-                object
-                    .uobj_cast::<APlayerState>()
-                    .and_then(|ps| Self::from_player_state_view(ps))
+                object.uobj_cast::<APlayerState>().and_then(Self::from_player_state)
             };
             actor.or_else(|| Self::from_object(object))
         }
@@ -116,9 +102,7 @@ impl CombatActor {
                 .filter_map(|&ptr| Self::from_actor(ptr.cast()))
                 .collect();
             if resolved.is_empty() {
-                if let Some(actor) = Self::killer_from_damage_event(&event.damage_taken) {
-                    resolved.push(actor);
-                }
+                resolved.extend(Self::killer_from_damage_event(&event.damage_taken));
             }
             resolved
         }
@@ -128,6 +112,40 @@ impl CombatActor {
     /// The event must be live; from_actor's contract applies to its native pointers.
     pub unsafe fn victim_from_damage_event(event: &FDamageTakenEvent) -> Option<Self> {
         unsafe { Self::from_actor(event.damage_taker.cast()) }
+    }
+}
+
+impl Kill {
+    /// # Safety
+    /// Snapshot a live game-thread event before the native callback returns.
+    pub(crate) unsafe fn from_death_event(event: &FDeathDamageTakenEvent) -> Self {
+        let mut killers = CombatActor::killers_from_death_event(event).into_iter();
+        Self {
+            killer: killers.next().unwrap_or_else(|| CombatActor::new("UnknownKiller".into(), false)),
+            other_killers: killers.collect(),
+            victim: CombatActor::victim_from_damage_event(&event.damage_taken)
+                .unwrap_or_else(|| CombatActor::new("UnknownVictim".into(), false)),
+            damage: DamageSource::from_damage_event(&event.damage_taken),
+            kill_reason: event.kill_reason.as_str(),
+            random_seed: event.random_seed,
+            dead_character_id: event.dead_character_id,
+            attach_to_projectile: event.b_attach_to_projectile,
+        }
+    }
+}
+
+impl Damage {
+    /// # Safety
+    /// The event and receiving character must be live on the game thread.
+    pub(crate) unsafe fn from_damage_event(event: &FDamageTakenEvent, receiver: *mut ATBLCharacter) -> Self {
+        Self {
+            attacker: CombatActor::killer_from_damage_event(event)
+                .unwrap_or_else(|| CombatActor::new("UnknownAttacker".into(), false)),
+            victim: CombatActor::victim_from_damage_event(event)
+                .or_else(|| CombatActor::from_actor(receiver.cast()))
+                .unwrap_or_else(|| CombatActor::new("UnknownVictim".into(), false)),
+            damage: DamageSource::from_damage_event(event),
+        }
     }
 }
 
@@ -180,6 +198,24 @@ impl DamageSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn death_snapshot_preserves_metadata_without_actor_pointers() {
+        // Null actors, an empty native array, and zero (Damage) are valid.
+        let mut event: FDeathDamageTakenEvent = unsafe { std::mem::zeroed() };
+        event.random_seed = -12345;
+        event.dead_character_id = 233;
+        event.b_attach_to_projectile = true;
+        event.damage_taken.damage = 42.5;
+        let kill = unsafe { Kill::from_death_event(&event) };
+        assert_eq!(kill.random_seed, -12345);
+        assert_eq!(kill.dead_character_id, 233);
+        assert!(kill.attach_to_projectile);
+        assert_eq!(kill.kill_reason, "Damage");
+        assert_eq!(kill.damage.amount, 42.5);
+        assert_eq!(kill.killer.name, "UnknownKiller");
+        assert!(kill.other_killers.is_empty());
+    }
 
     #[test_case::test_case(false, "Knight"; "human")]
     #[test_case::test_case(true, "(bot) Knight"; "bot")]

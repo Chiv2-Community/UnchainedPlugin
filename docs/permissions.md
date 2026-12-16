@@ -34,6 +34,12 @@ requires an array of role names. Inheritance is transitive, and cycles stop once
 no new roles can be added. The plugin applies the map at login, on reload, and
 when checking role commands.
 
+The local host starts with `dev` without needing a PlayFab entry. The same
+inheritance map applies to the host and verified players. Removing `superadmin`
+from the host's effective roles also removes in-game role editing access.
+Standalone games read the graph at startup without modifying the file. A client
+connected to someone else's server keeps the roles supplied by that server.
+
 ## Role commands
 
 Players with the effective `superadmin` role can use

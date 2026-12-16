@@ -1,115 +1,16 @@
-use std::sync::Mutex;
-#[allow(unused_imports)]
+use std::{collections::{HashMap, HashSet}, sync::Mutex};
 use widestring::U16CString;
-use crate::unchained::features::Mod;
-use unchained_sdk::Chivalry2::TBL::{UTBLSystemLibrary, EChatType::EChatType};
-use unchained_sdk::Chivalry2::Engine::FActorSpawnParameters;
-use unchained_sdk::Chivalry2::Engine::FRotator;
-use unchained_sdk::Chivalry2::Engine::TSoftClassPtr;
-use unchained_sdk::Chivalry2::Engine::{EFindName, FAssetData, FName, IAssetRegistry};
-use crate::unchained::blueprints::mod_assets::ArgonSDKModBase;
-use crate::unchained::blueprints::mod_assets::DA_ModMarker_C;
-use crate::unchained::blueprints::mod_assets::UModLoaderSettings_C;
-use crate::unchained::blueprints::mod_assets::V2MarkerOffsets;
-use crate::unchained::tools::hook_globals::cli_args;
-#[cfg(feature="mod_management")]
-use crate::unchained::tools::hook_globals::globals;
-use unchained_sdk::Chivalry2::Engine::AsUObject;
-use unchained_sdk::Chivalry2::Engine::FString;
-use unchained_sdk::Chivalry2::Engine::FVector;
-use unchained_sdk::Chivalry2::Engine::TArray;
-use unchained_sdk::Chivalry2::Engine::UClass;
-use unchained_sdk::Chivalry2::Engine::UObject;
-use unchained_sdk::Chivalry2::Engine::UGameplayStatics;
-#[allow(unused_imports)]
-use serde::Serialize;
-use std::fs::File;
-use std::io::BufWriter;
-use std::path::Path;
+use super::Mod;
+use super::mod_maps::{load_markers, marker_object_paths, MOD_MARKER_V1_CLASS, MOD_MARKER_V2_CLASS};
+use crate::unchained::blueprints::mod_assets::{ArgonSDKModBase, DA_ModMarker_C, UModLoaderSettings_C, V2MarkerOffsets};
+use crate::unchained::tools::hook_globals::{cli_args, globals};
+use unchained_sdk::Chivalry2::Engine::{
+    AsUObject, ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn,
+    FActorSpawnParameters, FRotator, FString, FVector, TArray, TSoftClassPtr, UClass, UGameplayStatics, UObject,
+};
+use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
 
-use std::collections::{HashMap, HashSet};
-use unchained_sdk::Chivalry2::Engine::ESpawnActorCollisionHandlingMethod::*;
-
-
-
-// CREATE_COMMAND!(
-//     "spawnmod",
-//     [], 
-//     "writes mods to json", 
-//     {},
-//     false,
-//     |args| {
-//         if args.is_empty() {
-//             serror!("No path provided!");
-//             return;
-//         }
-        
-
-
-//         let mm_lock = || globals().mod_manager.lock().unwrap();
-        
-//         if let Some(mm) = mm_lock().as_ref() {
-//             let mod_map = mm.get_available();
-//             let mut mods: Vec<&Mod> = mod_map.values().collect();
-//             mods.sort_by(|a, b| a.name.cmp(&b.name));
-//             unsafe {
-//                 // let obj = UObject::get_uobject_from_path(args.first().unwrap(), false);
-//                 let id = args.first().unwrap().parse::<usize>().expect("Not a valid number");
-//                 if id > mods.len() {
-//                     sinfo!("{:#?}", mods);
-//                     serror!("Invalid id {}", id);
-//                     return;
-//                 }
-//                 let cur_mod = mods.get(id).expect("Not a valid mod");
-//                 sinfo!("Spawning {} {}", id, cur_mod.name);
-//                 let obj = UObject::get_uobject_from_path(cur_mod.object_path.as_str(), false);
-//                 if !obj.is_null() {
-//                     let mod_class = (&*obj).uobject_base_utility.uobject_base.class_private;
-//                     mm.spawn_mod_actor(obj as *mut UClass);
-//                 }
-//                 else { serror!("Could not load from path") }
-//             }
-//             // let _ = mm.update_save_game();
-//         }
-//     }
-// );
-
-// CREATE_COMMAND!(
-//     "listmods",
-//     ["mods", "lsmods"], 
-//     "Scans and lists all available and active mods", 
-//     {},
-//     false,
-//     |args| {
-//         use crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread;
-//         let mm_lock = || globals().mod_manager.lock().unwrap();
-
-//         if mm_lock().as_ref().is_some_and(|mm| mm.get_available().is_empty()) {
-//             let (tx, rx) = mpsc::channel();
-            
-//             run_on_game_thread(move || {
-//                 if let Some(mm) = mm_lock().as_ref() {
-//                     sinfo!("Starting scan!");
-//                     mm.scan_asset_registry();
-//                     let _ = tx.send(());
-//                 }
-//                 sinfo!("Ended scan!");
-//             }); 
-            
-//             let _ = rx.recv();
-//         } else {
-//             if let Some(mm) = mm_lock().as_ref() {
-//                 let _ = mm.scan_active_mod_actors();
-//             }
-//         }
-
-//         if let Some(mm) = mm_lock().as_ref() {
-//             mm.dump_to_console();
-//         }     
-//     }
-// );
-
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ModManager {
     /// Static metadata lookup (Path -> Mod Metadata)
     registry: Mutex<HashMap<String, Mod>>,
@@ -117,81 +18,23 @@ pub struct ModManager {
     active_paths: Mutex<HashSet<String>>,
 }
 
-const UE_INVALID_OBJECT_PATH_CHARS: &str = "\"' ,|&!~\n\r\t@#(){}[]=;^%$`";
-const UE_INVALID_LONG_PACKAGE_CHARS: &str = "\\:*?\"<>|' ,.&!~\n\r\t@#;";
-
-// Mirrors UE 4.25 FPackageName::IsValidObjectPath, with an explicit // check.
-// The loader additionally requires an object/class suffix after the first '.'.
+// The loader requires an object/class suffix after the package name.
 fn is_valid_object_path(path: &str) -> bool {
-    if !path.starts_with('/') || path.is_empty() || path.contains("//") {
-        return false;
-    }
-
+    const INVALID_OBJECT: &str = "\"' ,|&!~\n\r\t@#(){}[]=;^%$`/\0";
     let Some((package, object)) = path.split_once('.') else {
         return false;
     };
-
-    if package.len() <= 1
-        || package.ends_with('/')
-        || package.contains('\0')
-        || package
-            .chars()
-            .any(|c| UE_INVALID_LONG_PACKAGE_CHARS.contains(c))
-    {
-        return false;
-    }
-
-    if object.is_empty()
-        || object.contains('\0')
-        || object.ends_with(['.', ':'])
-        || object.contains('/')
-        || object
-            .chars()
-            .any(|c| UE_INVALID_OBJECT_PATH_CHARS.contains(c))
-    {
-        return false;
-    }
-
-    true
-}
-
-const MOD_MARKER_V1_CLASS: &str = "DA_ModMarker_C";
-const MOD_MARKER_V2_CLASS: &str = "DA_ModMarker_V2_C";
-
-/// Object paths of every asset of `class_name` in the Asset Registry. A failed
-/// query means no marker of that class is installed, which is not an error.
-unsafe fn marker_object_paths(class_name: &str) -> Vec<String> {
-    let Ok(registry) = IAssetRegistry::asset_registry_interface() else {
-        return Vec::new();
-    };
-    let mut assets = TArray::<FAssetData>::default();
-    if !registry.GetAssetsByClass(
-        FName::with_type(class_name, EFindName::Find),
-        &mut assets,
-        true,
-    ) {
-        return Vec::new();
-    }
-    assets
-        .as_slice()
-        .iter()
-        .filter(|asset| asset.ObjectPath.comparison_index.value != 0)
-        .map(|asset| asset.ObjectPath.to_string())
-        .collect()
+    super::mod_maps::valid_package_path(package)
+        && !object.is_empty()
+        && !object.ends_with(['.', ':'])
+        && !object.contains(|c: char| INVALID_OBJECT.contains(c))
 }
 
 /// Reads the mod metadata from a mod actor class's CDO. Returns the class path
 /// (the registry key) and the entry, or `None` if the class or CDO is missing.
 unsafe fn mod_from_class(class_ptr: *mut UClass) -> Option<(String, Mod)> {
-    if class_ptr.is_null() {
-        return None;
-    }
-    let cdo_new = class_ptr.GetDefaultObject(true);
-    if cdo_new.is_null() {
-        return None;
-    }
-
-    let cdo = &*(cdo_new as *mut ArgonSDKModBase);
+    if class_ptr.is_null() { return None; }
+    let cdo = class_ptr.GetDefaultObject(true).cast::<ArgonSDKModBase>().as_ref()?;
     let class_obj = &(*class_ptr).ustruct.ufield.uobject;
     let asset_path = class_obj.uobject_base_utility.get_path_name(None);
 
@@ -204,12 +47,18 @@ unsafe fn mod_from_class(class_ptr: *mut UClass) -> Option<(String, Mod)> {
     Some((asset_path, mod_entry))
 }
 
-/// Loads `path` as an object of `object_class`; null if it does not exist or
-/// is of another class.
-fn load_object_of_class(object_class: *mut UClass, path: &str) -> Result<*mut UObject, String> {
+/// Use the native Class filter for both soft marker references and launcher paths.
+unsafe fn class_filter() -> *mut UClass {
+    UObject::get_uobject_from_path("/Script/CoreUObject.Class", false).cast()
+}
+
+unsafe fn load_mod_class(filter: *mut UClass, path: &str) -> Result<*mut UClass, String> {
+    if filter.is_null() {
+        return Err("Class type not found".into());
+    }
     let wide_path = U16CString::from_str(path).map_err(|error| error.to_string())?;
-    Ok(unsafe { unchained_sdk::Chivalry2::Engine::StaticLoadObject(
-        object_class,
+    Ok(unchained_sdk::Chivalry2::Engine::StaticLoadObject(
+        filter,
         std::ptr::null_mut(),
         wide_path.as_ptr(),
         std::ptr::null(),
@@ -217,7 +66,7 @@ fn load_object_of_class(object_class: *mut UClass, path: &str) -> Result<*mut UO
         std::ptr::null_mut(),
         false,
         std::ptr::null_mut()
-    ) })
+    ).cast())
 }
 
 /// Combines both marker scans; a mod actor listed by both versions keeps its
@@ -255,59 +104,25 @@ fn enabled_mod_paths<'a>(
 }
 
 impl ModManager {
-    pub fn new() -> Self {
-        Self {
-            registry: Mutex::new(HashMap::new()),
-            active_paths: Mutex::new(HashSet::new()),
-        }
-    }
-
-    /// Get Mod base class for Actor lookup
-    pub fn get_mod_base_class(&self) -> *mut UClass {
-        let base_class_name = "/Game/Mods/ArgonSDK/Mods/ArgonSDKModBase.ArgonSDKModBase_C"; 
-        let base_class_ptr = unsafe { UObject::get_uobject_from_path(base_class_name, false) as *mut UClass };
-
-        match base_class_ptr.is_null() {
-            true => std::ptr::null_mut(),
-            false => base_class_ptr
-        }
-    }
-
-    /// Populates the internal containers with mod info
-    ///
-    /// 1. Scans for mod markers (V1 `DA_ModMarker_C`, then V2
-    ///    `DA_ModMarker_V2_C`) in the Asset Registry
-    /// 2. Resolves each mod actor class referenced by the markers
-    /// 3. For each actor, retrieves the CDO containing name/version
-    ///
-    /// A mod actor listed by both marker versions ends up as one entry, taken
-    /// from the V2 marker.
-    ///
-    /// ## CAUTION
-    /// Should run in game thread. Only stable in main menu otherwise
+    /// Scan markers on the game thread. V2 metadata takes precedence over V1.
     pub fn scan_asset_registry(&self) {
-        // TODO: check game thread here
-        let v1 = unsafe { self.scan_v1_markers() };
-        let v2 = unsafe { self.scan_v2_markers() };
+        let v1 = unsafe { Self::scan_v1_markers() };
+        let v2 = unsafe { Self::scan_v2_markers() };
         sinfo!("Found {} mod(s) in V1 markers, {} in V2 markers", v1.len(), v2.len());
         let registry_local = merge_marker_scans(v1, v2);
 
         sinfo!("Found {} Mods", registry_local.len());
 
-        {
-            let mut mods = self.registry.lock().expect("Lock poisoned");
-            *mods = registry_local;
-        }
+        *self.registry.lock().unwrap() = registry_local;
 
-        match self.scan_active_mod_actors() {
-            Ok(_) => {},
-            Err(e) => {serror!("Failed to scan active mods: {}", e);}
-        };
+        if let Err(error) = self.scan_active_mod_actors() {
+            serror!("Failed to scan active mods: {error}");
+        }
     }
 
     /// Mods listed by deprecated V1 markers (`DA_ModMarker_C`), which hold hard
     /// references to their mod actor classes.
-    unsafe fn scan_v1_markers(&self) -> HashMap<String, Mod> {
+    unsafe fn scan_v1_markers() -> HashMap<String, Mod> {
         let mut found: HashMap<String, Mod> = HashMap::new();
         for path in marker_object_paths(MOD_MARKER_V1_CLASS) {
             let mobj = UObject::get_uobject_from_path(&path, true);
@@ -325,41 +140,20 @@ impl ModManager {
 
     /// Mods listed by V2 markers (`DA_ModMarker_V2_C`), which hold soft class
     /// paths; each listed class is loaded to read its CDO, as V1 does implicitly.
-    unsafe fn scan_v2_markers(&self) -> HashMap<String, Mod> {
+    unsafe fn scan_v2_markers() -> HashMap<String, Mod> {
         let mut found: HashMap<String, Mod> = HashMap::new();
         let marker_paths = marker_object_paths(MOD_MARKER_V2_CLASS);
         if marker_paths.is_empty() {
             return found;
         }
-        let class_type = UObject::get_uobject_from_path("/Script/CoreUObject.Class", false) as *mut UClass;
+        let class_type = class_filter();
         if class_type.is_null() {
             serror!("Class type not found; cannot resolve V2 marker mod classes");
             return found;
         }
 
-        // Offsets are per class; every V2 marker normally shares one class.
-        let mut offsets_by_class: HashMap<usize, Option<V2MarkerOffsets>> = HashMap::new();
-        // Compact per-marker tokens, logged as one summary line instead of a
-        // verbose line per marker.
-        let mut marker_summary: Vec<String> = Vec::new();
-        for path in &marker_paths {
-            let marker = UObject::get_uobject_from_path(path, true);
-            if marker.is_null() {
-                swarn!("Could not load V2 marker {}", path);
-                continue;
-            }
-            let marker_class = (*marker).uobject_base_utility.uobject_base.class_private;
-            let offsets = *offsets_by_class.entry(marker_class as usize).or_insert_with(|| {
-                match V2MarkerOffsets::resolve(marker_class) {
-                    Ok(offsets) => Some(offsets),
-                    Err(error) => {
-                        serror!("Cannot read V2 markers of this class: {}", error);
-                        None
-                    }
-                }
-            });
-            let Some(offsets) = offsets else { continue };
-
+        let mut marker_summary = Vec::new();
+        for (path, marker, offsets) in load_markers(&marker_paths, "V2", V2MarkerOffsets::resolve) {
             let class_paths = offsets.mod_actor_classes(marker);
             let bundled_markers = offsets.bundled_markers(marker);
 
@@ -387,9 +181,9 @@ impl ModManager {
                     swarn!("V2 marker {} lists an invalid mod class path: {:?}", path, class_path);
                     continue;
                 }
-                match load_object_of_class(class_type, &class_path) {
+                match load_mod_class(class_type, &class_path) {
                     Ok(class_ptr) if !class_ptr.is_null() => {
-                        if let Some((asset_path, mod_entry)) = mod_from_class(class_ptr as *mut UClass) {
+                        if let Some((asset_path, mod_entry)) = mod_from_class(class_ptr) {
                             found.insert(asset_path, mod_entry);
                         } else {
                             swarn!("V2 marker {}: no CDO for mod class {}", path, class_path);
@@ -406,22 +200,13 @@ impl ModManager {
         found
     }
 
-    /// SCAN 2: Active Mod Actors (Entities currently in the World)
-    /// Uses the provided ModActorStruct to find what is currently ticking
-    pub fn scan_active_mod_actors(&self) -> Result<HashSet<String>, String> {
-        let mod_base_class = self.get_mod_base_class();
+    fn scan_active_mod_actors(&self) -> Result<(), String> {
+        const BASE: &str = "/Game/Mods/ArgonSDK/Mods/ArgonSDKModBase.ArgonSDKModBase_C";
+        let mod_base_class = unsafe { UObject::get_uobject_from_path(BASE, false) as *mut UClass };
         if mod_base_class.is_null() {
-            return Err("Base class not found".to_string());
+            return Err("Base class not found".into());
         }
-
-        let world = match globals().world() {
-            Some(world) => world,
-            None => {
-                swarn!("globals.world was None; skipping active mod actor scan");
-                return Err("globals.world was None".to_string());
-            }
-        };
-
+        let world = globals().world().ok_or("No active world")?;
         let mut res_arr = TArray::<*mut UObject>::default();
         
         unsafe { UGameplayStatics::GetAllActorsOfClass(
@@ -430,37 +215,18 @@ impl ModManager {
             &mut res_arr
         ); }
 
-        let actors = res_arr.as_slice();
-        
-        let mut active_mods_local = HashSet::new();
-
-        for &raw_ptr in actors {
-            if raw_ptr.is_null() { continue; }
-            
-            unsafe {
-                let class_ptr = (*raw_ptr).uobject_base_utility.uobject_base.class_private;
-                if !class_ptr.is_null() {
-                    let asset_path = (*class_ptr).ustruct.ufield.uobject
-                        .uobject_base_utility
-                        .get_path_name(None);
-                    
-                    active_mods_local.insert(asset_path);
-                }
-            }
-        }
-        {
-            let mut active = self.active_paths.lock().map_err(|_| "Mutex poisoned")?;
-            *active = active_mods_local.clone();
-        }
+        let paths = res_arr.as_slice().iter().filter_map(|actor| unsafe {
+            let class = actor.as_ref()?.uobject_base_utility.uobject_base.class_private.as_ref()?;
+            Some(class.ustruct.ufield.uobject.uobject_base_utility.get_path_name(None))
+        });
+        self.set_active_paths(paths);
         #[cfg(feature="server_registration")]
-        self.publish_active_mods();
-        
-        Ok(active_mods_local)
+        if let Some(reg) = globals().registration.lock().unwrap().as_ref() {
+            reg.set_active_mods(self.get_active_mod_metadata());
+        }
+        Ok(())
     }
-    
 
-    /// Spawn/Destroy Stubs
-    ///
     /// Spawning needs the game thread; when called from another thread this
     /// queues itself and returns before the actor exists.
     pub unsafe fn spawn_mod_actor(&self, mod_class: *mut UClass) {
@@ -474,62 +240,30 @@ impl ModManager {
         if !in_game_thread_job() {
             let class_addr = mod_class as usize;
             run_on_game_thread(move || {
-                if let Some(mm) = globals().mod_manager.lock().unwrap().as_ref() {
-                    unsafe { mm.spawn_mod_actor(class_addr as *mut UClass) };
-                }
+                unsafe { globals().mod_manager.spawn_mod_actor(class_addr as *mut UClass) };
             });
             return;
         }
-        // (world: *mut UWorld, class: *mut UClass, position: *mut FVector, rotation: *mut FRotator, spawn_params: *mut FActorSpawnParameters)
-        let world = match globals().world() {
-            Some(world) => world,
-            None => {
-                swarn!("globals.world was None; skipping actor spawn");
-                return;
-            }
-        };
-
-        let mut loc: FVector = FVector { x: 0.0, y: 0.0, z: 0.0 };
-        let mut rot: FRotator = FRotator::ZERO;
-        let mut params: FActorSpawnParameters = FActorSpawnParameters::new().
-            with_spawn_mode(AdjustIfPossibleButAlwaysSpawn);
-        let new_actor = world.SpawnActor(
-            mod_class,
-            &mut loc,
-            &mut rot,
-            &mut params
-        );
-
-        unsafe {
-            let actor_obj = new_actor as *mut UObject;
-            if actor_obj.is_null() { serror!("Failed to spawn")}
-            else {
-                sinfo!("Spawned {}", (&*actor_obj).uobject_base_utility.uobject_base.name_private);
-                self.broadcast_spawn_confirmation();
-            }
-        }
-
-        let _ = self.scan_active_mod_actors();
-    }
-
-    /// Best-effort admin chat after a spawn; every step may be unavailable
-    /// (no world or no game mode in the menu).
-    fn broadcast_spawn_confirmation(&self) {
         let Some(world) = globals().world() else {
-            swarn!("globals.world missing; skipping spawn confirmation chat");
+            swarn!("globals.world was None; skipping actor spawn");
             return;
         };
-        let text = unchained_sdk::Chivalry2::Engine::InvariantText::new("Spawned new Mod from console");
-        let game_mode = unsafe { UTBLSystemLibrary::GetTBLGameMode(world.as_uobject()) };
-        if game_mode.is_null() {
-            swarn!("No game mode; skipping spawn confirmation chat");
-            return;
+        let loc = FVector { x: 0.0, y: 0.0, z: 0.0 };
+        let params = FActorSpawnParameters::new().with_spawn_mode(AdjustIfPossibleButAlwaysSpawn);
+        let actor = world.SpawnActor(mod_class, &loc, &FRotator::ZERO, &params);
+        if let Some(actor) = actor.cast::<UObject>().as_ref() {
+            sinfo!("Spawned {}", actor.uobject_base_utility.uobject_base.name_private);
+            if let Some(world) = globals().world() {
+                if !super::native_chat::broadcast_on_game_thread(world, "Spawned new Mod from console", EChatType::Admin) {
+                    swarn!("No game mode; skipping spawn confirmation chat");
+                }
+            } else {
+                swarn!("globals.world missing; skipping spawn confirmation chat");
+            }
+        } else {
+            serror!("Failed to spawn");
         }
-        unsafe { game_mode.BroadcastLocalizedChat(text.as_ptr(), EChatType::Admin); }
-    }
-
-    pub fn destroy_mod_actor(&self, _actor_ptr: *mut UObject) {
-        // TODO: implement
+        let _ = self.scan_active_mod_actors();
     }
 
     /// Replace saved mod selection with validated CLI classes, on the game thread.
@@ -550,22 +284,11 @@ impl ModManager {
         sinfo!("Enable Bots: {}", save_game.b_enable_bots);
         sinfo!("PlayerBots:  {}", save_game.b_use_player_bots);
         sinfo!("Bot count:   {}", save_game.num_player_bots);
-        // Loading with a Class filter rejects ordinary assets as well as stale paths.
         let server_mods = cli_args().server_mods.as_deref();
-        let class_type = if server_mods.is_some_and(|mods| !mods.is_empty()) {
-            let class_type = unsafe { UObject::get_uobject_from_path("/Script/CoreUObject.Class", false) };
-            if class_type.is_null() {
-                serror!("Class type not found; cannot validate any mods");
-            }
-            class_type
-        } else {
-            std::ptr::null_mut()
-        };
+        let mut filter = None;
         let paths = enabled_mod_paths(server_mods, |path| {
-            if class_type.is_null() {
-                return false;
-            }
-            match load_object_of_class(class_type as *mut UClass, path) {
+            let class_type = *filter.get_or_insert_with(|| unsafe { class_filter() });
+            match unsafe { load_mod_class(class_type, path) } {
                 Ok(object) => !object.is_null(),
                 Err(error) => {
                     serror!("Cannot validate mod {}: {}", path, error);
@@ -577,16 +300,11 @@ impl ModManager {
         // remove the cached active mods, rather than allowing them to return.
         save_game.enabled_mods.clear();
         save_game.last_active_mods.clear();
-        let mut enabled = Vec::with_capacity(paths.len());
-        for path in paths {
+        for &path in &paths {
             sinfo!("Enabling mod {}", path);
             save_game.enabled_mods.push(TSoftClassPtr::from_path(path));
-            enabled.push(path.to_string());
         }
-        // The configured server mods are the active set for registration; a
-        // live-world actor scan is unreliable at init (world may be None and
-        // the mod actors are not spawned yet).
-        self.set_active_paths(enabled);
+        self.set_active_paths(paths.into_iter().map(str::to_owned));
         if unsafe { UGameplayStatics::SaveGameToSlot(save_game_ptr, &slot, 0) } {
             sinfo!("ModLoader settings saved");
         } else {
@@ -594,92 +312,44 @@ impl ModManager {
         }
     }
 
-    /// Marks the given mod class paths as the active set. Used to advertise the
-    /// server's configured mods (`--server-mods`) for registration without
-    /// depending on a live-world actor scan, which is not reliable during init.
-    pub fn set_active_paths(&self, paths: impl IntoIterator<Item = String>) {
-        let mut active = self.active_paths.lock().unwrap();
-        *active = paths.into_iter().collect();
+    fn set_active_paths(&self, paths: impl IntoIterator<Item = String>) {
+        let paths = paths.into_iter().collect();
+        *self.active_paths.lock().unwrap() = paths;
     }
 
-    pub fn dump_to_console(&self) {
+    pub fn list_mods(&self) -> Result<(), String> {
+        if self.registry.lock().unwrap().is_empty() {
+            self.scan_asset_registry();
+        } else if let Err(error) = self.scan_active_mod_actors() {
+            swarn!("Cannot refresh active mods: {error}. Showing cached mod status.");
+        }
         let registry = self.registry.lock().unwrap();
         let active = self.active_paths.lock().unwrap();
 
         sinfo!("--- Registered Mods ({}) ---", registry.len());
-        let mut sorted_mods: Vec<&Mod> = registry.values().collect();
-        sorted_mods.sort_by(|a, b| a.name.cmp(&b.name));
-        for (idx, m) in sorted_mods.iter().enumerate() {
-            let is_active = active.contains(&m.object_path);
-            let status_tag = if is_active {
-                "[ Active ]"
-            } else {
-                "[Inactive]"
-            };
-            sinfo!(
-                "[{:02}] {status_tag} \"{}\" v{} by {}", 
-                idx, m.name, m.version, m.organization
-            );
+        let mut sorted_mods: Vec<_> = registry.values().collect();
+        sorted_mods.sort_by_key(|m| &m.name);
+        for (idx, m) in sorted_mods.into_iter().enumerate() {
+            let status = if active.contains(&m.object_path) { "[ Active ]" } else { "[Inactive]" };
+            sinfo!("[{idx:02}] {status} \"{}\" v{} by {}", m.name, m.version, m.organization);
         }
         sinfo!("----------------------------");
-    }
-
-    pub fn serialize_registry(&self, file_path: &str) -> Result<(), Box<dyn std::error::Error>> 
-    {
-        let path = Path::new(file_path);
-        let file = File::create(path)?;
-        
-        let writer = BufWriter::new(file);
-
-        let reg = self.registry.lock().unwrap().clone();
-        serde_json::to_writer_pretty(writer, &reg)?;
-
         Ok(())
     }
-    
-    /// Returns a Vec of Mod structs for all currently active mods
-    /// Useful for Server Registration
+
+    pub fn serialize_registry(&self, file_path: &str) -> std::io::Result<()> {
+        let json = serde_json::to_vec_pretty(&*self.registry.lock().unwrap())?;
+        std::fs::write(file_path, json)
+    }
+
+    pub fn available_mods(&self) -> Vec<Mod> {
+        self.registry.lock().unwrap().values().cloned().collect()
+    }
+
     pub fn get_active_mod_metadata(&self) -> Vec<Mod> {
         let registry = self.registry.lock().unwrap();
-        let active: std::sync::MutexGuard<'_, HashSet<String>> = self.active_paths.lock().unwrap();
-
-        active.iter()
+        self.active_paths.lock().unwrap().iter()
             .filter_map(|path| registry.get(path).cloned())
-            .collect()
-    }
-
-    pub fn reset_active_mods(&self, rescan: bool) {
-        self.active_paths.lock().unwrap().clear();
-        if rescan && self.scan_active_mod_actors().is_ok() {
-            return;
-        }
-        #[cfg(feature="server_registration")]
-        self.publish_active_mods();
-    }
-
-    #[cfg(feature="server_registration")]
-    fn publish_active_mods(&self) {
-        if !crate::unchained::tools::hook_globals::globals_initialized() {
-            return;
-        }
-        let mods = self.get_active_mod_metadata();
-        if let Some(reg) = globals().registration.lock().unwrap().as_ref() {
-            reg.set_active_mods(mods);
-        }
-    }
-
-    /// Get available mods
-    pub fn get_available(&self) -> HashMap<String, Mod> {
-        self.registry.lock().unwrap().clone()
-    }
-
-    /// Get currently enabled mods
-    pub fn get_active(&self) -> HashMap<String, Mod> {
-        let active = self.active_paths.lock().unwrap();
-        let registry = self.registry.lock().unwrap();
-        registry.iter()
-            .filter(|&(k,_v)| active.contains(k))
-            .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
     }
 }
@@ -766,20 +436,17 @@ mod tests {
     }
 
     #[test]
-    fn owned_collections_preserve_mod_queries_and_reset() {
-        let manager = ModManager::new();
+    fn changing_active_mods_preserves_available_metadata() {
+        let manager = ModManager::default();
         let metadata = Mod {
             name: "Example".into(), organization: "Tests".into(),
             version: "1.0.0".into(), object_path: "/Game/Mods/Example".into(),
         };
         manager.registry.lock().unwrap().insert(metadata.object_path.clone(), metadata.clone());
-        manager.active_paths.lock().unwrap().insert(metadata.object_path.clone());
-        assert_eq!(manager.get_available().get(&metadata.object_path), Some(&metadata));
-        assert_eq!(manager.get_active().get(&metadata.object_path), Some(&metadata));
-        assert_eq!(manager.get_active_mod_metadata(), vec![metadata]);
-        manager.reset_active_mods(false);
-        assert!(manager.get_active().is_empty());
+        manager.set_active_paths([metadata.object_path.clone(), "unknown".into()]);
+        assert_eq!(manager.get_active_mod_metadata(), [metadata.clone()]);
+        manager.set_active_paths([]);
         assert!(manager.get_active_mod_metadata().is_empty());
-        assert_eq!(manager.get_available().len(), 1);
+        assert_eq!(manager.available_mods(), [metadata]);
     }
 }

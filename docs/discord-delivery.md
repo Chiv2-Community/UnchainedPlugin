@@ -1,7 +1,22 @@
 # Discord delivery
 
-All outbound Discord traffic uses `features::discord::outbound::DiscordOutbox`.
-Subscribers format or enqueue publications; they never await Discord HTTP.
+## Command roles
+
+Use `--discord-role-map DISCORD_ROLE_ID:GAME_ROLE` once per grant. For example:
+
+```text
+--discord-role-map 123456789012345678:admin --discord-role-map 123456789012345678:moderator
+```
+
+Members receive all matching game roles. Names must match the command's declared role exactly.
+Without a mapping, members can only use Discord commands that require no role.
+`--discord-moderator-mention-role-id` controls mentions only. To retain command access, explicitly map
+that ID to each intended game role.
+
+## Delivery queues
+
+Startup binds each subscriber to its channel's `DiscordOutbox`. Subscribers that share
+a channel share its queues and worker. They never await Discord HTTP.
 
 - Each configured channel has one batching worker sharing Serenity's HTTP client and rate limiter.
 - Interactive messages have 64 reserved queue slots. Event logs have 256 slots.

@@ -4,35 +4,22 @@
 #[macro_use]
 extern crate unchained_log4rs;
 pub mod unchained;
-use unchained_sdk::{PlatformType, PLATFORM};
+use unchained_sdk::{EngineInitCallback, PlatformType, PLATFORM};
 use unchained::{features, resolver_cache::{self, BuildInfo}, tools};
 #[cfg(windows)]
 use unchained::seh;
 
-use std::time::Duration;
-use std::{env, thread};
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Arc;
-#[cfg(feature="cli_commands")]
-use crate::unchained::features::console_input::spawn_cli_handler;
-#[cfg(feature="rcon_commands")]
-use crate::unchained::features::rcon::handle_rcon;
-#[cfg(feature="server_registration")]
-use crate::unchained::features::server_browser::registration::Registration;
+use std::env;
+use std::sync::{Mutex, OnceLock};
+use tokio::sync::Notify;
 use crate::unchained::tools::hook_globals::{cli_args, globals, init_globals, CLI_ARGS};
-use serenity::all::ChannelId;
-
-
-
 use windows::Win32::Foundation::HMODULE;
-use windows::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
+use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows::Win32::System::Threading::{CreateThread, THREAD_CREATION_FLAGS};
 
-use crate::unchained::events::models::{ChatSource, ChatType, GameChatMessage};
-use crate::unchained::events::models::GameEvent::GameChatMessageEvent;
 use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
-use crate::unchained::features::discord::DiscordConfig;
-use crate::unchained::features::events::EVENT_SYSTEM;
+
+static STARTUP: RuntimeStartup = RuntimeStartup::new();
 
 #[no_mangle]
 #[allow(non_snake_case)]
@@ -41,117 +28,68 @@ pub unsafe extern "system" fn DllMain(
     ul_reason_for_call: u32,
     _lp_reserved: *mut std::ffi::c_void,
 ) -> i32 {
-    match ul_reason_for_call {
-        DLL_PROCESS_ATTACH => {
-            // preinit needs to happen very early, before the new thread starts
-            let info = Box::into_raw(Box::new(preinit_rustlib()));
-
-            // We can't do much in DllMain due to loader lock, so we spawn a thread
-            match CreateThread(
-                None,
-                0,
-                Some(main_thread_adapter),
-                Some(info.cast()),
-                THREAD_CREATION_FLAGS(0),
-                None,
-            ) {
-                Ok(handle) => { let _ = windows::Win32::Foundation::CloseHandle(handle); }
-                Err(error) => {
-                    drop(Box::from_raw(info));
-                    serror!("Failed to start plugin worker: {error}");
-                    return 0;
-                }
-            }
-        }
-        DLL_PROCESS_DETACH => {
-            // Cleanup if needed
-        }
-        _ => (),
+    if ul_reason_for_call != DLL_PROCESS_ATTACH {
+        return 1;
     }
-    1
+    // Install hooks before handing the remaining work off outside the loader lock.
+    let info = Box::into_raw(Box::new(preinit_rustlib()));
+    match CreateThread(
+        None, 0, Some(main_thread_adapter), Some(info.cast()), THREAD_CREATION_FLAGS(0), None,
+    ) {
+        Ok(handle) => {
+            let _ = windows::Win32::Foundation::CloseHandle(handle);
+            1
+        }
+        Err(error) => {
+            drop(Box::from_raw(info));
+            serror!("Failed to start plugin worker: {error}");
+            0
+        }
+    }
 }
 
-pub fn world_init() {
-    #[cfg(feature="rcon_commands")]
-    thread::spawn(|| {
-        handle_rcon();
-    });
-
-    let args = &cli_args();
-    sinfo!("Server: {}, Discord: {}", args.is_server(), args.discord_enabled());
-
-    #[cfg(all(feature="server_registration", not(feature="mod_management")))]
-    start_server_registration(Vec::new(), Vec::new());
-
-    // Mod manager requires world
-    while globals().world().is_none() {
-        thread::sleep(Duration::from_millis(500));
+async fn initialize_services() {
+    let args = cli_args();
+    let server = args.is_server();
+    if !STARTUP.wait_for_services(|| !server || globals().world().is_some()).await {
+        return;
+    }
+    if !server {
+        features::events::initialize_console_commands().await;
+        return;
     }
 
-    {
-        TOKIO_RUNTIME.spawn(async move {
-            let _ = features::events::initialize_subscribers().await;
+    #[cfg(all(feature="server_registration", not(feature="mod_management")))]
+    features::server_browser::registration::start();
 
-            EVENT_SYSTEM.game_event_publisher.publish(GameChatMessageEvent(GameChatMessage {
-                chat_source: ChatSource::Console(ChatType::Global),
-                sender: "Server".to_string(),
-                message: "Initialized Event System".to_string(),
-            }));
-
-            if let Some(bot_token) = cli_args().discord_bot_token.clone() {
-                let _discord_config = features::discord::initialize_discord_system(DiscordConfig {
-                    bot_token,
-                    dashboard_channel_id: cli_args().discord_dashboard_channel_id.map(ChannelId::new),
-                    general_chat_channel_id: cli_args().discord_general_channel_id.map(ChannelId::new),
-                    admin_notification_channel_id: cli_args().discord_admin_channel_id.map(ChannelId::new),
-                    event_log_channel_id: cli_args().discord_event_log_channel_id.map(ChannelId::new),
-                    admin_role_id: cli_args().discord_admin_role_id,
-                    mention_on_admin: cli_args().discord_mention_admins,
-                });
-
-                EVENT_SYSTEM.game_event_publisher.publish(GameChatMessageEvent(GameChatMessage {
-                    chat_source: ChatSource::Console(ChatType::Global),
-                    sender: "Server".to_string(),
-                    message: "Initialized Discord Event Handler System".to_string(),
-                }));
-            }
-
+    features::events::initialize_subscribers().await;
+    #[cfg(feature = "discord_integration")]
+    if let Some(bot_token) = args.discord_bot_token.clone() {
+        use serenity::all::ChannelId;
+        features::discord::initialize_discord_system(features::discord::DiscordConfig {
+            bot_token,
+            dashboard_channel_id: args.discord_dashboard_channel_id.map(ChannelId::new),
+            general_chat_channel_id: args.discord_general_channel_id.map(ChannelId::new),
+            admin_notification_channel_id: args.discord_admin_channel_id.map(ChannelId::new),
+            event_log_channel_id: args.discord_event_log_channel_id.map(ChannelId::new),
+            moderator_mention_role_id: args.discord_moderator_mention_role_id,
+            role_map: args.discord_role_map.clone(),
+            mention_on_admin: args.discord_mention_admins,
         });
+        sinfo!("Started Discord initialization");
     }
 
     #[cfg(feature="mod_management")]
     {
-        thread::sleep(Duration::from_millis(200));
-        use crate::unchained::features::mod_management::ModManager;
-
-        let mm = Arc::new(ModManager::new());
-        let mut global_mm = globals().mod_manager.lock().unwrap();
-        *global_mm = Some(Arc::clone(&mm));
-        drop(global_mm);
-
-        // Server fallback: register every mod asset into the Asset Registry once.
-        // The primary trigger is LoadFrontEndMap (fires after the paks are
-        // mounted, on both client and server); this covers the case where a
-        // dedicated server never loads the frontend. The sync registration must
-        // run on the game thread, and the helper's one-shot guard makes it
-        // idempotent regardless of which site fires first.
-        // Jobs run in queue order, so this is queued before the mod scan below:
-        // the scan must see the markers this registers.
         use crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread;
+        // Dedicated servers may skip the frontend hook. Register assets before scanning markers.
+        run_on_game_thread(features::mod_maps::auto_register_all_assets);
         run_on_game_thread(|| {
-            crate::unchained::features::mod_maps::auto_register_all_assets();
-        });
-
-        run_on_game_thread(move || {
-            sinfo!("Mod scans in progress");
-            mm.scan_asset_registry();
-            mm.update_save_game();
-            sinfo!("Started mod manager");
+            let manager = &globals().mod_manager;
+            manager.scan_asset_registry();
+            manager.update_save_game();
             #[cfg(feature="server_registration")]
-            start_server_registration(
-                mm.get_available().into_values().collect(),
-                mm.get_active_mod_metadata(),
-            );
+            features::server_browser::registration::start();
         });
     }
 }
@@ -180,7 +118,7 @@ fn rust_main(input: BuildInfo) {
         Ok(_) => (),
     }
 
-    init_rustlib();
+    init_globals();
     postinit_rustlib();
     sinfo!("Unchained Sleuth initialized.");
 }
@@ -195,7 +133,7 @@ fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
             serror!("Failed to initialize native runtime: {error}");
             std::process::exit(-67);
         });
-    RuntimeStartup::install_callback(callback);
+    *STARTUP.callback.lock().expect("engine init callback") = Some(callback);
     sinfo!("Applied patches and hooks in preinit");
 }
 
@@ -235,11 +173,6 @@ fn preinit_rustlib() -> BuildInfo {
     info
 }
 
-// Initialize plugin globals on the worker thread.
-fn init_rustlib() {
-    init_globals();
-}
-
 impl tools::cli_args::CLIArgs {
     fn validate_cli_args(&mut self) -> Result<(), &'static str> {
         if self.legacy_backend_banlist {
@@ -272,218 +205,125 @@ impl tools::cli_args::CLIArgs {
 }
 
 struct RuntimeStartup {
-    status: AtomicU8,
-    callback: std::sync::Mutex<Option<unchained_sdk::PostEngineInitCallback>>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-enum StartupStatus {
-    Starting = 0,
-    WaitingForNative = 1,
-    WaitingForMap = 2,
-    Ready = 3,
-    Failed = 4,
-}
-
-impl StartupStatus {
-    fn decode(value: u8) -> Self {
-        match value {
-            0 => Self::Starting,
-            1 => Self::WaitingForNative,
-            2 => Self::WaitingForMap,
-            3 => Self::Ready,
-            4 => Self::Failed,
-            _ => unreachable!("invalid startup status"),
-        }
-    }
-
-    fn native_ready(self) -> bool {
-        matches!(self, Self::WaitingForMap | Self::Ready)
-    }
+    native: OnceLock<bool>,
+    map_seen: OnceLock<()>,
+    changed: Notify,
+    callback: Mutex<Option<EngineInitCallback>>,
 }
 
 impl RuntimeStartup {
     const fn new() -> Self {
         Self {
-            status: AtomicU8::new(StartupStatus::Starting as u8),
-            callback: std::sync::Mutex::new(None),
+            native: OnceLock::new(),
+            map_seen: OnceLock::new(),
+            changed: Notify::const_new(),
+            callback: Mutex::new(None),
         }
     }
 
-    fn global() -> &'static Self {
-        static STARTUP: RuntimeStartup = RuntimeStartup::new();
-        &STARTUP
-    }
-
-    fn status(&self) -> StartupStatus {
-        StartupStatus::decode(self.status.load(Ordering::Acquire))
-    }
-
-    fn advance(&self, next: impl Fn(StartupStatus) -> Option<StartupStatus>) -> bool {
-        self.status
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |status| {
-                next(StartupStatus::decode(status)).map(|status| status as u8)
-            })
-            .is_ok()
-    }
-
-    fn install_callback(callback: unchained_sdk::PostEngineInitCallback) {
-        *Self::global().callback.lock().expect("post-init callback") = Some(callback);
-    }
-
-    fn take_callback() -> Option<unchained_sdk::PostEngineInitCallback> {
-        Self::global().callback.lock().expect("post-init callback").take()
-    }
-
-    fn finish_native_init(ready: bool) {
-        Self::global().record_native_result(ready);
-    }
-
-    fn native_ready() -> bool {
-        Self::global().status().native_ready()
-    }
-
-    fn mark_map_seen() -> bool {
-        Self::global().record_map_seen()
+    fn native_ready(&self) -> bool {
+        self.native.get() == Some(&true)
     }
 
     fn record_native_result(&self, ready: bool) {
-        self.advance(|status| match (status, ready) {
-            (StartupStatus::Starting, true) => Some(StartupStatus::WaitingForMap),
-            (StartupStatus::WaitingForNative, true) => Some(StartupStatus::Ready),
-            (StartupStatus::Starting | StartupStatus::WaitingForNative, false) => Some(StartupStatus::Failed),
-            _ => None,
-        });
+        if self.native.set(ready).is_ok() {
+            self.changed.notify_one();
+        }
     }
 
     fn record_map_seen(&self) -> bool {
-        self.advance(|status| match status {
-            StartupStatus::Starting => Some(StartupStatus::WaitingForNative),
-            StartupStatus::WaitingForMap => Some(StartupStatus::Ready),
-            _ => None,
-        })
+        if self.native.get() == Some(&false) || self.map_seen.set(()).is_err() {
+            return false;
+        }
+        self.changed.notify_one();
+        true
+    }
+
+    // The first map signal is permanent, but a server can lose its world during travel.
+    async fn wait_for_services(&self, world_ready: impl Fn() -> bool) -> bool {
+        loop {
+            match self.native.get() {
+                Some(false) => return false,
+                Some(true) if self.map_seen.get().is_some() && world_ready() => return true,
+                _ => self.changed.notified().await,
+            }
+        }
     }
 }
 
 fn postinit_rustlib() {
-    let _ = *crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
     if cli_args().is_server() {
         if let Err(error) = features::administration::bans::start() {
             swarn!("Cannot start shared ban lists: {error}. Remote admission is closed.");
         }
         #[cfg(feature = "server_registration")]
         if !cli_args().no_validate_players {
-            features::tokio_runtime::TOKIO_RUNTIME.spawn(features::auth::keys::maintain());
+            TOKIO_RUNTIME.spawn(features::auth::keys::maintain());
         }
-        #[cfg(feature = "server_registration")]
-        if let Err(error) = features::administration::permissions::start() {
-            swarn!("Cannot start host permissions; no remote roles granted: {error}");
-        }
+    }
+    #[cfg(feature = "server_registration")]
+    if let Err(error) = features::administration::permissions::start() {
+        swarn!("Cannot start host permissions; no remote roles granted: {error}");
     }
     unsafe { seh::install() };
 
-    #[cfg(feature="cli_commands")]
-    {
-        // The console accepts commands for every instance; only servers run world_init.
-        thread::spawn(move || {
-            sinfo!("waiting for engine to start..");
-
-            loop {
-                match RuntimeStartup::global().status() {
-                    StartupStatus::Failed => return,
-                    StartupStatus::Ready => break,
-                    _ => {}
-                }
-                thread::sleep(Duration::from_millis(500));
-            }
-
-            if !cli_args().is_server() {
-                sinfo!("Not a server, skipping server initialization");
-                // Clients get a mod manager so `mod-list` can scan the mod
-                // markers on demand; nothing is scanned at startup.
-                #[cfg(feature="mod_management")]
-                {
-                    use crate::unchained::features::mod_management::ModManager;
-                    let mut mod_manager = globals().mod_manager.lock().unwrap();
-                    if mod_manager.is_none() {
-                        *mod_manager = Some(Arc::new(ModManager::new()));
-                    }
-                }
-                // Clients still expose the client-safe diagnostic commands
-                // (listmodmaps / mod-list) through the plugin console.
-                // Spawn this before spawn_cli_handler so the commands are
-                // registered by the time the console accepts input.
-                crate::unchained::features::tokio_runtime::TOKIO_RUNTIME.spawn(async move {
-                    let _ = crate::unchained::features::events::initialize_client_commands().await;
-                });
-            }
-            spawn_cli_handler();
-            if cli_args().is_server() {
-                world_init();
-            }
-        });
-    }
-}
-
-#[cfg(feature="server_registration")]
-fn start_server_registration(all_mods: Vec<features::Mod>, active_mods: Vec<features::Mod>) {
-    let args = cli_args();
-    if !args.is_server() || (!args.register && args.no_validate_players) {
-        return;
-    }
-    let advertised_local_ip = if args.use_ipv6 && !args.local_ip_explicit {
-        None
-    } else {
-        Some(args.local_ip.as_str())
-    };
-    let reg = Registration::new(
-        (std::net::Ipv4Addr::LOCALHOST, args.game_server_query_port).into(),
-        advertised_local_ip,
-        all_mods,
-        active_mods,
-    );
-    *globals().registration.lock().unwrap() = Some(reg);
-    sinfo!("Started server registration manager");
+    TOKIO_RUNTIME.spawn(initialize_services());
 }
 
 #[cfg(test)]
 mod runtime_startup_tests {
-    use super::{RuntimeStartup, StartupStatus};
+    use super::RuntimeStartup;
+    use std::cell::Cell;
+    use std::task::Poll;
 
-    #[test]
-    fn becomes_ready_in_either_order() {
-        let startup = RuntimeStartup::new();
-        assert!(startup.record_map_seen());
-        assert_eq!(startup.status(), StartupStatus::WaitingForNative);
-        assert!(!startup.status().native_ready());
-        startup.record_native_result(true);
-        assert_eq!(startup.status(), StartupStatus::Ready);
-        assert!(!startup.record_map_seen());
-
-        let startup = RuntimeStartup::new();
-        startup.record_native_result(true);
-        assert_eq!(startup.status(), StartupStatus::WaitingForMap);
-        assert!(startup.status().native_ready());
-        assert!(startup.record_map_seen());
-        assert_eq!(startup.status(), StartupStatus::Ready);
-        startup.record_native_result(false);
-        assert_eq!(startup.status(), StartupStatus::Ready);
+    #[tokio::test]
+    async fn becomes_ready_in_either_order() {
+        for map_first in [true, false] {
+            let startup = RuntimeStartup::new();
+            let mut ready = std::pin::pin!(startup.wait_for_services(|| true));
+            if map_first {
+                assert!(startup.record_map_seen());
+            } else {
+                startup.record_native_result(true);
+            }
+            assert_eq!(startup.native_ready(), !map_first);
+            assert_eq!(futures::poll!(&mut ready), Poll::Pending);
+            if map_first {
+                startup.record_native_result(true);
+            } else {
+                assert!(startup.record_map_seen());
+            }
+            assert!(!startup.record_map_seen());
+            startup.record_native_result(false);
+            assert_eq!(futures::poll!(&mut ready), Poll::Ready(true));
+        }
     }
 
-    #[test]
-    fn failure_is_terminal_before_or_after_the_map_signal() {
+    #[tokio::test]
+    async fn server_waits_for_post_load_even_when_both_signals_arrived_early() {
+        let startup = RuntimeStartup::new();
+        startup.record_native_result(true);
+        startup.record_map_seen();
+        let world = Cell::new(false);
+        let mut ready = std::pin::pin!(startup.wait_for_services(|| world.get()));
+        assert_eq!(futures::poll!(&mut ready), Poll::Pending);
+        world.set(true);
+        startup.changed.notify_one();
+        assert_eq!(futures::poll!(&mut ready), Poll::Ready(true));
+    }
+
+    #[tokio::test]
+    async fn failure_is_terminal_before_or_after_the_map_signal() {
         for map_seen in [false, true] {
             let startup = RuntimeStartup::new();
             if map_seen {
                 startup.record_map_seen();
             }
             startup.record_native_result(false);
-            assert_eq!(startup.status(), StartupStatus::Failed);
             assert!(!startup.record_map_seen());
             startup.record_native_result(true);
-            assert_eq!(startup.status(), StartupStatus::Failed);
-            assert!(!startup.status().native_ready());
+            assert!(!startup.wait_for_services(|| true).await);
+            assert!(!startup.native_ready());
         }
     }
 }

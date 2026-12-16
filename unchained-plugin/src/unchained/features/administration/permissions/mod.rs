@@ -1,18 +1,19 @@
-//! Host-owned access groups for verified remote players.
+//! Host-owned access groups for the local host and verified remote players.
+use super::roles::{self, Inheritance};
+use crate::unchained::events::models::RolePrincipal;
 use crate::unchained::tools::hook_globals::cli_args;
 use notify::{EventKind, RecursiveMode, Watcher};
+use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, RwLock},
+    sync::{Arc, LazyLock, Mutex, OnceLock},
 };
 
 type Grants = BTreeMap<String, BTreeSet<String>>;
-
-type Inheritance = BTreeMap<String, BTreeSet<String>>;
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct Permissions {
@@ -24,11 +25,7 @@ impl Default for Permissions {
     fn default() -> Self {
         Self {
             user_roles: Grants::new(),
-            role_inheritence: BTreeMap::from([
-                ("superadmin".into(), BTreeSet::from(["admin".into()])),
-                ("admin".into(), BTreeSet::from(["limitedadmin".into()])),
-                ("dev".into(), BTreeSet::from(["superadmin".into()])),
-            ]),
+            role_inheritence: roles::defaults(),
         }
     }
 }
@@ -49,18 +46,18 @@ impl Permissions {
     }
 
     pub(crate) fn effective_roles(&self, id: &str) -> BTreeSet<String> {
-        let mut roles = self.user_roles.get(id).cloned().unwrap_or_default();
-        let mut pending: Vec<_> = roles.iter().cloned().collect();
-        while let Some(name) = pending.pop() {
-            if let Some(inherited) = self.role_inheritence.get(&name) {
-                for name in inherited {
-                    if roles.insert(name.clone()) {
-                        pending.push(name.clone());
-                    }
-                }
-            }
+        roles::expand(&self.role_inheritence, self.user_roles.get(id).cloned().unwrap_or_default())
+    }
+
+    pub(crate) fn host_roles(&self) -> BTreeSet<String> {
+        roles::host_roles(&self.role_inheritence)
+    }
+
+    pub(crate) fn roles_for(&self, principal: &RolePrincipal) -> BTreeSet<String> {
+        match principal {
+            RolePrincipal::LocalHost => self.host_roles(),
+            RolePrincipal::Account(id) => self.effective_roles(id),
         }
-        roles
     }
 }
 
@@ -80,7 +77,7 @@ enum StoredPermissions {
 }
 
 const MAX_BYTES: u64 = 1024 * 1024;
-static GRANTS: RwLock<Option<Arc<Permissions>>> = RwLock::new(None);
+static GRANTS: LazyLock<RwLock<Arc<Permissions>>> = LazyLock::new(|| RwLock::new(Arc::default()));
 static WATCHER: Mutex<Option<notify::RecommendedWatcher>> = Mutex::new(None);
 static PATH: OnceLock<PathBuf> = OnceLock::new();
 static IO: Mutex<()> = Mutex::new(());
@@ -150,10 +147,9 @@ fn read(path: &Path) -> Result<(Permissions, bool), String> {
 }
 
 fn publish(next: Permissions) {
-    if let Ok(mut current) = GRANTS.write() {
-        if current.as_deref() != Some(&next) {
-            *current = Some(Arc::new(next));
-        }
+    let mut current = GRANTS.write();
+    if **current != next {
+        *current = Arc::new(next);
     }
 }
 
@@ -189,6 +185,13 @@ pub(crate) fn start() -> Result<(), String> {
         }))
         .ok_or("Cannot determine permissions path")?;
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+    if !args.is_server() {
+        // Standalone games use the host graph without editing or watching the server file.
+        let (mut permissions, _) = read(&path)?;
+        permissions.user_roles.clear();
+        publish(permissions);
+        return Ok(());
+    }
     let parent = path.parent().ok_or("Permissions file has no parent")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let mut watcher = notify::recommended_watcher({
@@ -250,7 +253,9 @@ fn edit_at(path: &Path, change: impl FnOnce(&mut Permissions) -> Result<(), Stri
     let (mut grants, _) = read(path)?;
     change(&mut grants)?;
     write(path, &grants)?;
-    publish(grants);
+    if PATH.get().is_some_and(|configured| configured == path) {
+        publish(grants);
+    }
     Ok(())
 }
 
@@ -269,13 +274,14 @@ fn write(path: &Path, grants: &Permissions) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn snapshot() -> Option<Arc<Permissions>> {
-    GRANTS.read().ok()?.clone()
+pub(crate) fn snapshot() -> Arc<Permissions> {
+    GRANTS.read().clone()
 }
 
 #[cfg(test)]
 fn update(path: &Path, actor: Option<&str>, target: &str, role: &str, add: bool) -> Result<(), String> {
-    edit_at(path, |grants| crate::unchained::modules::administration_roles::apply_edit(grants, actor, target, role, add))
+    let actor = actor.map(|id| RolePrincipal::Account(id.into()));
+    edit_at(path, |grants| crate::unchained::modules::administration_roles::apply_edit(grants, actor.as_ref(), target, role, add))
 }
 
 #[cfg(test)]
@@ -384,4 +390,20 @@ fn role_updates_preserve_an_explicitly_empty_inheritance_map() {
     assert!(!needs_write);
     assert!(stored.role_inheritence.is_empty());
     assert_eq!(stored.effective_roles("ABC"), BTreeSet::from(["dev".into()]));
+    assert_eq!(stored.host_roles(), stored.effective_roles("ABC"));
+}
+
+#[cfg(test)]
+#[test]
+fn host_and_verified_dev_follow_the_same_file_including_revocation() {
+    use crate::unchained::modules::administration_roles::apply_edit;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("permissions.json");
+    let edit = |grants: &mut Permissions| apply_edit(grants, Some(&RolePrincipal::LocalHost), "123", "referee", true);
+    edit_at(&path, edit).unwrap();
+    fs::write(&path, r#"{"user_roles":{"ABC":["dev"]},"role_inheritence":{"DEV":["Owner"],"owner":["dev","Audit"]}}"#).unwrap();
+    let grants = load(&path).unwrap();
+    assert_eq!(grants.host_roles(), grants.effective_roles("ABC"));
+    assert_eq!(grants.host_roles(), BTreeSet::from(["dev".into(), "owner".into(), "audit".into()]));
+    assert!(edit_at(&path, edit).is_err());
 }

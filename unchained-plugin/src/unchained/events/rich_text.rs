@@ -14,7 +14,7 @@ pub enum RichTextChunk {
 }
 
 #[derive(Clone, Copy)]
-enum Format {
+pub(super) enum Format {
     Plain,
     Discord,
     Game,
@@ -30,40 +30,15 @@ impl RichText {
     /// Parse inline Discord-style Markdown: **bold**, *italic*, _italic_, __underline__.
     /// Supports nesting and escaped punctuation, not full Markdown blocks or links.
     pub fn from_markdown(text: impl AsRef<str>) -> Self {
-        MarkdownParser {
-            text: text.as_ref(),
-            position: 0,
-        }
-        .parse(None, 0)
-        .0
+        MarkdownParser { rest: text.as_ref(), values: None }.parse(None, 0).0
     }
 
     /// Parse a Markdown template, then insert literal values at `{}` placeholders.
     /// Format values before passing them if precision or other formatting is needed.
     pub fn from_markdown_template(template: &str, values: &[String]) -> Self {
-        fn substitute(text: &mut RichText, values: &mut std::slice::Iter<'_, String>) {
-            for chunk in &mut text.0 {
-                match chunk {
-                    RichTextChunk::Text(text) => {
-                        let Some((first, rest)) = text.split_once("{}") else { continue; };
-                        let mut result = first.to_owned();
-                        for part in rest.split("{}") {
-                            result.push_str(values.next().expect("missing rich_text! argument"));
-                            result.push_str(part);
-                        }
-                        *text = result;
-                    }
-                    RichTextChunk::Bold(text)
-                    | RichTextChunk::Italics(text)
-                    | RichTextChunk::Underline(text)
-                    | RichTextChunk::Color(_, text) => substitute(text, values),
-                }
-            }
-        }
-        let mut text = Self::from_markdown(template);
-        let mut values = values.iter();
-        substitute(&mut text, &mut values);
-        assert!(values.next().is_none(), "unused rich_text! argument");
+        let mut parser = MarkdownParser { rest: template, values: Some(values.iter()) };
+        let (text, _) = parser.parse(None, 0);
+        assert!(parser.values.unwrap().next().is_none(), "unused rich_text! argument");
         text
     }
 
@@ -81,39 +56,19 @@ impl RichText {
 
     fn render(&self, format: Format) -> String {
         let mut output = String::new();
-        self.write(&mut output, format, 0);
+        self.write_to(&mut output, format);
         output
+    }
+
+    pub(super) fn write_to(&self, output: &mut String, format: Format) {
+        self.write(output, format, 0);
     }
 
     fn write(&self, output: &mut String, format: Format, active: u8) {
         for chunk in &self.0 {
             let (children, marker, flag) = match chunk {
                 RichTextChunk::Text(text) => {
-                    match format {
-                        Format::Plain => output.push_str(text),
-                        Format::Game => {
-                            for ch in text.chars() {
-                                match ch {
-                                    '&' => output.push_str("&amp;"),
-                                    '<' => output.push_str("&lt;"),
-                                    '>' => output.push_str("&gt;"),
-                                    '"' => output.push_str("&quot;"),
-                                    _ => output.push(ch),
-                                }
-                            }
-                        }
-                        Format::Discord => {
-                            for ch in text.chars() {
-                                if matches!(
-                                    ch,
-                                    '\\' | '*' | '_' | '~' | '`' | '|' | '>' | '#' | '[' | ']'
-                                ) {
-                                    output.push('\\');
-                                }
-                                output.push(ch);
-                            }
-                        }
-                    }
+                    format.write_literal(output, text);
                     continue;
                 }
                 RichTextChunk::Bold(children) => (children, "**", 1),
@@ -134,6 +89,28 @@ impl RichText {
                 }
             } else {
                 children.write(output, format, active);
+            }
+        }
+    }
+}
+
+impl Format {
+    fn write_literal(self, output: &mut String, text: &str) {
+        if matches!(self, Self::Plain) {
+            output.push_str(text);
+            return;
+        }
+        for ch in text.chars() {
+            match (self, ch) {
+                (Self::Game, '&') => output.push_str("&amp;"),
+                (Self::Game, '<') => output.push_str("&lt;"),
+                (Self::Game, '>') => output.push_str("&gt;"),
+                (Self::Game, '"') => output.push_str("&quot;"),
+                (Self::Discord, '\\' | '*' | '_' | '~' | '`' | '|' | '>' | '#' | '[' | ']') => {
+                    output.push('\\');
+                    output.push(ch);
+                }
+                _ => output.push(ch),
             }
         }
     }
@@ -163,16 +140,16 @@ macro_rules! rich_text {
 }
 
 struct MarkdownParser<'a> {
-    text: &'a str,
-    position: usize,
+    rest: &'a str,
+    values: Option<std::slice::Iter<'a, String>>,
 }
 
 impl MarkdownParser<'_> {
     fn parse(&mut self, closing: Option<&str>, depth: usize) -> (RichText, bool) {
         let mut chunks = Vec::new();
         let mut literal = String::new();
-        while self.position < self.text.len() {
-            let rest = &self.text[self.position..];
+        while let Some(ch) = self.rest.chars().next() {
+            let rest = self.rest;
             if let Some(marker) = closing.filter(|marker| {
                 let run = rest
                     .bytes()
@@ -180,15 +157,14 @@ impl MarkdownParser<'_> {
                     .count();
                 run >= marker.len() && (marker.len() > 1 || run % 2 == 1)
             }) {
-                self.position += marker.len();
-                Self::flush(&mut chunks, &mut literal);
+                self.rest = &rest[marker.len()..];
+                self.flush(&mut chunks, &mut literal);
                 return (RichText(chunks), true);
             }
-            let ch = rest.chars().next().unwrap();
             if ch == '\\' {
                 if let Some(escaped) = rest[1..].chars().next().filter(char::is_ascii_punctuation) {
                     literal.push(escaped);
-                    self.position += 1 + escaped.len_utf8();
+                    self.rest = &rest[1 + escaped.len_utf8()..];
                     continue;
                 }
             }
@@ -197,8 +173,8 @@ impl MarkdownParser<'_> {
                 .find(|marker| rest.starts_with(marker));
             // Bound recursion for untrusted input; deeper markers remain literal.
             if let Some(marker) = marker.filter(|_| depth < 64) {
-                self.position += marker.len();
-                Self::flush(&mut chunks, &mut literal);
+                self.rest = &rest[marker.len()..];
+                self.flush(&mut chunks, &mut literal);
                 let (children, matched) = self.parse(Some(marker), depth + 1);
                 if matched {
                     chunks.push(match marker {
@@ -213,17 +189,26 @@ impl MarkdownParser<'_> {
                 }
             } else {
                 literal.push(ch);
-                self.position += ch.len_utf8();
+                self.rest = &rest[ch.len_utf8()..];
             }
         }
-        Self::flush(&mut chunks, &mut literal);
+        self.flush(&mut chunks, &mut literal);
         (RichText(chunks), false)
     }
 
-    fn flush(chunks: &mut Vec<RichTextChunk>, literal: &mut String) {
-        if !literal.is_empty() {
-            chunks.push(RichTextChunk::Text(std::mem::take(literal)));
+    fn flush(&mut self, chunks: &mut Vec<RichTextChunk>, literal: &mut String) {
+        if literal.is_empty() { return; }
+        let mut text = std::mem::take(literal);
+        // Substitute only after decoding escapes. Values never enter the Markdown parser.
+        if let (Some(values), Some((first, rest))) = (&mut self.values, text.split_once("{}")) {
+            let mut result = first.to_owned();
+            for part in rest.split("{}") {
+                result.push_str(values.next().expect("missing rich_text! argument"));
+                result.push_str(part);
+            }
+            text = result;
         }
+        chunks.push(RichTextChunk::Text(text));
     }
 }
 
@@ -310,6 +295,14 @@ mod tests {
         let name = "**雪**_player_{}\\";
         let text = rich_text!("**{}** has {} kills", name, 3);
         assert_eq!(text, RichText::from(Bold(name.into())) + " has 3 kills");
+    }
+
+    #[test]
+    fn template_values_follow_text_order_across_nested_and_unclosed_spans() {
+        let text = rich_text!(r"{} **{} *{}*** __\{\} {}", "A", "B", "**C**", "{}", "<D>");
+        assert_eq!(text.to_plain_text(), "A B **C** __{} <D>");
+        assert_eq!(text.to_game_chat(), "A B **C** __{} &lt;D&gt;");
+        assert_eq!(rich_text!("{}").to_plain_text(), "{}");
     }
 
     #[test]

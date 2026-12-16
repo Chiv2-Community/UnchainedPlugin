@@ -85,7 +85,6 @@ impl ForcedExpiration {
 }
 
 impl Identity {
-    #[cfg(any(feature = "cli_commands", test))]
     pub fn console() -> Self {
         Self {
             name: Some("Server Console".into()),

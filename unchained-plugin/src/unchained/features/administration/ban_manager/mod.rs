@@ -3,15 +3,10 @@ use crate::unchained::tools::jsonl_collection::{self as jsonl, JsonlCollection, 
 use chrono::{DateTime, Utc};
 use model::ForcedExpiration;
 pub(crate) use model::{Ban, BanKey, BanType, Identity};
-#[cfg(feature = "cli_commands")]
 pub(crate) use render::{details, history, summary};
 use std::{collections::HashSet, net::IpAddr, path::PathBuf, time::Duration};
 
 mod model;
-#[cfg_attr(
-    not(feature = "cli_commands"),
-    allow(dead_code, reason = "Shared console report renderers")
-)]
 mod render;
 
 pub const NAME: &str = "ban-list.jsonl";
@@ -118,7 +113,6 @@ impl BanManager {
             .map(drop)
     }
 
-    #[cfg(feature = "cli_commands")]
     pub(crate) fn report(&self, query: Option<&str>) -> Result<render::BanReport, String> {
         self.0.read(|snapshot| {
             let saved = snapshot.entries().filter(|e| !e.pending).map(|e| &e.value);
