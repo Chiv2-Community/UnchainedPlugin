@@ -1,12 +1,11 @@
 #[cfg(feature = "server_registration")]
 use crate::unchained::{features::auth::Playfab, tools::hook_globals::cli_args};
-use crate::RuntimeStartup;
+use crate::STARTUP;
 use unchained_sdk::Chivalry2::Engine::Runtime::Launch::LaunchEngineLoop::FEngineLoop;
 
 #[unchained_macros_core::bind_func_detour(FEngineLoop::Init)]
 unsafe fn engine_loop_init_detour(engine: *mut FEngineLoop) -> i32 {
-    let startup = RuntimeStartup::global();
-    let Some(callback) = startup.take_callback() else {
+    let Some(callback) = STARTUP.callback.lock().expect("engine init callback").take() else {
         return unsafe { engine.Init() };
     };
 
@@ -23,6 +22,6 @@ unsafe fn engine_loop_init_detour(engine: *mut FEngineLoop) -> i32 {
     if ready && !cli_args().no_validate_players {
         unsafe { Playfab::initialize() };
     }
-    startup.record_native_result(ready);
+    STARTUP.record_native_result(ready);
     result
 }

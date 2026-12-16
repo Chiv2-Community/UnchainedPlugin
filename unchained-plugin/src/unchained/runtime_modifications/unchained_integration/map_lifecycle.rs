@@ -2,10 +2,10 @@
 
 use unchained_sdk::Chivalry2::TBL::TBLGameInstance::*;
 use crate::{
-    unchained::events::models::{GameEvent, MapChange},
+    unchained::events::models::GameEvent,
     unchained::features::events::EVENT_SYSTEM,
     unchained::tools::hook_globals::globals,
-    RuntimeStartup,
+    STARTUP,
 };
 
 #[unchained_macros_core::bind_func_detour(UTBLGameInstance::OnPreLoadMap)]
@@ -22,7 +22,7 @@ pub(crate) unsafe fn on_pre_load_map_detour(
     sinfo!("{}", name);
     globals().set_world(std::ptr::null_mut());
     sdebug!("Reset globals.world to nullptr; world-dependent actions are skipped until post-load");
-    if RuntimeStartup::mark_map_seen() {
+    if STARTUP.record_map_seen() {
         sinfo!("Engine signaled for initialization");
     }
     unsafe {
@@ -37,33 +37,19 @@ pub(crate) unsafe fn on_post_load_map_detour(
 ) {
     crate::unchained::features::motd::set_match_active(false);
     sdebug!("Triggered");
-    match globals().world() {
-        Some(current) if current != world => {
-            swarn!(
-                "World changed from {:p} to {:p} without ever being unset",
-                current,
-                world
-            );
-            globals().set_world(world);
-        }
-        None => {
-            sdebug!("globals.world was None before update; setting world from post-load hook");
-            globals().set_world(world);
-        }
-        _ => {}
+    if let Some(current) = globals().world().filter(|current| *current != world) {
+        swarn!("World changed from {:p} to {:p} without ever being unset", current, world);
     }
+    globals().set_world(world);
     if let Some(url) = unchained_sdk::Chivalry2::Engine::UWorld::get_current_map_name(world) {
-        let name = url.split('/').last().unwrap_or("UnknownMapName");
         EVENT_SYSTEM
             .game_event_publisher
-            .publish(GameEvent::MapChangeEvent(MapChange {
-                new_map_url: url.to_string(),
-                new_map_name: name.to_string(),
-            }));
+            .publish(GameEvent::MapChangeEvent(url));
     } else {
         swarn!("Current map name unavailable");
     }
     unsafe {
         this.OnPostLoadMap(world);
     }
+    STARTUP.changed.notify_one();
 }

@@ -1,0 +1,158 @@
+//! Route console input through the command bus or the native engine.
+use crate::unchained::{
+    commands::{queue_native_command, CommandDeclaration},
+    events::models::{CommandActor, CommandSource, GameEvent},
+    features::events::EVENT_SYSTEM,
+    tools::command_parser::{command_words, Command},
+};
+
+#[derive(Clone, Copy)]
+pub(crate) enum ConsoleInput {
+    Stdin,
+    Engine,
+    Rcon,
+}
+
+impl ConsoleInput {
+    pub(super) fn read_lines(self, reader: impl std::io::BufRead) {
+        for line in reader.lines().map_while(Result::ok) {
+            if let Some(native) = dispatch_console_line(&line, self) {
+                queue_native_command(native);
+            }
+        }
+    }
+
+    fn allows(self, name: &str, declaration: &CommandDeclaration) -> bool {
+        // Engine calls lack a player identity. Loopback RCON historically grants only `say`.
+        declaration.rpc.is_none() || matches!(self, Self::Stdin) || (matches!(self, Self::Rcon) && name == "say")
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ConsoleRoute {
+    Ignore,
+    Native,
+    Command(Command),
+}
+
+/// Both consoles forward unknown commands to the engine. Only clients forward malformed input.
+fn route_console_line(line: &str, is_server: bool, is_plugin_command: impl Fn(&str) -> bool) -> ConsoleRoute {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return ConsoleRoute::Ignore;
+    }
+
+    match command_words(line) {
+        Some((name, args)) if name == "help" || is_plugin_command(&name) => {
+            ConsoleRoute::Command(Command::from_words(line, name, args))
+        }
+        None if is_server => ConsoleRoute::Ignore,
+        _ => ConsoleRoute::Native,
+    }
+}
+
+/// Return the native fallback to the caller: stdin queues it, the engine runs it directly.
+pub(crate) fn dispatch_console_line(line: &str, input: ConsoleInput) -> Option<&str> {
+    let is_server = crate::cli_args().is_server();
+    let line = line.trim();
+    if matches!(input, ConsoleInput::Rcon) && !line.is_empty() {
+        swarn!("RCON Received: {line}");
+    }
+    if !is_server && try_forward_console(line) {
+        return None;
+    }
+    let source = CommandSource::console(is_server);
+    let registered = |name: &str| EVENT_SYSTEM.command_subscriber.declaration(name)
+        .is_some_and(|d| input.allows(name, d) && d.sources.contains(&source));
+    match route_console_line(line, is_server, registered) {
+        ConsoleRoute::Ignore => None,
+        ConsoleRoute::Native => Some(line),
+        ConsoleRoute::Command(command) => {
+            let actor = CommandActor::console(is_server);
+            EVENT_SYSTEM.game_event_publisher.publish(GameEvent::CommandRequestEvent(command.into_request(actor, source)));
+            None
+        }
+    }
+}
+
+fn try_forward_console(line: &str) -> bool {
+    use std::sync::LazyLock;
+
+    // Remote handlers are declared in inventory but aren't registered on clients.
+    static RPC_NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
+        inventory::iter::<CommandDeclaration>
+            .into_iter()
+            .filter(|d| d.rpc.is_some())
+            .map(|d| (d.name)())
+            .collect()
+    });
+    let Some(name) = line.split_whitespace().next() else { return false };
+    if !RPC_NAMES.iter().any(|rpc| rpc.eq_ignore_ascii_case(name)) {
+        return false;
+    }
+    swarn!("Admin RPC support is disabled");
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rcon_only_grants_say_among_privileged_commands() {
+        use crate::unchained::commands::CommandArgs;
+        use crate::unchained::modules::{cmd::CmdArgs, say::SayArgs};
+        assert!(ConsoleInput::Rcon.allows("say", &SayArgs::DECLARATION));
+        assert!(!ConsoleInput::Rcon.allows("cmd", &CmdArgs::DECLARATION));
+        assert!(!ConsoleInput::Engine.allows("cmd", &CmdArgs::DECLARATION));
+        assert!(ConsoleInput::Stdin.allows("cmd", &CmdArgs::DECLARATION));
+        assert_eq!(
+            route_console_line("SaY \"!cmd quit\"", true, |name| name == "say"),
+            command("say", &["!cmd quit"], "\"!cmd quit\"")
+        );
+    }
+
+    fn command(name: &str, args: &[&str], raw_args: &str) -> ConsoleRoute {
+        ConsoleRoute::Command(Command {
+            name: name.to_string(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            raw_args: raw_args.into(),
+        })
+    }
+
+    #[test]
+    fn client_lines_shlex_cannot_parse_go_to_the_native_console() {
+        let known = |name: &str| name == "mod-list";
+        for line in ["say it's me\n", "open \"Some Map", "exec foo\\"] {
+            assert_eq!(
+                route_console_line(line, false, known),
+                ConsoleRoute::Native
+            );
+        }
+        assert_eq!(route_console_line("say it's me", true, known), ConsoleRoute::Ignore);
+    }
+
+    #[test]
+    fn console_lines_are_routed_by_instance_and_command() {
+        let known = |name: &str| name == "mod-list";
+        assert_eq!(route_console_line("  \r\n", false, known), ConsoleRoute::Ignore);
+        assert_eq!(route_console_line("", true, known), ConsoleRoute::Ignore);
+        assert_eq!(route_console_line("# comment", false, known), ConsoleRoute::Ignore);
+        assert_eq!(
+            route_console_line("say  \"hello world\"\r\n", true, |name| name == "say"),
+            command("say", &["hello world"], "\"hello world\"")
+        );
+        assert_eq!(
+            route_console_line("Mod-List -v\n", false, known),
+            command("mod-list", &["-v"], "-v")
+        );
+        assert_eq!(
+            route_console_line("HELP mod-list", true, known),
+            command("help", &["mod-list"], "mod-list")
+        );
+        let native = r#"Open  "Some Map" -Flag"#;
+        for is_server in [false, true] {
+            assert_eq!(route_console_line(native, is_server, known), ConsoleRoute::Native);
+        }
+    }
+}

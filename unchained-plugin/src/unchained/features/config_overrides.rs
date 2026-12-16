@@ -1,18 +1,23 @@
 //! Plugin policy for UE 4.25-plus [UObject::LoadConfig](https://github.com/EpicGames/UnrealEngine/blob/4.25-plus/Engine/Source/Runtime/CoreUObject/Private/UObject/Obj.cpp).
-//!
-//! Profile override policy for UObject::LoadConfig.
 use std::cell::Cell;
-
+#[cfg(feature = "config_overrides_verbose_hooks")]
+use itertools::Itertools;
+use unchained_sdk::Chivalry2::Engine::UWorld;
 use unchained_sdk::Chivalry2::TBL::ATBLGameMode;
-use crate::unchained::tools::hook_globals::globals;
+use crate::unchained::tools::hook_globals::{globals, CLI_ARGS};
+
+thread_local! {
+    /// Nested LoadConfig calls must bypass the profile override chain.
+    pub static LOAD_CONFIG_REENTRY: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(feature = "map_profiles")]
+static SERVER_SETTINGS: std::sync::OnceLock<ServerSettings> = std::sync::OnceLock::new();
 
 // Lowercased, normalized form of /Game/Mods/AgMods/ for case-insensitive matching.
 const MOD_ROOT_LOWER: &str = "/game/mods/agmods/";
 const INI_OVERRIDES_DIR: &str = "ini-overrides";
-const MAPS_DIR: &str = "maps";
-const MAP_INDICES_DIR: &str = "map-indices";
-#[cfg(feature = "map_profiles")]
-const MAP_PROFILES_DIR: &str = "map-profiles";
+const CONFIG_NAMES: [&str; 3] = ["Engine.ini", "Game.ini", "DefaultEngine.ini"];
 #[cfg(feature = "map_profiles")]
 const SERVER_SETTINGS_FILE: &str = "unchained.yaml";
 
@@ -23,7 +28,6 @@ pub enum OverrideLayer {
     /// `maps/<MapName>/` keyed by the current map's leaf name.
     Map,
     /// `map-indices/<index>/` keyed by the map rotation index.
-    #[cfg_attr(feature = "map_profiles", allow(dead_code))]
     MapIndex,
     /// `map-profiles/<profile>/` keyed by the profile name mapped to the rotation index.
     #[cfg(feature = "map_profiles")]
@@ -33,47 +37,24 @@ pub enum OverrideLayer {
 impl OverrideLayer {
     pub fn dir(self) -> &'static str {
         match self {
-            OverrideLayer::Map => MAPS_DIR,
-            OverrideLayer::MapIndex => MAP_INDICES_DIR,
+            Self::Map => "maps",
+            Self::MapIndex => "map-indices",
             #[cfg(feature = "map_profiles")]
-            OverrideLayer::MapProfile => MAP_PROFILES_DIR,
+            Self::MapProfile => "map-profiles",
         }
     }
 }
 
-thread_local! {
-    // Prevent recursive LoadConfig calls from re-entering the same override chain.
-    // The game loads config files in nested ways, and we only want the first pass to
-    // trigger profile-based follow-up loads, not an infinite loop.
-    pub static LOAD_CONFIG_REENTRY: Cell<bool> = const { Cell::new(false) };
-}
-
-fn is_under_mod_root(lowered_path: &str) -> bool {
-    // Everything below /Game/Mods/AgMods/ (any subfolder depth) is mod-owned. The trailing slash
-    // keeps sibling folders like /Game/Mods/AgModsOther from matching.
-    lowered_path.contains(MOD_ROOT_LOWER)
-}
-
-fn is_mod_config_path(original_name: &str) -> bool {
-    // Unreal config files like Engine.ini can be requested for both base game assets and mod assets.
-    // We only want the override layer to activate for the mod case, so we check whether the file
-    // path actually lives under one of the known mod roots.
-    let normalized = original_name.replace('\\', "/");
-    let lowered = normalized.to_ascii_lowercase();
-
-    let is_ue_config = ["engine.ini", "game.ini", "defaultengine.ini"]
-        .iter()
-        .any(|suffix| lowered.ends_with(suffix));
-
-    is_ue_config && is_under_mod_root(&lowered)
+fn is_mod_config_path(path: &str) -> bool {
+    CONFIG_NAMES.iter().any(|name| {
+        path.get(path.len().saturating_sub(name.len())..).is_some_and(|end| end.eq_ignore_ascii_case(name))
+    }) && object_path_is_mod_root(path)
 }
 
 pub fn object_path_is_mod_root(object_path: &str) -> bool {
-    // Some LoadConfig calls do not carry a useful filename, but the object path still tells us whether
-    // the asset belongs to a mod hierarchy. That is enough to decide whether the override loader is
-    // relevant even when the filename itself is generic or empty.
-    let lowered = object_path.replace('\\', "/").to_ascii_lowercase();
-    is_under_mod_root(&lowered)
+    let mut path = object_path.replace('\\', "/");
+    path.make_ascii_lowercase();
+    path.contains(MOD_ROOT_LOWER)
 }
 
 pub fn build_profile_override_path(
@@ -82,9 +63,6 @@ pub fn build_profile_override_path(
     slot: &str,
     config_name: &str,
 ) -> String {
-    // This function builds the override path under the unchained profile directory. The directory
-    // layout is: <profile>/ini-overrides/<maps|map-indices|map-profiles>/<slot>/<Config>.ini.
-    // We normalize both separators and trimming so the generated path matches what the engine expects.
     let clean_root = profile_root.trim_end_matches(['/', '\\']);
     let layer_dir = layer.dir();
     let clean_slot = slot.trim_matches(['/', '\\']);
@@ -98,16 +76,12 @@ pub fn build_override_paths(
     candidates: &[String],
     layers: &[(OverrideLayer, String)],
 ) -> Vec<String> {
-    // Iterate layer-major so every path of an earlier layer is loaded before any path of a later
-    // layer, regardless of how many config candidates there are. The base config is not part of
-    // this list; resolve_profile_override_paths_for_config prepends it.
+    // At most three candidates per layer. Preserve precedence and first occurrence.
     let mut paths = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-
     for (layer, slot) in layers {
         for config_name in candidates {
             let path = build_profile_override_path(profile_root, *layer, slot, config_name);
-            if seen.insert(path.clone()) {
+            if !paths.contains(&path) {
                 paths.push(path);
             }
         }
@@ -117,33 +91,19 @@ pub fn build_override_paths(
 }
 
 pub fn current_map_rotation_folder_name() -> Option<String> {
-    // When the world is already loaded, the active map name is a strong discriminator for overrides.
-    // We strip the full asset path down to the map's leaf name so that the override directory can be
-    // keyed by a readable map identifier like TDM_QuarryKP.
-    if let Some(world) = globals().world() {
-        let map_name = unchained_sdk::Chivalry2::Engine::UWorld::get_current_map_name(world)?;
-        let last = map_name.rsplit('/').next().unwrap_or(&map_name);
-        let cleaned = last.trim_matches(['/', '\\']);
-        if !cleaned.is_empty() {
-            return Some(cleaned.to_string());
-        }
-    }
-    None
+    let map = UWorld::get_current_map_name(globals().world()?)?;
+    let name = map.rsplit('/').next()?.trim_matches(['/', '\\']);
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 fn current_map_list_index() -> Option<i32> {
-    // This index is the rotation slot currently active in the match.
     let world = globals().world()?;
-    let world_ref = unsafe { &*world };
-    let game_mode = unsafe { (world_ref.authority_game_mode as *mut ATBLGameMode).as_ref() }?;
+    let game_mode = unsafe { (*world).authority_game_mode.cast::<ATBLGameMode>().as_ref() }?;
     let index = game_mode.map_list_index;
     (index >= 0).then_some(index)
 }
 
-#[cfg_attr(feature = "map_profiles", allow(dead_code))]
 pub fn current_map_rotation_index() -> Option<String> {
-    // The match rotation index is the second override key. It is useful when we want to target a slot
-    // rather than a specific map name, especially during rotation or when map names are not stable.
     current_map_list_index().map(|index| index.to_string())
 }
 
@@ -154,9 +114,6 @@ pub struct ServerSettings {
     #[serde(default)]
     pub map_profiles: std::collections::HashMap<i32, String>,
 }
-
-#[cfg(feature = "map_profiles")]
-static SERVER_SETTINGS: std::sync::OnceLock<ServerSettings> = std::sync::OnceLock::new();
 
 #[cfg(feature = "map_profiles")]
 pub fn parse_server_settings(yaml: &str) -> Result<ServerSettings, serde_yaml::Error> {
@@ -209,51 +166,18 @@ pub fn resolve_profile_override_paths_for_config(
     original_name: Option<&str>,
     object_path: Option<&str>,
 ) -> Vec<String> {
-    // This is the main override resolver: take the current config load request, decide whether it is
-    // a mod-owned config, and then return the profile override files to load afterwards. The pattern is
-    // deliberate: first the normal engine load, then profile overrides on top. That preserves UE's
-    // default precedence while allowing a second layer to add server-specific values.
     let original_path = original_name.filter(|value| !value.trim().is_empty());
     let object_path = object_path.filter(|value| !value.trim().is_empty());
 
-    let has_mod_context = original_path.is_some_and(|name| is_mod_config_path(name))
-        || object_path.is_some_and(|path| object_path_is_mod_root(path));
-
-    // Non-mod assets are the common case; skip them silently.
-    if !has_mod_context {
+    if !original_path.is_some_and(is_mod_config_path) && !object_path.is_some_and(object_path_is_mod_root) {
         return vec![];
     }
 
-    let profile_root = match crate::unchained::tools::hook_globals::CLI_ARGS
-        .get()
-        .and_then(|cli| cli.unchained_profile_location.as_deref())
-    {
-        Some(root) => root,
-        None => {
-            #[cfg(feature = "config_overrides_verbose_hooks")]
-            swarn!("⚠️ Missing unchained_profile_location, cannot resolve overrides");
-            return vec![];
-        }
+    let Some(profile_root) = CLI_ARGS.get().and_then(|cli| cli.unchained_profile_location.as_deref()) else {
+        #[cfg(feature = "config_overrides_verbose_hooks")]
+        swarn!("⚠️ Missing unchained_profile_location, cannot resolve overrides");
+        return vec![];
     };
-
-    let mut candidates = Vec::new();
-
-    if let Some(name) = original_path {
-        let name = name.replace('\\', "/");
-        let file_name = name.rsplit('/').next().unwrap_or(&name).trim();
-        if !file_name.is_empty() {
-            candidates.push(file_name.to_string());
-        }
-    }
-
-    if candidates.is_empty() {
-        for fallback in ["Engine.ini", "Game.ini", "DefaultEngine.ini"] {
-            candidates.push(fallback.to_string());
-        }
-    }
-
-    // The object path is only used for the mod-context check above, never as a config filename:
-    // its leaf (e.g. GiantSlayers.Default__GiantSlayers_C) is an object name, not an ini.
 
     // Precedence (last wins): base -> maps -> map-indices | map-profiles.
     let mut layers = Vec::new();
@@ -269,26 +193,22 @@ pub fn resolve_profile_override_paths_for_config(
         layers.push((OverrideLayer::MapProfile, profile));
     }
 
-    let override_paths = build_override_paths(profile_root, &candidates, &layers);
-
+    let paths = config_paths(profile_root, original_path.unwrap_or_default(), &layers);
     #[cfg(feature = "config_overrides_verbose_hooks")]
-    log_override_summary(
-        profile_root,
-        original_path,
-        object_path,
-        &layers,
-        &override_paths,
-    );
+    log_override_summary(profile_root, original_path, object_path, &layers, &paths[1..]);
+    paths
+}
 
-    let mut paths = Vec::new();
-    // Always load the base ini (resolved via GetConfigName, e.g. Saved_Unchained/.../Engine.ini) explicitly first.
-    // The hook's initial LoadConfig call often has a null filename and does not resolve to the same file.
-    paths.push(
-        original_path
-            .map(|name| name.replace('\\', "/"))
-            .unwrap_or_default(),
-    );
-    paths.extend(override_paths);
+fn config_paths(root: &str, original: &str, layers: &[(OverrideLayer, String)]) -> Vec<String> {
+    // The initial native call may have a null filename. Reload the resolved base
+    // explicitly before applying overrides; never use the object name as an INI.
+    let base = original.replace('\\', "/");
+    let candidates = match base.rsplit('/').next().unwrap_or_default().trim() {
+        "" => Vec::from(CONFIG_NAMES.map(String::from)),
+        name => vec![name.to_owned()],
+    };
+    let mut paths = vec![base];
+    paths.extend(build_override_paths(root, &candidates, layers));
     paths
 }
 
@@ -306,18 +226,10 @@ fn log_override_summary(
     let object = object_path.unwrap_or("<unknown object>");
 
     if original_path.is_none() {
-        #[cfg(feature = "config_overrides_verbose_hooks")]
-        swarn!(
-            "⚠️ {}: no base config name (filename and GetConfigName empty)",
-            object
-        );
+        swarn!("⚠️ {object}: no base config name (filename and GetConfigName empty)");
     }
     if layers.is_empty() {
-        #[cfg(feature = "config_overrides_verbose_hooks")]
-        swarn!(
-            "⚠️ {}: no map name or rotation slot available, no overrides resolved",
-            object
-        );
+        swarn!("⚠️ {object}: no map name or rotation slot available, no overrides resolved");
         return;
     }
 
@@ -331,27 +243,32 @@ fn log_override_summary(
         .iter()
         .filter(|path| std::path::Path::new(path.as_str()).is_file())
         .map(|path| path.strip_prefix(overrides_root.as_str()).unwrap_or(path))
-        .collect::<Vec<_>>();
+        .join(", ");
 
     if !existing.is_empty() {
         let slots = layers
             .iter()
             .map(|(layer, slot)| format!("{}={slot}", layer.dir()))
-            .collect::<Vec<_>>();
-
-        #[cfg(feature = "config_overrides_verbose_hooks")]
-        sdebug!(
-            "🔀 {} [{}] -> {}",
-            object,
-            slots.join(", "),
-            existing.join(", ")
-        );
+            .join(", ");
+        sdebug!("🔀 {object} [{slots}] -> {existing}");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{build_override_paths, build_profile_override_path, OverrideLayer};
+
+    #[test]
+    fn resolved_base_precedes_overrides_and_missing_names_use_all_fallbacks() {
+        let layers = [(OverrideLayer::Map, "Quarry".into())];
+        assert_eq!(super::config_paths("P", r"Saved\Game.ini", &layers), [
+            "Saved/Game.ini", "P/ini-overrides/maps/Quarry/Game.ini",
+        ]);
+        assert_eq!(super::config_paths("P", "", &layers), [
+            "", "P/ini-overrides/maps/Quarry/Engine.ini", "P/ini-overrides/maps/Quarry/Game.ini",
+            "P/ini-overrides/maps/Quarry/DefaultEngine.ini",
+        ]);
+    }
 
     #[test]
     fn builds_per_map_override_path_for_engine_ini() {

@@ -4,8 +4,9 @@
 //! Event-log batches preserve FIFO order; interactive traffic has reserved capacity.
 
 use crate::unchained::events::bus::Subscriber;
-use crate::unchained::events::models::{Args, CommandSource, GameEvent};
-use crate::unchained::features::discord::{outbound::DiscordOutbox, SharedDiscordConfig};
+use crate::unchained::events::models::{ChatSource, CommandRequest, GameEvent};
+use crate::unchained::features::discord::outbound::DiscordOutbox;
+use std::sync::Arc;
 use async_trait::async_trait;
 use itertools::Itertools;
 use serenity::all::{CreateEmbed, CreateEmbedFooter};
@@ -16,49 +17,31 @@ const FOOTER: &str = "Unchained Event Log";
 
 /// Discord I/O and formatting never run under the game event bus's subscriber lock.
 /// On overload, discard new log events rather than block commands and gameplay subscribers.
-pub struct EventLogSubscriber {
-    outbox: DiscordOutbox,
-    discord_config: SharedDiscordConfig,
-}
+pub struct EventLogSubscriber(pub Arc<DiscordOutbox>);
 
-fn command_description(
-    name: &str,
-    source: &CommandSource,
-    actor: &str,
-    args: Args<'_>,
-    raw_args: &str,
-) -> String {
+fn command_description(command: &CommandRequest) -> String {
+    let args = if command.args.is_empty() { "<none>".into() } else { command.args.join(" ") };
     format!(
         "**Name:** {}\n**Source:** {:?}\n**Actor:** {}\n**Args:** {}\n**Raw:** `{}`",
-        name, source, actor, args, raw_args
+        command.name, command.source, command.actor.display_name, args, command.raw_args
     )
 }
 
 impl EventLogSubscriber {
-    pub fn new(outbox: DiscordOutbox, discord_config: SharedDiscordConfig) -> Self {
-        Self {
-            outbox,
-            discord_config,
-        }
-    }
-
     pub(crate) fn build_embed(event: &GameEvent) -> batch::LogEmbed {
-        let (emoji, title, description, color) = match event {
-            GameEvent::JoinEvent(join) => (
-                "📥",
-                "Player Joined",
-                format!("**{}** joined the server.", join.name),
+        let (title, description, color) = match event {
+            GameEvent::JoinEvent(name) => (
+                "📥 Player Joined",
+                format!("**{name}** joined the server."),
                 0x57F287,
             ),
-            GameEvent::LeaveEvent(leave) => (
-                "📤",
-                "Player Left",
-                format!("**{}** left the server.", leave.name),
+            GameEvent::LeaveEvent(name) => (
+                "📤 Player Left",
+                format!("**{name}** left the server."),
                 0xED4245,
             ),
             GameEvent::CrashEvent(crash) => (
-                "💀",
-                "SERVER CRASH",
+                "💀 SERVER CRASH",
                 format!(
                     "**{}** \ntrace: \n```\n{}\n```",
                     crash.event_type,
@@ -67,90 +50,61 @@ impl EventLogSubscriber {
                 0x992D22,
             ),
             GameEvent::KillEvent(kill) => (
-                "⚔️",
-                "Kill Event",
+                "⚔️ Kill Event",
                 format!(
                     "**Killer:** {}\n**Victim:** {}\n**All Killers:** {}\n**Kill Reason:** {}\n**Weapon:** {}\n**Attack Type:** {}\n**Damage:** {:.2}\n**Attach To Projectile:** {}",
                     kill.killer,
                     kill.victim,
-                    kill.killers.iter().format(", "),
+                    std::iter::once(&kill.killer).chain(&kill.other_killers).format(", "),
                     kill.kill_reason,
-                    kill.source.damage.source,
-                    kill.source.damage.attack_type,
-                    kill.source.damage.amount,
+                    kill.damage.source,
+                    kill.damage.attack_type,
+                    kill.damage.amount,
                     kill.attach_to_projectile
                 ),
                 0xC53030,
             ),
-            GameEvent::MapChangeEvent(map_change) => (
-                "🗺️",
-                "Map Change",
-                format!("Map changed to **{}**.", map_change.new_map_url),
+            GameEvent::MapChangeEvent(url) => (
+                "🗺️ Map Change",
+                format!("Map changed to **{url}**."),
                 0x5865F2,
             ),
-            GameEvent::MatchEndEvent(match_end) => (
-                "🏁",
-                "Match End",
-                format!(
-                    "**Winner:** {}\n**Final Score:** {}",
-                    match_end.winner_team, match_end.final_score
-                ),
+            GameEvent::MatchEndEvent(result) => (
+                "🏁 Match End",
+                format!("**Winner:** {}\n**Final Score:** {}", result.winner_team, result.final_score),
                 0xFEE75C,
             ),
             GameEvent::GameChatMessageEvent(chat) => (
-                "💬",
-                "Game Chat Message",
+                "💬 Game Chat Message",
                 format!(
-                    "**Source:** {:?}\n**Type:** {:?}\n**Sender:** {}\n**Message:** {}",
-                    chat.chat_source, chat.chat_type(), chat.sender, chat.message
+                    "**Source:** {}\n**Type:** {}\n**Sender:** {}\n**Message:** {}",
+                    chat.chat_source, chat.channel(), chat.sender, chat.message
                 ),
                 0x1ABC9C,
             ),
             GameEvent::CommandRequestEvent(command) => (
-                "📝",
-                "Command Requested",
-                command_description(
-                    &command.name,
-                    &command.source,
-                    &command.actor.display_name,
-                    Args(&command.args),
-                    &command.raw_args,
-                ),
+                "📝 Command Requested",
+                command_description(command),
                 0x3498DB,
             ),
             GameEvent::CommandExecutedEvent(command) => (
-                "✅",
-                "Command Executed",
-                command_description(
-                    &command.name,
-                    &command.source,
-                    &command.actor.display_name,
-                    Args(&command.args),
-                    &command.raw_args,
-                ),
+                "✅ Command Executed",
+                command_description(command),
                 0x2ECC71,
             ),
+            GameEvent::CommandFailedEvent(command) => (
+                "❌ Command Failed",
+                format!("{}\n**Error:** {}", command_description(&command.request), command.error),
+                0xE74C3C,
+            ),
             GameEvent::CommandRejectedEvent(command) => (
-                "⛔",
-                "Command Rejected",
-                {
-                    let mut description = command_description(
-                        &command.name,
-                        &command.source,
-                        &command.actor.display_name,
-                        Args(&command.args),
-                        &command.raw_args,
-                    );
-                    description.push_str("\n**Reason:** ");
-                    description.push_str(&command.rejection_reason);
-                    description
-                },
+                "⛔ Command Rejected",
+                format!("{}\n**Reason:** {}", command_description(&command.request), command.rejection_reason),
                 0xE74C3C,
             ),
             #[cfg(feature = "server_registration")]
             GameEvent::ServerStatusEvent(status) => (
-                "📊",
-                "Server Status",
+                "📊 Server Status",
                 format!(
                     "**Name:** {}\n**Map:** {}\n**Players:** {}/{}\n**Password Protected:** {}",
                     status.name,
@@ -162,26 +116,15 @@ impl EventLogSubscriber {
                 0x5DADE2,
             ),
             GameEvent::AdminAlertEvent(alert) => (
-                "🚨",
-                "Admin Alert",
+                "🚨 Admin Alert",
                 format!(
                     "**Reporter:** {}\n**Reason:** {}",
                     alert.reporter, alert.reason
                 ),
                 0xFF6B6B,
             ),
-            GameEvent::DuelStartEvent(duel) => (
-                "🤺",
-                "Duel Start",
-                format!(
-                    "**Challenger:** {}\n**Opponent:** {}",
-                    duel.challenger, duel.opponent
-                ),
-                0x9B59B6,
-            ),
             GameEvent::AttackEvent(attack) => (
-                "🗡️",
-                "Attack Event",
+                "🗡️ Attack Event",
                 format!(
                     "**Attacker:** {}\n**Type:** {}\n**Parried:** {}",
                     attack.attacker, attack.attack_type, attack.was_parried
@@ -189,12 +132,11 @@ impl EventLogSubscriber {
                 0xE67E22,
             ),
             GameEvent::DamageEvent(damage) => (
-                "🩸",
-                "Damage Event",
+                "🩸 Damage Event",
                 format!(
                     "**Attacker:** {}\n**Victim:** {}\n**Damage:** {:.2}\n**Source:** {}\n**Attack Type:** {}",
-                    damage.attacker_actor,
-                    damage.victim_actor,
+                    damage.attacker,
+                    damage.victim,
                     damage.damage.amount,
                     damage.damage.source,
                     damage.damage.attack_type
@@ -202,14 +144,12 @@ impl EventLogSubscriber {
                 0xE74C3C,
             ),
             GameEvent::ServerRestartEvent => (
-                "🔄",
-                "Restart Server Event",
+                "🔄 Restart Server Event",
                 "Server is restarting".to_string(),
                 0xE67E22,
             ),
         };
 
-        let title = format!("{} {}", emoji, title);
         let (description, description_units) = batch::truncate_description(description);
         let characters =
             title.encode_utf16().count() + description_units + FOOTER.encode_utf16().count();
@@ -226,16 +166,13 @@ impl EventLogSubscriber {
 
 #[async_trait]
 impl Subscriber<GameEvent> for EventLogSubscriber {
-    fn identifier(&self) -> &'static str {
-        "EventLogSubscriber"
-    }
-
     async fn on_event(&mut self, event: &GameEvent) {
-        if matches!(event, GameEvent::GameChatMessageEvent(chat) if !chat.is_relayable()) {
+        if matches!(event, GameEvent::GameChatMessageEvent(chat)
+            if chat.chat_source != ChatSource::Discord && !chat.is_public_player_chat())
+        {
             return;
         }
-        self.outbox
-            .log(self.discord_config.event_log_channel_id, event);
+        self.0.log(event);
     }
 }
 
@@ -252,36 +189,26 @@ mod tests {
 
     #[test]
     fn command_embeds_include_command_information() {
-        use crate::unchained::events::models::{
-            CommandExecuted, CommandRejected, CommandRequest, CommandSource,
-        };
+        use crate::unchained::events::models::{CommandFailed, CommandRejected, CommandSource};
         let actor = crate::unchained::test_utils::mock_actor("Admin");
         for args in [
             vec![],
             vec!["first-arg".into(), "second-arg 🩸".into()],
         ] {
+            let request = CommandRequest {
+                name: "test-command".into(),
+                source: CommandSource::ServerConsole,
+                actor: actor.clone(),
+                args: args.clone(),
+                raw_args: "raw-input".into(),
+            };
             let events = [
-                GameEvent::CommandRequestEvent(CommandRequest {
-                    name: "test-command".into(),
-                    source: CommandSource::ServerConsole,
-                    actor: actor.clone(),
-                    args: args.clone(),
-                    raw_args: "raw-input".into(),
-                }),
-                GameEvent::CommandExecutedEvent(CommandExecuted {
-                    name: "test-command".into(),
-                    source: CommandSource::ServerConsole,
-                    actor: actor.clone(),
-                    args: args.clone(),
-                    raw_args: "raw-input".into(),
-                }),
+                GameEvent::CommandRequestEvent(request.clone()),
+                GameEvent::CommandExecutedEvent(request.clone()),
+                GameEvent::CommandFailedEvent(CommandFailed { request: request.clone(), error: "Unavailable".into() }),
                 GameEvent::CommandRejectedEvent(CommandRejected {
-                    name: "test-command".into(),
-                    source: CommandSource::ServerConsole,
-                    actor: actor.clone(),
-                    args: args.clone(),
-                    raw_args: "raw-input".into(),
-                    rejection_reason: "Denied".into(),
+                    request,
+                    rejection_reason: crate::unchained::events::models::RejectionReason::Unauthorized("Denied".into()),
                 }),
             ];
             for event in events {
@@ -291,6 +218,9 @@ mod tests {
                 }
                 for arg in &args {
                     assert!(text.contains(arg), "missing {arg:?} in {text:?}");
+                }
+                if matches!(event, GameEvent::CommandFailedEvent(_)) {
+                    assert!(text.contains("Unavailable"));
                 }
                 if matches!(event, GameEvent::CommandRejectedEvent(_)) {
                     assert!(
@@ -309,10 +239,8 @@ mod tests {
         let killer = CombatActor::new("Knight".into(), false);
         let victim = CombatActor::new("Training Bot".into(), true);
         let damage = Damage {
-            attacker: killer.name.clone(),
-            victim: victim.name.clone(),
-            attacker_actor: killer.clone(),
-            victim_actor: victim.clone(),
+            attacker: killer.clone(),
+            victim: victim.clone(),
             damage: DamageSource {
                 amount: 42.5,
                 source: "Longsword".into(),
@@ -330,17 +258,17 @@ mod tests {
             let kill = Kill {
                 killer: killer.clone(),
                 victim: victim.clone(),
-                killers: killers.clone(),
-                kill_reason: "Fatal hit".into(),
-                random_seed: 0,
-                dead_character_id: 0,
+                other_killers: killers.clone(),
+                kill_reason: "Fatal hit",
+                random_seed: 42,
+                dead_character_id: 7,
                 attach_to_projectile: true,
-                source: damage.clone(),
+                damage: damage.damage.clone(),
             };
             let text =
                 description(&EventLogSubscriber::build_embed(&GameEvent::KillEvent(kill)).embed);
             for value in [
-                "Knight",
+                "**All Killers:** Knight",
                 "Training Bot",
                 "Fatal hit",
                 "Longsword",

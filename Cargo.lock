@@ -13,12 +13,9 @@ dependencies = [
  "backon",
  "base64 0.22.1",
  "binary_bloodhound",
- "bitflags 2.11.0",
- "censor",
  "chrono",
  "clap",
  "crc32c",
- "crossbeam-channel",
  "embed-resource",
  "emojis",
  "futures",
@@ -537,15 +534,6 @@ dependencies = [
  "jobserver",
  "libc",
  "shlex",
-]
-
-[[package]]
-name = "censor"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d41e3b9fdbb9b3edc10dc66a06dc255822f699c432e19403fb966e6d60e0dec4"
-dependencies = [
- "once_cell",
 ]
 
 [[package]]
@@ -2510,7 +2498,6 @@ dependencies = [
  "a2s",
  "backon",
  "base64 0.22.1",
- "censor",
  "clap",
  "jsonwebtoken",
  "log",
@@ -4402,6 +4389,7 @@ dependencies = [
  "inventory",
  "proc-macro2",
  "quote",
+ "strum 0.26.3",
  "syn 3.0.10",
  "test-case",
  "unchained-build-plan",
