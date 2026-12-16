@@ -4,7 +4,7 @@
 #[macro_use]
 extern crate unchained_log4rs;
 pub mod unchained;
-use unchained_sdk::{PlatformType, PLATFORM};
+use unchained_sdk::{EngineInitCallback, PlatformType, PLATFORM};
 use unchained::{features, resolver_cache::{self, BuildInfo}, tools};
 #[cfg(windows)]
 use unchained::seh;
@@ -133,7 +133,7 @@ fn initialize_native_runtime(info: &BuildInfo, platform: PlatformType) {
             serror!("Failed to initialize native runtime: {error}");
             std::process::exit(-67);
         });
-    *STARTUP.callback.lock().expect("post-init callback") = Some(callback);
+    *STARTUP.callback.lock().expect("engine init callback") = Some(callback);
     sinfo!("Applied patches and hooks in preinit");
 }
 
@@ -208,7 +208,7 @@ struct RuntimeStartup {
     native: OnceLock<bool>,
     map_seen: OnceLock<()>,
     changed: Notify,
-    callback: Mutex<Option<unchained_sdk::PostEngineInitCallback>>,
+    callback: Mutex<Option<EngineInitCallback>>,
 }
 
 impl RuntimeStartup {

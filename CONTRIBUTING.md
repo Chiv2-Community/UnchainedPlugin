@@ -386,6 +386,9 @@ The macro supplies the same declaration to the handler and the native role index
   role mapping and cannot inherit a native player's authorization.
 - Register server commands in `unchained-plugin/src/unchained/features/events.rs::initialize_subscribers`.
 - Register shared client and host diagnostics in `initialize_console_commands`.
+- A local player in an authoritative world (standalone or listen host) sees their own chat as `dev`.
+  The same identity satisfies an explicit `dev` command check, not other named roles.
+  Server-only handlers still require server startup.
 - Register Discord-dependent commands during Discord initialization in
   `unchained-plugin/src/unchained/features/discord.rs`.
 

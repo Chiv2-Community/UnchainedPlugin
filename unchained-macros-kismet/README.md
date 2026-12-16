@@ -32,7 +32,7 @@ impl UGameplayStatics {
 Generated Kismet targets use the declaring crate’s `BindingSelector` type alias.
 Pass the same selector value to `KismetReflectionResolver<S>` and `KismetExecResolver<S>` initialization.
 
-For Chivalry 2, use [`unchained_sdk::initialize` and its post-engine callback](../unchained-sdk/src/bootstrap.rs).
+For Chivalry 2, use [`unchained_sdk::initialize` and its engine init callback](../unchained-sdk/src/bootstrap.rs).
 For another game, pass these two arguments to `KismetContext::new`:
 
 - **`Reflection`:** Implement `find_function(owner, member)` to look up a `UFunction` and return
@@ -95,7 +95,7 @@ entry object's primary vtable, at that exact instruction. Kismet reads the
 concrete slot from the class default object. Static declarations require a
 direct call. Interface subobjects are unsupported.
 
-The post-engine pass batches virtual and RPC discovery, scanning each distinct
+The engine init pass batches virtual and RPC discovery, scanning each distinct
 receiver thunk once. A standalone instance method named `Name_Implementation`
 binds the receiver of reflected `Name` without generating a sender.
 
@@ -114,7 +114,7 @@ impl ATBLPlayerController {
 This generates `execServerSetPlatformOSSUniqueId` (VM ABI) and
 `ServerSetPlatformOSSUniqueId_Implementation` (detourable native ABI).
 The root name binds the native sender that calls `ProcessEvent`. Kismet uses the registered name
-cache and the Windows x64 UHT dispatch sequence to find its native entry during post-engine
+cache and the Windows x64 UHT dispatch sequence to find its native entry during engine
 initialization. Missing or ambiguous senders fail discovery. Calling `_Implementation` directly executes the body locally.
 Binding checks native instance/network flags, void
 return and argument count. The unsafe declaration supplies the native argument

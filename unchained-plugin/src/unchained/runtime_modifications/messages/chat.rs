@@ -8,6 +8,7 @@ use crate::unchained::events::models::{
     ChatSource, CommandActor, CommandRequest, CommandSource,
 };
 use crate::unchained::features::events::EVENT_SYSTEM;
+use crate::unchained::features::administration::is_local_host;
 use crate::unchained::tools::command_parser::parse_command;
 use regex::Regex;
 
@@ -26,6 +27,12 @@ pub(crate) unsafe fn client_receive_chat_detour(
             capture_chat(player, message, chat_type, false);
         }
     }
+    // Only the host's own chat gets a local dev marker. Keep native flags for all senders.
+    let is_sender_dev = is_sender_dev || !sender.is_null() && unsafe {
+        ATBLPlayerController::from_ptr(this).is_some_and(|recipient| {
+            recipient.base.base.player_state == sender.cast() && is_local_host(recipient)
+        })
+    };
     unsafe {
         this.ClientReceiveChat_Implementation(sender, message, chat_type, is_sender_dev, override_color);
     }
