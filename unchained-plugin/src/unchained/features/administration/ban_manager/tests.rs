@@ -322,7 +322,6 @@ fn history_reports_truncation(count: usize, truncated: bool) {
     assert_eq!(output.contains("Showing 200 of 201 matching bans."), truncated);
 }
 
-#[cfg(feature = "cli_commands")]
 #[test]
 fn reports_show_future_bans_as_scheduled() {
     let record = ban();

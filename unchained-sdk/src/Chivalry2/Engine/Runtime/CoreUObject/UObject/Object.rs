@@ -6,6 +6,8 @@ use crate::Chivalry2::Engine::UStruct;
 use crate::Chivalry2::Engine::UWorld;
 use crate::Chivalry2::Engine::TCHAR;
 use crate::Chivalry2::Engine::*;
+use binary_bloodhound::BinaryMatcher;
+use patternsleuth::resolvers::unreal::util::utf16_pattern;
 use std::ffi::c_void;
 use widestring::U16CString;
 
@@ -17,6 +19,14 @@ define_pattern_resolver!(
     UObject__ProcessEvent,
     ["40 55 56 57 41 54 41 55 41 56 41 57 48 81 EC F0 00 00 00 48 8D 6C 24 30 48 89 9D 18 01"]
 );
+
+define_custom_resolver!(UObject__FindFunctionChecked, {
+    BinaryMatcher::pattern(utf16_pattern("Failed to find function %s in %s\0"))
+        .references()
+        .root_functions()
+        .addresses()
+        .ensure_one()
+});
 
 #[unchained_macros_core::runtime_bindings]
 #[rust_ctables::cpp_struct]
@@ -161,6 +171,12 @@ impl UObject {
 
     #[unchained_macros_core::bind_resolved_func(UObject__ProcessEvent)]
     pub unsafe fn ProcessEvent(self: *mut Self, function: *mut UFunction, params: *mut c_void) {}
+
+    /// # Safety
+    /// `self` must be live and `name` must identify a function on its class.
+    /// Unreal raises a fatal error if the function is missing.
+    #[unchained_macros_core::bind_resolved_func(UObject__FindFunctionChecked)]
+    pub unsafe fn FindFunctionChecked(self: *const Self, name: FName) -> *mut UFunction {}
 }
 
 /// Maps a Rust native-object prefix to its exact UE class name.

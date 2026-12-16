@@ -25,7 +25,7 @@ impl crate::qualified::Explicit {
 
 impl crate::qualified::Reflected {
     /// # Safety
-    /// Keep the native receiver alive.
+    /// Keep the native instance alive.
     /// Authored method comment.
     /// Native overload: `()`
 

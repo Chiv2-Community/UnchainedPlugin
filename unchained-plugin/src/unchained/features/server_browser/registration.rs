@@ -1,21 +1,15 @@
 use crate::unchained::events::models::GameEvent;
-use crate::unchained::features::events::EVENT_SYSTEM;
-use crate::unchained::features::Mod;
+use crate::unchained::features::{events::EVENT_SYSTEM, tokio_runtime::TOKIO_RUNTIME, Mod};
+use crate::unchained::tools::hook_globals::{cli_args, globals};
 use a2s::info::Info;
-use server_browser_client::models::{Chivalry2Ports, ServerRegistrationRequest};
 use server_browser_client_sdk::{admission::AdmissionError, admission_lease::AdmissionLease};
 use server_browser_client_sdk::{Event, HttpTransport, Policy, Registration as SdkRegistration, RegistrationControl};
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
-
-use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
-
-use crate::globals;
-use crate::unchained::tools::hook_globals::cli_args;
 
 use super::server_metadata::ServerStatus;
 use super::{a2s_query, server_metadata};
@@ -24,6 +18,39 @@ const METADATA_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const A2S_MAX_ATTEMPTS: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 // Allow the bounded in-flight HTTP request and one DELETE to finish.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// Start after the initial mod scan so registration advertises a complete snapshot.
+pub(crate) fn start() {
+    let args = cli_args();
+    if !args.is_server() || (!args.register && args.no_validate_players) {
+        return;
+    }
+    #[cfg(feature = "mod_management")]
+    let (all_mods, active_mods) = {
+        let manager = &globals().mod_manager;
+        (manager.available_mods(), manager.get_active_mod_metadata())
+    };
+    #[cfg(not(feature = "mod_management"))]
+    let (all_mods, active_mods) = (Vec::new(), Vec::new());
+
+    let (active_mods, mod_updates) = watch::channel(active_mods);
+    let collector = MetadataCollector {
+        query_address: (Ipv4Addr::LOCALHOST, args.game_server_query_port).into(),
+        active_mods: mod_updates,
+        headless: args.is_headless,
+    };
+    let shutdown = CancellationToken::new();
+    let admissions = Arc::new(if args.no_validate_players {
+        AdmissionLease::default()
+    } else {
+        AdmissionLease::with_issuer_keys(crate::unchained::features::auth::keys::store())
+    });
+    let transport = super::http::client().clone();
+    let transport = if args.register { transport } else { transport.unlisted() };
+    let task = TOKIO_RUNTIME.spawn(collector.run(all_mods, shutdown.clone(), transport, admissions.clone()));
+    *globals().registration.lock().unwrap() = Some(Registration { shutdown, task, admissions, active_mods });
+    sinfo!("Started server registration manager");
+}
 
 pub(crate) async fn shutdown() {
     let registration = globals()
@@ -46,6 +73,8 @@ pub(crate) async fn shutdown() {
 pub(crate) struct Registration {
     shutdown: CancellationToken,
     task: JoinHandle<()>,
+    // Dropping this sender stops collection, even on builds with no mod updates.
+    #[cfg_attr(not(any(feature = "mod_management", test)), expect(dead_code))]
     active_mods: watch::Sender<Vec<Mod>>,
     admissions: Arc<AdmissionLease>,
 }
@@ -53,64 +82,11 @@ pub(crate) struct Registration {
 #[derive(Debug)]
 struct MetadataCollector {
     query_address: SocketAddr,
-    local_ip_address: Option<String>,
-    all_mods: Vec<Mod>,
     active_mods: watch::Receiver<Vec<Mod>>,
-    name: Option<String>,
-    password_protected: bool,
     headless: bool,
-    ports: Chivalry2Ports,
 }
 
 impl Registration {
-    /// Initializes registration with a fixed available-mod list.
-    pub(crate) fn new(
-        query_address: SocketAddr,
-        local_ip: Option<&str>,
-        all_mods: Vec<Mod>,
-        active_mods: Vec<Mod>,
-    ) -> Self {
-        let advertised_local_ip = local_ip.filter(|address| !address.is_empty()).map(str::to_string);
-
-        if let Some(address) = advertised_local_ip.as_deref() {
-            sinfo!("Advertising server-browser registration with local address {}", address);
-        }
-
-        let args = cli_args();
-        let (active_mods, mod_updates) = watch::channel(active_mods);
-        let collector = MetadataCollector {
-            query_address,
-            local_ip_address: advertised_local_ip,
-            all_mods,
-            active_mods: mod_updates,
-            name: args
-                .find_ini_value(&[("Game", "[/Script/TBL.TBLGameMode]", "ServerName")])
-                .map(str::to_owned),
-            password_protected: args.server_password.is_some(),
-            headless: args.is_headless,
-            ports: server_metadata::ports(None, args.game_port, args.game_server_ping_port, query_address.port()),
-        };
-        let shutdown = CancellationToken::new();
-        let admissions = Arc::new(if args.no_validate_players {
-            AdmissionLease::default()
-        } else {
-            AdmissionLease::with_issuer_keys(crate::unchained::features::auth::keys::store())
-        });
-        let transport = super::http::client().clone();
-        let transport = if args.register { transport } else { transport.unlisted() };
-        let task = TOKIO_RUNTIME.spawn(collector.run(
-            shutdown.clone(),
-            transport,
-            Arc::clone(&admissions),
-        ));
-        Self {
-            shutdown,
-            task,
-            admissions,
-            active_mods,
-        }
-    }
-
     pub(crate) fn admissions(&self) -> Result<&AdmissionLease, AdmissionError> {
         if self.shutdown.is_cancelled() || self.task.is_finished() {
             return Err(AdmissionError::KeysUnavailable);
@@ -119,6 +95,7 @@ impl Registration {
     }
 
     /// Replace advertised active mods without waiting for an A2S refresh.
+    #[cfg(any(feature = "mod_management", test))]
     pub(crate) fn set_active_mods(&self, mods: Vec<Mod>) {
         self.active_mods.send_replace(mods);
     }
@@ -132,7 +109,13 @@ impl Drop for Registration {
 }
 
 impl MetadataCollector {
-    async fn run(mut self, shutdown: CancellationToken, transport: HttpTransport, admissions: Arc<AdmissionLease>) {
+    async fn run(
+        mut self,
+        all_mods: Vec<Mod>,
+        shutdown: CancellationToken,
+        transport: HttpTransport,
+        admissions: Arc<AdmissionLease>,
+    ) {
         let info = loop {
             if let Some(info) = Self::query(self.query_address, &shutdown).await {
                 break info;
@@ -147,9 +130,18 @@ impl MetadataCollector {
         if shutdown.is_cancelled() {
             return;
         }
-        let status = self.metadata(&info);
-        let request = self.request(&info, &status);
-        let registration = if cli_args().no_validate_players {
+        let args = cli_args();
+        let local_ip = (!args.local_ip.is_empty() && (!args.use_ipv6 || args.local_ip_explicit))
+            .then(|| args.local_ip.clone());
+        if let Some(address) = &local_ip {
+            sinfo!("Advertising server-browser registration with local address {address}");
+        }
+        let ports = server_metadata::ports(
+            info.extended_server_info.port, args.game_port, args.game_server_ping_port, self.query_address.port(),
+        );
+        let status = self.metadata(info, all_mods);
+        let request = status.registration_request(ports, local_ip);
+        let registration = if args.no_validate_players {
             SdkRegistration::new(transport, request, Policy::default())
         } else {
             SdkRegistration::new_with_admissions(transport, request, Policy::default(), admissions)
@@ -164,9 +156,7 @@ impl MetadataCollector {
         let control = RegistrationControl::default();
         let latest = Mutex::new(status);
         let result = {
-            let driver = registration.run(&control, |event| {
-                Self::observe(event, &latest);
-            });
+            let driver = registration.run(&control, |event| Self::observe(event, &latest));
             tokio::pin!(driver);
             tokio::select! {
                 biased;
@@ -218,15 +208,17 @@ impl MetadataCollector {
                     Some(info)
                 }
             };
-            let mut status = latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-            if let Some(info) = info {
-                status.current_map = info.map;
-                (status.player_count, status.max_players) =
-                    server_metadata::player_counts(info.players, info.max_players, self.headless);
-            }
-            status.active_mods = self.active_mods.borrow_and_update().clone();
-            let update = status.update_request();
-            *latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = status;
+            let update = {
+                let mut status = latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(info) = info {
+                    status.current_map = info.map;
+                    (status.player_count, status.max_players) =
+                        server_metadata::player_counts(info.players, info.max_players, self.headless);
+                } else {
+                    status.active_mods.clone_from(&self.active_mods.borrow_and_update());
+                }
+                status.update_request()
+            };
             if !control.publish(update) {
                 return;
             }
@@ -240,14 +232,6 @@ impl MetadataCollector {
                 return info;
             }
         }
-    }
-
-    fn request(&self, info: &Info, status: &ServerStatus) -> ServerRegistrationRequest {
-        let mut ports = self.ports.clone();
-        if let Some(port) = info.extended_server_info.port {
-            ports.game = i32::from(port);
-        }
-        status.registration_request(ports, self.local_ip_address.clone())
     }
 
     fn observe(event: &Event, latest: &Mutex<ServerStatus>) {
@@ -271,17 +255,19 @@ impl MetadataCollector {
         }
     }
 
-    fn metadata(&mut self, info: &Info) -> ServerStatus {
+    fn metadata(&mut self, info: Info, all_mods: Vec<Mod>) -> ServerStatus {
+        let args = cli_args();
         let description = format!("{} (build {})\n{} server", info.game, info.version, info.folder);
         let (player_count, max_players) = server_metadata::player_counts(info.players, info.max_players, self.headless);
         ServerStatus {
-            name: self.name.clone().unwrap_or_else(|| info.name.clone()),
+            name: args.find_ini_value(&[("Game", "[/Script/TBL.TBLGameMode]", "ServerName")])
+                .map(str::to_owned).unwrap_or(info.name),
             description,
-            password_protected: self.password_protected,
-            current_map: info.map.clone(),
+            password_protected: args.server_password.is_some(),
+            current_map: info.map,
             player_count,
             max_players,
-            all_mods: self.all_mods.clone(),
+            all_mods,
             active_mods: self.active_mods.borrow_and_update().clone(),
         }
     }
@@ -334,13 +320,8 @@ mod tests {
         };
         let mut collector = MetadataCollector {
             query_address: "127.0.0.1:0".parse().unwrap(),
-            local_ip_address: None,
-            all_mods: vec![available.clone()],
             active_mods: mod_updates,
-            name: None,
-            password_protected: false,
             headless: false,
-            ports: Chivalry2Ports::new(9000, 3000, 7000),
         };
         let latest = Mutex::new(ServerStatus {
             name: "Server".into(),

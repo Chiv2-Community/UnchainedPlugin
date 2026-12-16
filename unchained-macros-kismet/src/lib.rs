@@ -2,13 +2,18 @@
 
 pub use unchained_macros_kismet_impl::kismet_runtime_bindings;
 
+mod context;
 mod exec_binding;
 pub mod observation;
+pub mod rpc;
 pub mod schema;
 
+pub use context::KismetContext;
 pub use exec_binding::{DummyExecTarget, KismetExecResolver};
+pub use rpc::LiveThunkAddress;
 use std::{
     num::NonZeroUsize,
+    ops::RangeInclusive,
     sync::{Mutex, OnceLock},
 };
 
@@ -17,14 +22,23 @@ pub type DummyDispatch =
 
 /// Copied UFunction metadata; the exec address is raw storage, not a Rust fn value.
 #[derive(Clone, Copy, Debug)]
-
 pub struct FunctionMetadata {
     pub is_native: bool,
-    pub exec_thunk: usize,
+    pub is_static: bool,
+    pub network: NetworkRole,
+    pub exec_thunk: LiveThunkAddress,
     /// Includes the return parameter, when present.
     pub num_parms: u8,
     /// `u16::MAX` means there is no return parameter.
     pub return_value_offset: u16,
+}
+
+/// Network dispatch flags copied from the UFunction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkRole {
+    Local,
+    Rpc { with_validation: bool },
+    InvalidDirection,
 }
 
 /// Layout-specific access to the host's native reflection model.
@@ -39,11 +53,25 @@ pub unsafe trait Reflection {
     /// Call on the game thread after the host's reflection prerequisites are ready.
     unsafe fn find_function(&self, owner: &str, member: &str) -> Result<FunctionMetadata, String>;
 
+    /// Find native sending wrappers for the selected RPCs (member name → reflected owner).
+    /// Return image-relative entry offsets, keyed by member. Do not return exec or implementation entries.
+    /// # Safety
+    /// Called on the game thread after reflection is ready. `image` describes the main executable
+    /// loaded at `module_base`; the image's preferred base may differ.
+    unsafe fn rpc_sender_offsets(
+        &self,
+        _image: &patternsleuth::image::Image<'_>,
+        _module_base: usize,
+        _members: &std::collections::BTreeMap<&'static str, &'static str>,
+    ) -> Result<rpc::RpcSenderOffsets, String> {
+        Err("Reflection adapter does not provide RPC senders".into())
+    }
+
     /// Read a verified primary-vtable slot from the reflected class default object.
     /// # Safety
     /// `slot` must be an aligned, in-bounds byte offset for this concrete class.
     unsafe fn default_object_slot(&self, _owner: &str, _slot: usize) -> Result<usize, String> {
-        Err("No default object receiver adapter".into())
+        Err("No adapter for reading the class default object’s vtable".into())
     }
 
     /// Return metadata and parameter layout from the same reflected UFunction.
@@ -59,108 +87,27 @@ pub unsafe trait Reflection {
     }
 }
 
-/// Verified executable addresses and the host's FFrame layout.
-#[derive(Clone, Copy, Debug)]
-
-pub struct ExecEnvironment {
-    pub module_base: usize,
-    /// Native entries, never binding wrappers or detour trampolines.
-    pub frame_step: usize,
-    pub frame_step_explicit: usize,
-    pub frame_code_offset: usize,
-}
-
-/// Game-thread reflection adapter and executable environment.
-pub struct KismetContext {
-    reflection: Box<dyn Reflection>,
-    dummy_dispatch: Option<DummyDispatch>,
-    environment: ExecEnvironment,
-    observation_thread: u32,
-    _game_thread: std::marker::PhantomData<std::rc::Rc<()>>,
-}
-
-impl KismetContext {
-    /// # Safety
-    /// Construct and use on the game thread once reflection is ready.
-    /// Native callers must remain quiescent until bindings and hooks are published.
-    /// The environment must describe the adapter's module and verified frame-step entries.
-    pub unsafe fn new(reflection: impl Reflection + 'static, environment: ExecEnvironment) -> Self {
-        Self {
-            reflection: Box::new(reflection),
-            dummy_dispatch: None,
-            environment,
-            observation_thread: exec_binding::current_thread_id(),
-            _game_thread: std::marker::PhantomData,
-        }
-    }
-
-    /// Supply a game-thread frame adapter for verified void dummy exec entries.
-    /// # Safety
-    /// On false the adapter must leave the frame unchanged. On true it must
-    /// consume and finish it exactly once and release all owned argument slots.
-    pub unsafe fn with_dummy_dispatch(mut self, dispatch: DummyDispatch) -> Self {
-        self.dummy_dispatch = Some(dispatch);
-        self
-    }
-
-    unsafe fn resolve_native(&self, owner: &str, member: &str) -> Result<NonZeroUsize, String> {
-        let function = unsafe { self.reflection.find_function(owner, member) }?;
-
-        let arguments = function
-            .arguments()
-            .map_err(|error| format!("{owner}::{member}: {error}"))?;
-
-        let target = unsafe { decode_native(function.exec_thunk, arguments, self.environment) }?;
-
-        unchained_log4rs::sinfo!(
-            "Reflected {}::{}: thunk {:#x}, native {:#x}",
-            owner,
-            member,
-            function.exec_thunk,
-            target
-        );
-
-        NonZeroUsize::new(target).ok_or_else(|| "Reflected native address is null".into())
+impl LiveThunkAddress {
+    fn nonzero(self) -> Result<NonZeroUsize, String> {
+        NonZeroUsize::new(self.0).ok_or_else(|| "Reflected exec thunk is null".into())
     }
 }
 
 impl FunctionMetadata {
+    fn returns_value(&self) -> bool {
+        self.return_value_offset != u16::MAX
+    }
+
     fn arguments(&self) -> Result<u8, String> {
         if !self.is_native {
-            return Err("Reflected function is not native".into());
+            return Err("Reflected function is not native. Remove its native binding; use ProcessEvent to invoke its UFunction.".into());
         }
 
-        if self.exec_thunk == 0 {
-            return Err("Reflected exec thunk is null".into());
-        }
+        self.exec_thunk.nonzero()?;
 
         self.num_parms
-            .checked_sub(u8::from(self.return_value_offset != u16::MAX))
+            .checked_sub(u8::from(self.returns_value()))
             .ok_or_else(|| "Invalid reflected parameter count".into())
-    }
-}
-
-unsafe fn decode_native(thunk: usize, arguments: u8, environment: ExecEnvironment) -> Result<usize, String> {
-    if environment.module_base == 0 || environment.frame_step == 0 || environment.frame_step_explicit == 0 {
-        return Err("Kismet executable environment contains a null address".into());
-    }
-
-    let parameters = if arguments == 0 {
-        ExecThunkParameters::NoArguments {
-            frame_code_offset: environment.frame_code_offset,
-        }
-    } else {
-        ExecThunkParameters::Stepped
-    };
-
-    unsafe {
-        native_body(
-            thunk,
-            environment.module_base,
-            environment.frame_step,
-            environment.frame_step_explicit,
-            parameters,
-        )
     }
 }
 
@@ -168,36 +115,127 @@ pub struct KismetReflectionResolver<S = ()> {
     marker: std::marker::PhantomData<S>,
     pub owner: &'static str,
     pub member: &'static str,
-    exec: bool,
-    slot: Option<usize>,
+    target: BindingTarget,
+    signature: Option<MethodSignature>,
     address: OnceLock<NonZeroUsize>,
     lock: Mutex<()>,
 }
 
+struct MethodSignature {
+    is_static: bool,
+    arity: RangeInclusive<usize>,
+    returns_value: bool,
+    rpc_validation: Option<bool>,
+}
+
+#[derive(Clone, Copy)]
+enum BindingTarget {
+    Native,
+    Instance,
+    Exec,
+    Sender,
+    Discover(VirtualMethod),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VirtualMethod {
+    Implementation,
+    Validator,
+}
+
 impl<S> KismetReflectionResolver<S> {
+    fn validate(&self, function: &FunctionMetadata) -> Result<u8, String> {
+        let arguments = function.arguments()?;
+        let signature = self.signature.as_ref();
+        let requires_instance = matches!(self.target, BindingTarget::Instance | BindingTarget::Discover(_))
+            || signature.is_some_and(|sig| !sig.is_static);
+        if function.is_static && requires_instance {
+            return Err("Static native method. Remove the self parameter and any #[rpc] attribute.".into());
+        }
+        let Some(sig) = signature else { return Ok(arguments) };
+        if sig.is_static && !function.is_static {
+            return Err("Instance method. Add a self receiver to the declaration.".into());
+        }
+        match (sig.returns_value, function.returns_value()) {
+            (true, false) => return Err("UFunction returns void. Remove the declared return type.".into()),
+            (false, true) => return Err("UFunction returns a value. Declare its native return type.".into()),
+            _ => {}
+        }
+        if !sig.arity.contains(&usize::from(arguments)) {
+            return Err(format!(
+                "Declaration has {} arguments; UFunction has {arguments}. Correct the native parameter list.",
+                sig.arity.end()
+            ));
+        }
+        match (sig.rpc_validation, function.network) {
+            (Some(_), NetworkRole::Local) => Err("Native instance method, not a network RPC. Remove #[rpc].".into()),
+            (Some(_), NetworkRole::InvalidDirection) => Err("Expected exactly one RPC direction. Use #[runtime_bindings] and #[bind_resolved_func] with a resolver for this function.".into()),
+            (Some(false), NetworkRole::Rpc { with_validation: true }) => Err("RPC requires #[rpc(with_validation = true)].".into()),
+            (Some(true), NetworkRole::Rpc { with_validation: false }) => Err("RPC has no validator. Use #[rpc].".into()),
+            (None, _) | (Some(_), NetworkRole::Rpc { .. }) => Ok(arguments),
+        }
+    }
     pub const fn new(owner: &'static str, member: &'static str) -> Self {
+        Self::for_target(owner, member, BindingTarget::Native)
+    }
+
+    const fn for_target(owner: &'static str, member: &'static str, target: BindingTarget) -> Self {
         Self {
             marker: std::marker::PhantomData,
             owner,
             member,
-            exec: false,
-            slot: None,
+            target,
+            signature: None,
             address: OnceLock::new(),
             lock: Mutex::new(()),
         }
     }
+    /// Resolve the instance method's direct call or verified primary-vtable dispatch.
+    pub const fn instance(owner: &'static str, member: &'static str) -> Self {
+        Self::for_target(owner, member, BindingTarget::Instance)
+    }
     /// # Safety
-    /// The reflected thunk must dispatch on its context object's primary vtable
-    /// at this verified byte offset, with the declared native ABI.
-    pub const unsafe fn virtual_slot(owner: &'static str, member: &'static str, slot: usize) -> Self {
-        let mut resolver = Self::new(owner, member);
-        resolver.slot = Some(slot);
-        resolver
+    /// The declaration must match the native ABI of the reflected context-object method.
+    pub const unsafe fn discover_virtual(owner: &'static str, member: &'static str) -> Self {
+        Self::for_target(owner, member, BindingTarget::Discover(VirtualMethod::Implementation))
+    }
+    /// # Safety
+    /// The native ABI must match the validator of this RPC.
+    pub const unsafe fn rpc_validator(owner: &'static str, member: &'static str, arity: usize) -> Self {
+        Self::for_target(owner, member, BindingTarget::Discover(VirtualMethod::Validator)).with_rpc(arity, true)
+    }
+    pub const fn with_signature(mut self, is_static: bool, arity: RangeInclusive<usize>, returns_value: bool) -> Self {
+        assert!(self.signature.is_none(), "binding signature already specified");
+        self.signature = Some(MethodSignature {
+            is_static,
+            arity,
+            returns_value,
+            rpc_validation: None,
+        });
+        self
+    }
+    pub const fn with_rpc(mut self, arity: usize, with_validation: bool) -> Self {
+        assert!(self.signature.is_none(), "binding signature already specified");
+        self.signature = Some(MethodSignature {
+            is_static: false,
+            arity: arity..=arity,
+            returns_value: false,
+            rpc_validation: Some(with_validation),
+        });
+        self
+    }
+    /// # Safety
+    /// The declared native ABI must match this RPC sender.
+    pub const unsafe fn rpc_sender(
+        owner: &'static str,
+        member: &'static str,
+        arity: usize,
+        has_validator: bool,
+    ) -> Self {
+        Self::for_target(owner, member, BindingTarget::Sender).with_rpc(arity, has_validator)
     }
     pub const fn exec(owner: &'static str, member: &'static str) -> Self {
-        let mut resolver = Self::new(owner, member);
-        resolver.exec = true;
-        resolver
+        Self::for_target(owner, member, BindingTarget::Exec)
     }
 }
 
@@ -212,26 +250,29 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
             return Ok(*address);
         }
 
-        let address = if let Some(slot) = self.slot {
-            let function = unsafe { context.reflection.find_function(self.owner, self.member)? };
-            function.arguments()?;
-            let target = unsafe { context.reflection.default_object_slot(self.owner, slot)? };
-            unsafe { exec_thunk::verify_virtual(function.exec_thunk, target, slot, context.environment)? };
+        let function = unsafe { context.prepare(self)? };
+        let thunk = function.metadata.exec_thunk;
+        let target = match self.target {
+            BindingTarget::Exec => thunk.0,
+            BindingTarget::Sender => unsafe { context.find_rpc_sender_address(self.member)? },
+            BindingTarget::Native => unsafe { function.body(context.environment)? }.direct()?,
+            BindingTarget::Instance => unsafe { context.instance_address(self.owner, function)? },
+            BindingTarget::Discover(method) => {
+                let slots = context.receiver(thunk)?.slots;
+                let has_validator = self.signature.as_ref().and_then(|sig| sig.rpc_validation) == Some(true);
+                unsafe { context.virtual_method_address(self.owner, slots, method, has_validator)? }
+            }
+        };
+        if !matches!(self.target, BindingTarget::Exec) {
             unchained_log4rs::sinfo!(
                 "Reflected {}::{}: thunk {:#x}, native {:#x}",
                 self.owner,
                 self.member,
-                function.exec_thunk,
+                thunk.0,
                 target
             );
-            NonZeroUsize::new(target).ok_or("Null virtual target")?
-        } else if self.exec {
-            let function = unsafe { context.reflection.find_function(self.owner, self.member)? };
-            function.arguments()?;
-            NonZeroUsize::new(function.exec_thunk).ok_or("Null exec thunk")?
-        } else {
-            unsafe { context.resolve_native(self.owner, self.member)? }
-        };
+        }
+        let address = NonZeroUsize::new(target).ok_or("Null reflected target")?;
 
         self.address
             .set(address)
@@ -243,19 +284,23 @@ impl<S: unchained_macros_core::Selector> unchained_macros_core::AddressResolver 
 
 mod exec_thunk;
 
-pub use exec_thunk::{native_body, ExecThunkParameters};
+pub use exec_thunk::{ExecEnvironment, ExecThunkParameters};
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
-    use std::{cell::Cell, rc::Rc};
+    use std::cell::RefCell;
     use unchained_macros_core::AddressResolver;
+
+    type Resolver = KismetReflectionResolver<()>;
+    const CLASS: &str = "/Script/Fixture.Native";
 
     fn function(num_parms: u8, return_value_offset: u16) -> FunctionMetadata {
         FunctionMetadata {
             is_native: true,
-            exec_thunk: 1,
+            is_static: true,
+            network: crate::NetworkRole::Local,
+            exec_thunk: LiveThunkAddress(1),
             num_parms,
             return_value_offset,
         }
@@ -269,116 +314,113 @@ mod tests {
         assert_eq!(function(num_parms, return_offset).arguments().unwrap(), arguments);
     }
 
-    #[test]
-    fn invalid_function_metadata_is_rejected() {
-        let mut info = function(1, 0);
-
-        info.is_native = false;
-
-        assert!(info.arguments().unwrap_err().contains("not native"));
-
-        info.is_native = true;
-
-        info.exec_thunk = 0;
-
-        assert!(info.arguments().unwrap_err().contains("null"));
-
-        info.exec_thunk = 1;
-
-        info.num_parms = 0;
-
-        assert!(info.arguments().unwrap_err().contains("parameter count"));
+    #[test_case::test_case(FunctionMetadata { is_native: false, ..function(1, 0) }, "not native"; "non-native function")]
+    #[test_case::test_case(FunctionMetadata { exec_thunk: LiveThunkAddress(0), ..function(1, 0) }, "null"; "missing exec thunk")]
+    #[test_case::test_case(function(0, 0), "parameter count"; "return without a parameter")]
+    fn invalid_function_metadata_is_rejected(info: FunctionMetadata, diagnostic: &str) {
+        assert!(info.arguments().unwrap_err().contains(diagnostic));
     }
 
-    struct MetadataReflection {
-        reads: Rc<Cell<usize>>,
-        ready: Rc<Cell<bool>>,
+    #[test_case::test_case(false, 0, false, "Remove the self parameter"; "receiver mismatch")]
+    #[test_case::test_case(true, 0, true, "Remove the declared return type"; "return mismatch")]
+    #[test_case::test_case(true, 1, false, "Correct the native parameter list"; "argument count mismatch")]
+    fn ordinary_signature_reports_the_correction(is_static: bool, arity: usize, returns_value: bool, fix: &str) {
+        let binding = Resolver::new(CLASS, "Call").with_signature(is_static, arity..=arity, returns_value);
+        assert!(binding.validate(&function(0, u16::MAX)).unwrap_err().contains(fix));
     }
 
-    // SAFETY: Only copied invalid metadata is returned; tests reject it before decoding.
-    unsafe impl Reflection for MetadataReflection {
-        unsafe fn find_function(&self, owner: &str, member: &str) -> Result<FunctionMetadata, String> {
-            assert_eq!((owner, member), ("/Script/Fixture.Native", "Call"));
+    #[test_case::test_case(Resolver::instance(CLASS, "Call"); "automatic dispatch")]
+    #[test_case::test_case(unsafe { Resolver::discover_virtual(CLASS, "Call") }; "virtual dispatch")]
+    fn static_signature_cannot_override_instance_dispatch(binding: Resolver) {
+        let binding = binding.with_signature(true, 0..=0, false);
+        assert!(binding
+            .validate(&function(0, u16::MAX))
+            .unwrap_err()
+            .contains("Static native method"));
+    }
 
-            self.reads.set(self.reads.get() + 1);
-
-            if !self.ready.get() {
-                return Err("class not loaded".into());
+    // Each reflection lookup consumes one response; unexpected lookups fail the test.
+    fn reflection_context(responses: Vec<Result<FunctionMetadata, String>>) -> KismetContext {
+        struct Fixture(RefCell<std::vec::IntoIter<Result<FunctionMetadata, String>>>);
+        unsafe impl Reflection for Fixture {
+            unsafe fn find_function(&self, owner: &str, member: &str) -> Result<FunctionMetadata, String> {
+                assert_eq!((owner, member), (CLASS, "Call"));
+                self.0.borrow_mut().next().expect("unexpected reflection lookup")
             }
-
-            Ok(FunctionMetadata {
-                exec_thunk: 0,
-                ..function(1, 0)
-            })
         }
+        unsafe {
+            KismetContext::new(
+                Fixture(RefCell::new(responses.into_iter())),
+                ExecEnvironment {
+                    module_base: 0,
+                    frame_step: 0,
+                    frame_step_explicit: 0,
+                    frame_code_offset: 0,
+                },
+            )
+        }
+    }
+
+    #[test_case::test_case(Resolver::exec(CLASS, "Call").with_rpc(3, true); "exec")]
+    #[test_case::test_case(unsafe { Resolver::rpc_sender(CLASS, "Call", 3, true) }; "sender")]
+    #[test_case::test_case(unsafe { Resolver::discover_virtual(CLASS, "Call") }.with_rpc(3, true); "implementation")]
+    #[test_case::test_case(unsafe { Resolver::rpc_validator(CLASS, "Call", 3) }; "validator")]
+    fn rpc_metadata_is_checked_before_resolving_any_target(binding: Resolver) {
+        let metadata = FunctionMetadata {
+            network: NetworkRole::Rpc { with_validation: true },
+            is_static: false,
+            ..function(2, u16::MAX)
+        };
+        let context = reflection_context(vec![Ok(metadata)]);
+        assert!(unsafe { binding.resolve(&context) }
+            .unwrap_err()
+            .contains("3 arguments"));
     }
 
     #[test]
     fn failed_lookup_and_metadata_validation_remain_retryable() {
-        let reads = Rc::new(Cell::new(0));
-
-        let ready = Rc::new(Cell::new(false));
-
-        // An unusable environment ensures metadata errors never reach native decoding.
-        let context = KismetContext {
-            dummy_dispatch: None,
-            reflection: Box::new(MetadataReflection {
-                reads: reads.clone(),
-                ready: ready.clone(),
-            }),
-
-            environment: ExecEnvironment {
-                module_base: 0,
-                frame_step: 0,
-                frame_step_explicit: 0,
-                frame_code_offset: 0,
-            },
-
-            observation_thread: exec_binding::current_thread_id(),
-            _game_thread: std::marker::PhantomData,
-        };
-
-        let resolver = KismetReflectionResolver::<()>::new("/Script/Fixture.Native", "Call");
-
-        for expected in ["class not loaded", "class not loaded", "null", "null"] {
-            if reads.get() == 2 {
-                ready.set(true);
-            }
-
-            assert!(unsafe { resolver.resolve(&context) }.unwrap_err().contains(expected));
-
-            assert!(resolver.address.get().is_none());
+        unsafe extern "system" fn fixture_exec(
+            _: *mut std::ffi::c_void,
+            _: *mut std::ffi::c_void,
+            _: *mut std::ffi::c_void,
+        ) {
         }
-
-        assert_eq!(reads.get(), 4);
+        let entry = fixture_exec as *const () as usize;
+        let context = reflection_context(vec![
+            Err("class not loaded".into()),
+            Ok(FunctionMetadata {
+                exec_thunk: LiveThunkAddress(0),
+                ..function(1, 0)
+            }),
+            Ok(FunctionMetadata {
+                exec_thunk: LiveThunkAddress(entry),
+                ..function(1, 0)
+            }),
+        ]);
+        let resolver = Resolver::exec(CLASS, "Call");
+        for expected in ["class not loaded", "null"] {
+            assert!(unsafe { resolver.resolve(&context) }.unwrap_err().contains(expected));
+        }
+        assert_eq!(unsafe { resolver.resolve(&context) }.unwrap().get(), entry);
+        assert_eq!(unsafe { resolver.resolve(&context) }.unwrap().get(), entry);
     }
 
-    #[test]
-    fn null_environment_addresses_fail_before_native_access() {
+    #[test_case::test_case(0, 2, 3; "module base")]
+    #[test_case::test_case(1, 0, 3; "frame step")]
+    #[test_case::test_case(1, 2, 0; "explicit frame step")]
+    fn null_environment_addresses_fail_before_native_access(
+        module_base: usize,
+        frame_step: usize,
+        frame_step_explicit: usize,
+    ) {
         let environment = ExecEnvironment {
-            module_base: 1,
-            frame_step: 2,
-            frame_step_explicit: 3,
+            module_base,
+            frame_step,
+            frame_step_explicit,
             frame_code_offset: 0,
         };
-
-        for environment in [
-            ExecEnvironment {
-                module_base: 0,
-                ..environment
-            },
-            ExecEnvironment {
-                frame_step: 0,
-                ..environment
-            },
-            ExecEnvironment {
-                frame_step_explicit: 0,
-                ..environment
-            },
-        ] {
-            assert!(unsafe { decode_native(1, 0, environment) }
-                .unwrap_err()
-                .contains("null address"));
-        }
+        assert!(unsafe { environment.resolve_body_call(function(0, u16::MAX), 0) }
+            .unwrap_err()
+            .contains("null address"));
     }
 }

@@ -1,12 +1,9 @@
-use crate::unchained::events::broadcast_message::discord::DiscordBroadcastSubscriber;
-use crate::unchained::events::bus::EventPublisher;
+use crate::unchained::events::broadcast_message::discord::DiscordChat;
 use crate::unchained::events::models::{
-    ActorIdentity, ActorPermissions, ChatSource, ChatType, CommandActor, CommandRequest,
-    CommandSource, GameChatMessage, GameEvent, PermissionFlags,
+    ActorIdentity, ChatSource, CommandActor, CommandSource, GameChatMessage, GameEvent,
 };
 use crate::unchained::features::events::EVENT_SYSTEM;
 use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
-use crate::unchained::modules::chat::DiscordChatSink;
 use crate::unchained::modules::discord::admin_alert::AdminAlertModule;
 use crate::unchained::modules::discord::dashboard::DashboardSubscriber;
 use crate::unchained::modules::discord::event_log::EventLogSubscriber;
@@ -15,25 +12,26 @@ use serenity::all::{ChannelId, Context, GatewayIntents, Message, RoleId};
 use serenity::client::ClientBuilder;
 use serenity::client::EventHandler as DiscordHandler;
 use serenity::http::{HttpBuilder, RatelimitInfo};
-use std::sync::OnceLock;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 pub mod outbound;
 mod diagnostics;
-use outbound::DiscordOutbox;
 
 fn http_client(timeout: Duration) -> discord_http::Result<discord_http::Client> {
     discord_http::Client::builder()
         .use_native_tls()
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout)
-        .retry(diagnostics::response_policy(diagnostics::log_http))
+        .retry(diagnostics::response_policy("discord.com", diagnostics::log_http))
         .build()
 }
 
+#[derive(Default)]
 pub struct DiscordConfig {
     pub bot_token: String,
-    pub admin_role_id: Option<u64>,
+    pub moderator_mention_role_id: Option<u64>,
+    pub role_map: Vec<(std::num::NonZeroU64, String)>,
     pub dashboard_channel_id: Option<ChannelId>,
     pub general_chat_channel_id: Option<ChannelId>,
     pub admin_notification_channel_id: Option<ChannelId>,
@@ -41,151 +39,109 @@ pub struct DiscordConfig {
     pub mention_on_admin: bool,
 }
 
-pub type SharedDiscordConfig = &'static DiscordConfig;
+impl DiscordConfig {
+    fn actor(&self, user_id: u64, channel_id: u64, username: String, user_roles: &[RoleId]) -> CommandActor {
+        let roles = self.role_map.iter()
+            .filter(|(id, _)| user_roles.contains(&RoleId::new(id.get())))
+            .map(|(_, role)| role.clone())
+            .collect();
+        CommandActor {
+            display_name: username,
+            identity: ActorIdentity::DiscordUser { user_id, channel_id, roles },
+        }
+    }
 
-static DISCORD_CONFIG: OnceLock<DiscordConfig> = OnceLock::new();
-
-fn store_config(
-    storage: &OnceLock<DiscordConfig>,
-    config: DiscordConfig,
-) -> Result<&DiscordConfig, &DiscordConfig> {
-    let installed = storage.set(config).is_ok();
-    let config = storage
-        .get()
-        .expect("Discord configuration was initialized");
-    if installed {
-        Ok(config)
-    } else {
-        Err(config)
+    fn admin_mention(&self) -> Option<RoleId> {
+        if !self.mention_on_admin {
+            return None;
+        }
+        let Some(id) = self.moderator_mention_role_id.filter(|id| *id != 0) else {
+            swarn!("Cannot mention moderators: set --discord-moderator-mention-role-id.");
+            return None;
+        };
+        Some(RoleId::new(id))
     }
 }
 
-pub struct Discord {
-    config: SharedDiscordConfig,
-    event_publisher: EventPublisher<GameEvent>,
-}
-
-pub fn initialize_discord_system(config: DiscordConfig) -> SharedDiscordConfig {
-    let shared_config = match store_config(&DISCORD_CONFIG, config) {
-        Ok(config) => config,
-        Err(config) => {
-            swarn!("Discord is already initialized; keeping the original configuration.");
-            return config;
-        }
-    };
-    let event_publisher = EVENT_SYSTEM.game_event_publisher.clone();
-
-    TOKIO_RUNTIME.spawn(async move {
-        let intents = GatewayIntents::non_privileged() | GatewayIntents::MESSAGE_CONTENT;
-        // Bound network requests, not Serenity's rate-limit sleeps. Cancelling a
-        // rate-limit wait and retrying could bypass Discord's required backoff.
-        let http_client = match http_client(Duration::from_secs(30)) {
-            Ok(client) => client,
-            Err(error) => {
-                swarn!("Failed to create Discord HTTP client: {}", error);
-                return;
-            }
-        };
-        let http = HttpBuilder::new(&shared_config.bot_token)
-            .client(http_client)
-            .build();
-        let mut client = match ClientBuilder::new_with_http(http, intents)
-            .event_handler(Discord {
-                config: shared_config,
-                event_publisher,
-            })
-            .await
-        {
-            Ok(c) => c,
-            Err(e) => {
-                swarn!("Failed to create Discord client: {}", e);
-                return;
-            }
-        };
-
-        let outbox = DiscordOutbox::new(client.http.clone(), shared_config);
-        register_discord_subscribers(shared_config, outbox.clone()).await;
-
-        if shared_config.general_chat_channel_id.is_some() {
-            add_discord_chat_sink(shared_config, outbox).await;
-        }
-
-        if let Err(e) = client.start().await {
-            swarn!("Discord bot error: {}", e);
-        }
+pub fn initialize_discord_system(config: DiscordConfig) {
+    static START: Once = Once::new();
+    START.call_once(|| {
+        TOKIO_RUNTIME.spawn(run(Arc::new(config)));
     });
-
-    shared_config
 }
 
-async fn register_discord_subscribers(config: SharedDiscordConfig, outbox: DiscordOutbox) {
-    let broadcast_message_bus = &EVENT_SYSTEM.message_broadcast_event_bus;
+async fn run(config: Arc<DiscordConfig>) {
+    let intents = GatewayIntents::non_privileged() | GatewayIntents::MESSAGE_CONTENT;
+    // Bound network requests, not Serenity's rate-limit sleeps. Cancelling a
+    // rate-limit wait and retrying could bypass Discord's required backoff.
+    let http_client = match http_client(Duration::from_secs(30)) {
+        Ok(client) => client,
+        Err(error) => return swarn!("Failed to create Discord HTTP client: {error}"),
+    };
+    let http = HttpBuilder::new(&config.bot_token)
+        .client(http_client)
+        .build();
+    let mut client = match ClientBuilder::new_with_http(http, intents)
+        .event_handler_arc(config.clone())
+        .await
+    {
+        Ok(client) => client,
+        Err(error) => return swarn!("Failed to create Discord client: {error}"),
+    };
 
-    if config.general_chat_channel_id.is_some() {
-        let discord_subscriber = DiscordBroadcastSubscriber::new(outbox.clone(), config);
-        let _ = broadcast_message_bus
-            .subscribe(Box::new(discord_subscriber))
-            .await;
+    register_discord_subscribers(&config, client.http.clone()).await;
+
+    if let Err(e) = client.start().await {
+        swarn!("Discord bot error: {}", e);
+    }
+}
+
+async fn register_discord_subscribers(config: &DiscordConfig, http: Arc<serenity::all::Http>) {
+    let mut outbox = outbound::outboxes(http);
+    let game = &EVENT_SYSTEM.game_event_bus;
+    let messages = &EVENT_SYSTEM.message_broadcast_event_bus;
+    let mut replies = std::collections::BTreeMap::new();
+
+    if let Some(channel) = config.general_chat_channel_id {
+        let chat = DiscordChat(outbox(channel));
+        replies.insert(channel.get(), chat.clone());
+        game.subscribe(chat.clone()).await;
+        messages.subscribe(chat).await;
     } else {
-        swarn!("Discord chat relay subscriber not registered because general chat channel is not configured. Discord based chat commands will also be disabled.");
+        swarn!("Discord chat relay disabled: no general chat channel configured.");
     }
 
-    // Admin Alert Module
-    if config.admin_notification_channel_id.is_some() {
-        let admin_alert_module =
-            AdminAlertModule::new(outbox.clone(), config, &EVENT_SYSTEM.game_event_publisher);
-        let _ = EVENT_SYSTEM
-            .game_event_bus
-            .subscribe(Box::new(admin_alert_module.clone()))
-            .await;
-
-        EVENT_SYSTEM
-            .command_subscriber
-            .lock()
-            .await
-            .register(admin_alert_module);
+    if let Some(channel) = config.admin_notification_channel_id {
+        let outbox = outbox(channel);
+        replies.insert(channel.get(), DiscordChat(outbox.clone()));
+        let alerts = AdminAlertModule {
+            outbox,
+            mention: config.admin_mention(),
+            events: EVENT_SYSTEM.game_event_publisher.clone(),
+        };
+        if game.subscribe(alerts.clone()).await {
+            EVENT_SYSTEM.command_subscriber.register(alerts);
+        }
     } else {
         swarn!("Discord admin alert subscriber not registered because admin notification channel is not configured.");
     }
+    EVENT_SYSTEM.command_subscriber.set_discord_channels(replies);
 
-    // Dashboard Subscriber
-    if config.dashboard_channel_id.is_some() {
-        let dashboard_subscriber = DashboardSubscriber::new(outbox.clone(), config);
-        let _ = EVENT_SYSTEM
-            .game_event_bus
-            .subscribe(Box::new(dashboard_subscriber))
-            .await;
+    if let Some(channel) = config.dashboard_channel_id {
+        game.subscribe(DashboardSubscriber::new(outbox(channel))).await;
     } else {
         swarn!("Discord dashboard subscriber not registered because dashboard channel is not configured.");
     }
 
-    if config.event_log_channel_id.is_some() {
-        let event_log_subscriber = EventLogSubscriber::new(outbox.clone(), config);
-        let _ = EVENT_SYSTEM
-            .game_event_bus
-            .subscribe(Box::new(event_log_subscriber))
-            .await;
+    if let Some(channel) = config.event_log_channel_id {
+        game.subscribe(EventLogSubscriber(outbox(channel))).await;
     } else {
         swarn!("Discord event log subscriber not registered because event log channel is not configured.");
     }
-
-    // Register Discord Connection with Command Subscriber
-    EVENT_SYSTEM
-        .command_subscriber
-        .lock()
-        .await
-        .set_discord_connection(config, outbox);
-}
-
-async fn add_discord_chat_sink(discord_config: SharedDiscordConfig, outbox: DiscordOutbox) {
-    EVENT_SYSTEM
-        .chat_relay_subscriber
-        .add_sink(Box::new(DiscordChatSink::new(discord_config, outbox)))
-        .await;
 }
 
 #[async_trait::async_trait]
-impl DiscordHandler for Discord {
+impl DiscordHandler for DiscordConfig {
     async fn ratelimit(&self, info: RatelimitInfo) {
         // Do not log request paths, headers, tokens, or message contents.
         swarn!(
@@ -201,72 +157,42 @@ impl DiscordHandler for Discord {
     }
 
     async fn message(&self, _ctx: Context, msg: Message) {
-        if msg.author.bot {
+        if msg.author.bot || EVENT_SYSTEM.command_subscriber.discord_channel(msg.channel_id.get()).is_none() {
             return;
         }
 
-        let config = self.config;
-
-        let is_known_channel = config.general_chat_channel_id == Some(msg.channel_id)
-            || config.admin_notification_channel_id == Some(msg.channel_id);
-
-        if !is_known_channel {
+        let event = if let Some(content) = msg.content.strip_prefix('!') {
+            let Some(command) = parse_command(content) else { return };
+            let user_roles = msg.member.as_ref().map_or(&[][..], |m| &m.roles);
+            let actor = self.actor(msg.author.id.get(), msg.channel_id.get(), msg.author.name, user_roles);
+            GameEvent::CommandRequestEvent(command.into_request(actor, CommandSource::Discord))
+        } else if self.general_chat_channel_id == Some(msg.channel_id) {
+            GameEvent::GameChatMessageEvent(GameChatMessage {
+                chat_source: ChatSource::Discord,
+                sender: msg.author.name,
+                message: msg.content,
+            })
+        } else {
             return;
-        }
-
-        if msg.content.starts_with('!') {
-            let content = &msg.content[1..];
-            let Some((name, args, raw_args)) = parse_command(content) else {
-                return;
-            };
-
-            let roles = msg
-                .member
-                .as_ref()
-                .map(|m| m.roles.as_slice())
-                .unwrap_or_default();
-            let is_admin = config
-                .admin_role_id
-                .map(|id| roles.contains(&RoleId::new(id)))
-                .unwrap_or(false);
-            let identity_display_name = msg.author.display_name().to_string();
-            let actor = CommandActor {
-                display_name: msg.author.name,
-                identity: ActorIdentity::DiscordUser {
-                    user_id: msg.author.id,
-                    display_name: identity_display_name,
-                },
-                permissions: ActorPermissions {
-                    flags: if is_admin {
-                        PermissionFlags::ADMIN | PermissionFlags::MODERATOR | PermissionFlags::USER
-                    } else {
-                        PermissionFlags::USER
-                    },
-                },
-            };
-
-            self.event_publisher
-                .publish(GameEvent::CommandRequestEvent(CommandRequest {
-                    name,
-                    args,
-                    raw_args,
-                    actor,
-                    source: CommandSource::Discord,
-                }));
-        } else if config.general_chat_channel_id == Some(msg.channel_id) {
-            self.event_publisher
-                .publish(GameEvent::GameChatMessageEvent(GameChatMessage {
-                    chat_source: ChatSource::Discord(ChatType::Global),
-                    sender: msg.author.name,
-                    message: msg.content,
-                }));
-        }
+        };
+        EVENT_SYSTEM.game_event_publisher.publish(event);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_subscribers_in_the_same_channel_share_an_outbox() {
+        let http = HttpBuilder::new("unused").build();
+        let mut outbox = outbound::outboxes(Arc::new(http));
+        let chat = outbox(ChannelId::new(1));
+        let logs = outbox(ChannelId::new(2));
+        let alerts = outbox(ChannelId::new(1));
+        assert!(Arc::ptr_eq(&chat, &alerts));
+        assert!(!Arc::ptr_eq(&chat, &logs));
+    }
 
     #[tokio::test]
     async fn stalled_http_request_times_out_without_waiting_five_minutes() {
@@ -295,55 +221,23 @@ mod tests {
         let _ = server.await;
     }
 
-    fn config(token: &str) -> DiscordConfig {
-        DiscordConfig {
-            bot_token: token.into(),
-            admin_role_id: Some(7),
-            dashboard_channel_id: Some(ChannelId::new(10)),
-            general_chat_channel_id: Some(ChannelId::new(11)),
-            admin_notification_channel_id: Some(ChannelId::new(12)),
-            event_log_channel_id: Some(ChannelId::new(13)),
-            mention_on_admin: true,
-        }
-    }
-
-    #[test]
-    fn configuration_is_stored_once_and_shared_without_copying() {
-        let storage = OnceLock::new();
-        let original = store_config(&storage, config("original"))
-            .unwrap_or_else(|_| panic!("first initialization must succeed"));
-        assert!(std::ptr::eq(original, storage.get().unwrap()));
-
-        let existing = store_config(&storage, config("replacement"))
-            .err()
-            .expect("duplicate initialization must not start another client");
-        assert!(std::ptr::eq(original, existing));
-        assert_eq!(existing.bot_token, "original");
-    }
-
-    #[test]
-    fn concurrent_initialization_has_only_one_winner() {
-        let storage = OnceLock::new();
-        let barrier = std::sync::Barrier::new(4);
-        let winner = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..4)
-                .map(|index| {
-                    let storage = &storage;
-                    let barrier = &barrier;
-                    scope.spawn(move || {
-                        barrier.wait();
-                        let token = format!("client-{index}");
-                        store_config(storage, config(&token)).ok().map(|_| token)
-                    })
-                })
-                .collect();
-            let winners: Vec<_> = handles
-                .into_iter()
-                .filter_map(|handle| handle.join().unwrap())
-                .collect();
-            assert_eq!(winners.len(), 1);
-            winners.into_iter().next().unwrap()
-        });
-        assert_eq!(storage.get().unwrap().bot_token, winner);
+    #[test_case::test_case(&[7], &[]; "notification role grants nothing")]
+    #[test_case::test_case(&[8], &["admin"]; "admin does not imply moderator")]
+    #[test_case::test_case(&[8, 9], &["admin", "referee", "scorekeeper"]; "all matching mappings")]
+    #[test_case::test_case(&[], &[]; "no roles")]
+    fn discord_actor_roles(roles: &[u64], expected: &[&str]) {
+        use std::num::NonZeroU64;
+        let config = DiscordConfig {
+            moderator_mention_role_id: Some(7),
+            role_map: vec![
+                (NonZeroU64::new(8).unwrap(), "admin".into()),
+                (NonZeroU64::new(9).unwrap(), "referee".into()),
+                (NonZeroU64::new(9).unwrap(), "scorekeeper".into()),
+            ],
+            ..Default::default()
+        };
+        let roles = roles.iter().map(|id| RoleId::new(*id)).collect::<Vec<_>>();
+        let actor = config.actor(1, 2, "Player".into(), &roles);
+        assert!(matches!(actor.identity, ActorIdentity::DiscordUser { roles, .. } if roles == expected));
     }
 }

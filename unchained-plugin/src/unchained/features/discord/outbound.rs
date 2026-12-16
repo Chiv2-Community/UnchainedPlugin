@@ -1,13 +1,12 @@
 //! Nonblocking Discord publication. Each channel has one batching worker, with
 //! reserved capacity for interactive messages and a bounded FIFO event-log lane.
 //! Dashboard updates replace pending state rather than building a backlog.
-use super::{diagnostics, SharedDiscordConfig};
+use super::diagnostics;
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::modules::discord::event_log::{
     batch::{Batch, MAX_CHARACTERS},
     EventLogSubscriber,
 };
-use futures::FutureExt;
 use serenity::all::{ChannelId, CreateEmbed, CreateMessage, EditMessage, Http, MessageId};
 use serenity::http::Route;
 use std::collections::HashMap;
@@ -15,7 +14,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::task::{Id, JoinSet};
 use tokio::time::Instant;
 
 const MESSAGE_CAPACITY: usize = 64;
@@ -26,12 +25,8 @@ const SLOW_SEND: Duration = Duration::from_secs(10);
 const MESSAGE_BURST: usize = 4;
 const MAX_OUTSTANDING: usize = 64;
 
-#[derive(Clone)]
+/// One queue per channel, shared by all subscribers targeting that channel.
 pub struct DiscordOutbox {
-    channels: Arc<HashMap<ChannelId, ChannelSender>>,
-}
-
-struct ChannelSender {
     messages: mpsc::Sender<Queued<CreateMessage>>,
     events: mpsc::Sender<Queued<GameEvent>>,
     dashboard: watch::Sender<Option<CreateEmbed>>,
@@ -65,17 +60,17 @@ enum Delivery {
     Dashboard(Option<MessageId>, CreateEmbed),
 }
 
-fn channel() -> (ChannelSender, ChannelReceiver) {
+fn channel() -> (Arc<DiscordOutbox>, ChannelReceiver) {
     let (messages, message_rx) = mpsc::channel(MESSAGE_CAPACITY);
     let (events, event_rx) = mpsc::channel(EVENT_CAPACITY);
     let (dashboard, dashboard_rx) = watch::channel(None);
     (
-        ChannelSender {
+        Arc::new(DiscordOutbox {
             messages,
             events,
             dashboard,
             drops: Mutex::new((0, Instant::now() - Duration::from_secs(5))),
-        },
+        }),
         ChannelReceiver {
             worker: diagnostics::next_send(),
             messages: message_rx,
@@ -85,67 +80,41 @@ fn channel() -> (ChannelSender, ChannelReceiver) {
     )
 }
 
-impl DiscordOutbox {
-    pub fn new(http: Arc<Http>, config: SharedDiscordConfig) -> Self {
-        let mut channels = HashMap::new();
-        for id in [
-            config.general_chat_channel_id,
-            config.admin_notification_channel_id,
-            config.dashboard_channel_id,
-            config.event_log_channel_id,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            channels.entry(id).or_insert_with(|| {
-                let (sender, receiver) = channel();
-                sdebug!(
-                    "Discord worker configured: worker={} channel={}",
-                    receiver.worker,
-                    id
-                );
+pub(super) fn outboxes(http: Arc<Http>) -> impl FnMut(ChannelId) -> Arc<DiscordOutbox> {
+    let mut channels = HashMap::new();
+    move |id| {
+        channels.entry(id).or_insert_with(|| {
+            let (sender, receiver) = channel();
+            sdebug!("Discord worker configured: worker={} channel={}", receiver.worker, id);
+            let http = http.clone();
+            tokio::spawn(run(receiver, move |delivery| {
                 let http = http.clone();
-                let handle = tokio::runtime::Handle::try_current().unwrap_or_else(|_| {
-                    crate::unchained::features::tokio_runtime::TOKIO_RUNTIME.handle().clone()
-                });
-                handle.spawn(run(receiver, move |delivery| {
-                    let http = http.clone();
-                    async move { deliver(&http, id, delivery).await }
-                }));
-                sender
-            });
-        }
-        Self {
-            channels: Arc::new(channels),
-        }
-    }
-
-    /// Full queues drop new publications; never wait for HTTP or queue capacity.
-    pub fn send(&self, id: Option<ChannelId>, message: CreateMessage) {
-        if let Some(sender) = id.and_then(|id| self.channels.get(&id)) {
-            if sender.messages.try_send(Queued::new(message)).is_err() {
-                sender.dropped("messages");
-            }
-        }
-    }
-
-    pub fn log(&self, id: Option<ChannelId>, event: &GameEvent) {
-        if let Some(sender) = id.and_then(|id| self.channels.get(&id)) {
-            match sender.events.try_reserve() {
-                Ok(permit) => permit.send(Queued::new(event.clone())),
-                Err(_) => sender.dropped("events"),
-            }
-        }
-    }
-
-    pub fn dashboard(&self, id: Option<ChannelId>, embed: CreateEmbed) {
-        if let Some(sender) = id.and_then(|id| self.channels.get(&id)) {
-            sender.dashboard.send_replace(Some(embed));
-        }
+                async move { deliver(&http, id, delivery).await }
+            }));
+            sender
+        }).clone()
     }
 }
 
-impl ChannelSender {
+impl DiscordOutbox {
+    /// Full queues drop new publications; never wait for HTTP or queue capacity.
+    pub fn send(&self, message: CreateMessage) {
+        if self.messages.try_send(Queued::new(message)).is_err() {
+            self.dropped("messages");
+        }
+    }
+
+    pub fn log(&self, event: &GameEvent) {
+        match self.events.try_reserve() {
+            Ok(permit) => permit.send(Queued::new(event.clone())),
+            Err(_) => self.dropped("events"),
+        }
+    }
+
+    pub fn dashboard(&self, embed: CreateEmbed) {
+        self.dashboard.send_replace(Some(embed));
+    }
+
     fn dropped(&self, kind: &str) {
         let mut drops = self.drops.lock().unwrap();
         drops.0 = drops.0.saturating_add(1);
@@ -163,24 +132,15 @@ impl ChannelSender {
 async fn deliver(http: &Http, id: ChannelId, delivery: Delivery) -> Result<MessageId, ()> {
     let started = Instant::now();
     let send = diagnostics::next_send();
-    let kind = match &delivery {
-        Delivery::Message(_) => "message",
-        Delivery::Dashboard(None, _) => "dashboard_create",
-        Delivery::Dashboard(Some(_), _) => "dashboard_edit",
+    let messages = Route::ChannelMessages { channel_id: id };
+    let (kind, route) = match &delivery {
+        Delivery::Message(_) => ("message", messages),
+        Delivery::Dashboard(None, _) => ("dashboard_create", messages),
+        Delivery::Dashboard(Some(message), _) => ("dashboard_edit", Route::ChannelMessage {
+            channel_id: id, message_id: *message,
+        }),
     };
-    let route = match &delivery {
-        Delivery::Dashboard(Some(message), _) => Route::ChannelMessage {
-            channel_id: id,
-            message_id: *message,
-        },
-        _ => Route::ChannelMessages { channel_id: id },
-    };
-    sdebug!(
-        "Discord send starting: send={} channel={} kind={}",
-        send,
-        id,
-        kind
-    );
+    sdebug!("Discord send starting: send={send} channel={id} kind={kind}");
     diagnostics::log_bucket(http, route, send, "before_request");
     let request = async {
         match delivery {
@@ -207,36 +167,21 @@ async fn deliver(http: &Http, id: ChannelId, delivery: Delivery) -> Result<Messa
         }
     }).await;
     diagnostics::log_bucket(http, route, send, "after_request");
-    sdebug!(
-        "Discord {} to channel {} completed in {:?}: send={}",
-        kind,
-        id,
-        started.elapsed(),
-        send
-    );
-    match result {
-        Ok(message) => Ok(message.id),
-        Err(error) => {
-            diagnostics::log_error(send, &error);
-            swarn!(
-                "Discord {} to channel {} failed: send={} {}",
-                kind,
-                id,
-                send,
-                error
-            );
-            Err(())
-        }
-    }
+    sdebug!("Discord {kind} to channel {id} completed in {:?}: send={send}", started.elapsed());
+    result.map(|message| message.id).map_err(|error| {
+        diagnostics::log_error(send, &error);
+        swarn!("Discord {kind} to channel {id} failed: send={send} {error}");
+    })
 }
 
-async fn run<F, Fut>(mut rx: ChannelReceiver, mut send: F)
+async fn run<F, Fut>(mut rx: ChannelReceiver, send: F)
 where
     F: FnMut(Delivery) -> Fut,
     Fut: Future<Output = Result<MessageId, ()>> + Send + 'static,
 {
-    let mut requests = JoinSet::new();
-    let mut dashboard_busy = false;
+    let worker = rx.worker;
+    let mut requests = Requests { worker, send, tasks: JoinSet::new() };
+    let mut dashboard_task = None;
     let mut batch = Batch::default();
     let mut deadline = Instant::now() + FLUSH_INTERVAL;
     let mut dashboard_id = None;
@@ -244,8 +189,7 @@ where
     let mut dashboard_pending = false;
     let mut dashboard_open = true;
     let mut message_burst = 0;
-    let worker = rx.worker;
-    let mut first_event = None;
+    let mut first_event = Instant::now();
     sdebug!("Discord worker started: worker={}", worker);
     loop {
         if rx.messages.is_closed()
@@ -256,18 +200,10 @@ where
             && !dashboard_pending
         {
             if !batch.is_empty() {
-                send_batch(
-                    &mut send,
-                    &mut requests,
-                    &mut batch,
-                    worker,
-                    "shutdown",
-                    first_event,
-                    (rx.events.len(), rx.messages.len()),
-                );
+                requests.flush(&rx, &mut batch, first_event, "shutdown");
             }
             // Only shutdown drains requests; normal collection never awaits HTTP.
-            while let Some(result) = requests.join_next().await {
+            while let Some(result) = requests.tasks.join_next().await {
                 if let Err(error) = result {
                     swarn!("Discord request task failed during shutdown: {}", error);
                 }
@@ -277,41 +213,41 @@ where
         }
         tokio::select! {
             biased;
-            Some(result) = requests.join_next(), if !requests.is_empty() => {
-                match result {
-                    Ok((true, result)) => {
-                        dashboard_busy = false;
-                        if let Ok(id) = result { dashboard_id = Some(id); }
-                    }
-                    Ok((false, _)) => {}
+            Some(result) = requests.tasks.join_next_with_id() => {
+                let (task, result) = match result {
+                    Ok(completed) => completed,
                     Err(error) => {
-                        swarn!("Discord request task failed: worker={} {}; dashboard state may be unavailable", worker, error);
+                        swarn!("Discord request task failed: worker={worker} {error}");
+                        (error.id(), Err(()))
                     }
+                };
+                if dashboard_task == Some(task) {
+                    dashboard_task = None;
+                    if let Ok(id) = result { dashboard_id = Some(id); }
                 }
             }
             _ = tokio::time::sleep_until(deadline), if !batch.is_empty() => {
-                send_batch(&mut send, &mut requests, &mut batch, worker, "inactivity", first_event, (rx.events.len(), rx.messages.len()));
+                requests.flush(&rx, &mut batch, first_event, "inactivity");
                 message_burst = 0;
             }
-            changed = rx.dashboard.changed(), if dashboard_open => {
-                sdebug!("Discord dashboard state received: worker={} coalesced={} closed={}", worker, dashboard_pending, changed.is_err());
+            // The watch channel retains the latest update until dispatch.
+            changed = rx.dashboard.changed(), if dashboard_open && !dashboard_pending => {
+                sdebug!("Discord dashboard state received: worker={worker} closed={}", changed.is_err());
                 dashboard_open = changed.is_ok();
-                if dashboard_open { dashboard_pending = true; }
+                dashboard_pending = dashboard_open;
             }
-            _ = tokio::time::sleep_until(next_dashboard), if dashboard_pending && !dashboard_busy => {
+            _ = tokio::time::sleep_until(next_dashboard), if dashboard_pending && dashboard_task.is_none() => {
                 let embed = rx.dashboard.borrow_and_update().clone();
                 dashboard_pending = false;
                 if let Some(embed) = embed {
-                    dashboard_busy = dispatch(&mut send, &mut requests, Delivery::Dashboard(dashboard_id, embed), worker);
-                    if !dashboard_busy {
-                        dashboard_pending = true;
-                    }
+                    dashboard_task = requests.dispatch(Delivery::Dashboard(dashboard_id, embed));
+                    dashboard_pending = dashboard_task.is_none();
                 }
                 next_dashboard = Instant::now() + DASHBOARD_INTERVAL;
             }
             Some(message) = rx.messages.recv(), if message_burst < MESSAGE_BURST || rx.events.is_empty() => {
                 sdebug!("Discord interactive dequeue: worker={} queue_age={:?} interactive_pending={} events_pending={}", worker, message.published.elapsed(), rx.messages.len(), rx.events.len());
-                dispatch(&mut send, &mut requests, Delivery::Message(message.value), worker);
+                requests.dispatch(Delivery::Message(message.value));
                 message_burst += 1;
             }
             Some(event) = rx.events.recv() => {
@@ -319,95 +255,91 @@ where
                 let entry = EventLogSubscriber::build_embed(&event.value);
                 deadline = Instant::now() + FLUSH_INTERVAL;
                 if !batch.fits(&entry) {
-                    send_batch(&mut send, &mut requests, &mut batch, worker, "character_limit", first_event, (rx.events.len(), rx.messages.len()));
+                    requests.flush(&rx, &mut batch, first_event, "character_limit");
                 }
                 if batch.is_empty() {
-                    first_event = Some(event.published);
+                    first_event = event.published;
                     sdebug!("Discord batch opened: worker={} first_event_queue_age={:?} events_pending={} flush_in={:?}", worker, event.published.elapsed(), rx.events.len(), deadline.saturating_duration_since(Instant::now()));
                 }
                 batch.push(entry);
                 if batch.is_full() {
                     let reason = if batch.characters() >= MAX_CHARACTERS { "character_limit" } else { "embed_limit" };
-                    send_batch(&mut send, &mut requests, &mut batch, worker, reason, first_event, (rx.events.len(), rx.messages.len()));
+                    requests.flush(&rx, &mut batch, first_event, reason);
                 }
             }
         }
     }
 }
 
-fn send_batch<F, Fut>(
-    send: &mut F,
-    requests: &mut JoinSet<(bool, Result<MessageId, ()>)>,
-    batch: &mut Batch,
+struct Requests<F> {
     worker: u64,
-    reason: &str,
-    first: Option<Instant>,
-    queued: (usize, usize),
-) where
-    F: FnMut(Delivery) -> Fut,
-    Fut: Future<Output = Result<MessageId, ()>> + Send + 'static,
-{
-    sdebug!("Discord batch flush: worker={} reason={} embeds={} utf16_units={} oldest_event_age={:?} events_pending={} interactive_pending={}", worker, reason, batch.len(), batch.characters(), first.map(|time| time.elapsed()), queued.0, queued.1);
-    dispatch(
-        send,
-        requests,
-        Delivery::Message(CreateMessage::new().embeds(batch.take())),
-        worker,
-    );
+    send: F,
+    tasks: JoinSet<Result<MessageId, ()>>,
 }
 
-fn dispatch<F, Fut>(
-    send: &mut F,
-    requests: &mut JoinSet<(bool, Result<MessageId, ()>)>,
-    delivery: Delivery,
-    worker: u64,
-) -> bool
+impl<F, Fut> Requests<F>
 where
     F: FnMut(Delivery) -> Fut,
     Fut: Future<Output = Result<MessageId, ()>> + Send + 'static,
 {
-    if requests.len() >= MAX_OUTSTANDING {
-        swarn!(
-            "Discord dispatch dropped: worker={} outstanding request limit={}",
-            worker,
-            MAX_OUTSTANDING
-        );
-        return false;
+    fn flush(&mut self, rx: &ChannelReceiver, batch: &mut Batch, first: Instant, reason: &str) {
+        sdebug!("Discord batch flush: worker={} reason={} embeds={} utf16_units={} oldest_event_age={:?} events_pending={} interactive_pending={}",
+            self.worker, reason, batch.len(), batch.characters(), first.elapsed(), rx.events.len(), rx.messages.len());
+        self.dispatch(Delivery::Message(CreateMessage::new().embeds(batch.take())));
     }
-    let dashboard = matches!(&delivery, Delivery::Dashboard(..));
-    let request = send(delivery);
-    requests.spawn(async move {
-        let result = std::panic::AssertUnwindSafe(request).catch_unwind().await;
-        let result = result.unwrap_or_else(|_| {
-            swarn!(
-                "Discord request task panicked: worker={} dashboard={}",
-                worker,
-                dashboard
-            );
-            Err(())
-        });
-        (dashboard, result)
-    });
-    sdebug!(
-        "Discord request dispatched: worker={} outstanding={}",
-        worker,
-        requests.len()
-    );
-    true
+
+    fn dispatch(&mut self, delivery: Delivery) -> Option<Id> {
+        let worker = self.worker;
+        if self.tasks.len() >= MAX_OUTSTANDING {
+            swarn!("Discord dispatch dropped: worker={worker} outstanding request limit={MAX_OUTSTANDING}");
+            return None;
+        }
+        let task = self.tasks.spawn((self.send)(delivery));
+        sdebug!("Discord request dispatched: worker={worker} outstanding={}", self.tasks.len());
+        Some(task.id())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unchained::events::models::Join;
     use unchained_sdk::Chivalry2::TBL::EChatType::EChatType;
 
+    #[tokio::test]
+    async fn denied_map_query_replies_only_in_the_originating_channel() {
+        use crate::unchained::events::broadcast_message::discord::DiscordChat;
+        use crate::unchained::events::bus::{EventPublisher, Subscriber};
+        use crate::unchained::events::models::{ActorIdentity, CommandSource};
+        use crate::unchained::modules::{command::CommandSubscriber, mod_list_maps::ListModMapsCommand};
+        use crate::unchained::test_utils::{mock_actor, mock_command_request};
+
+        let (publisher, mut events) = EventPublisher::channel();
+        let (broadcast, mut public) = EventPublisher::channel();
+        let (general, mut general_rx) = channel();
+        let (admin, mut admin_rx) = channel();
+        let mut commands = CommandSubscriber::new(&broadcast, &publisher);
+        commands.set_discord_channels([(1, DiscordChat(general)), (2, DiscordChat(admin))].into());
+        commands.register(ListModMapsCommand);
+        let mut req = mock_command_request(mock_actor("Member"), "listmodmaps", vec![]);
+        req.source = CommandSource::Discord;
+        req.actor.identity = ActorIdentity::DiscordUser { user_id: 3, channel_id: 2, roles: vec![] };
+        commands.on_event(&GameEvent::CommandRequestEvent(req)).await;
+        let rejection = events.try_recv().unwrap();
+        assert!(matches!(rejection, GameEvent::CommandRejectedEvent(_)));
+        commands.on_event(&rejection).await;
+        let reply = serde_json::to_value(admin_rx.messages.try_recv().unwrap().value).unwrap();
+        assert!(reply.to_string().contains("Discord access requires the admin role"));
+        assert!(general_rx.messages.try_recv().is_err());
+        assert!(public.try_recv().is_err());
+        assert!(events.try_recv().is_err());
+    }
+
     fn event(name: impl Into<String>) -> GameEvent {
-        GameEvent::JoinEvent(Join { name: name.into() })
+        GameEvent::JoinEvent(name.into())
     }
 
     fn start() -> (
-        ChannelSender,
+        Arc<DiscordOutbox>,
         mpsc::UnboundedReceiver<serde_json::Value>,
         tokio::task::JoinHandle<()>,
     ) {
@@ -428,10 +360,7 @@ mod tests {
     async fn batches_in_fifo_order_and_flushes_tail_on_close() {
         let (sender, mut received, task) = start();
         for i in 0..23 {
-            sender
-                .events
-                .try_send(Queued::new(event(format!("event-{i}:"))))
-                .unwrap();
+            sender.log(&event(format!("event-{i}:")));
         }
         drop(sender);
         task.await.unwrap();
@@ -456,10 +385,7 @@ mod tests {
     async fn batches_respect_aggregate_character_limit() {
         let (sender, mut received, task) = start();
         for _ in 0..3 {
-            sender
-                .events
-                .try_send(Queued::new(event("🩸".repeat(1700))))
-                .unwrap();
+            sender.log(&event("🩸".repeat(1700)));
         }
         drop(sender);
         task.await.unwrap();
@@ -482,10 +408,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn exact_character_limit_flushes_immediately_with_formatted_chat_events() {
-        use crate::unchained::events::models::{ChatSource, ChatType, GameChatMessage};
+        use crate::unchained::events::models::{ChatSource, GameChatMessage};
 
         let mut chat = GameChatMessage {
-            chat_source: ChatSource::Discord(ChatType::Global),
+            chat_source: ChatSource::Discord,
             sender: "Player".into(),
             message: String::new(),
         };
@@ -502,11 +428,11 @@ mod tests {
         let (sender, mut received, task) = start();
         let started = Instant::now();
         for _ in 0..2 {
-            sender.events.try_send(Queued::new(event.clone())).unwrap();
+            sender.log(&event);
         }
         tokio::task::yield_now().await;
         assert!(received.try_recv().is_err());
-        sender.events.try_send(Queued::new(event)).unwrap();
+        sender.log(&event);
         tokio::task::yield_now().await;
         let value = received
             .try_recv()
@@ -533,13 +459,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn partial_batch_flushes_one_second_after_last_arrival() {
         let (sender, mut received, task) = start();
-        sender.events.try_send(Queued::new(event("first"))).unwrap();
+        sender.log(&event("first"));
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(900)).await;
-        sender
-            .events
-            .try_send(Queued::new(event("second")))
-            .unwrap();
+        sender.log(&event("second"));
         tokio::task::yield_now().await;
         assert!(received.try_recv().is_err());
         tokio::time::advance(Duration::from_millis(100)).await;
@@ -568,15 +491,12 @@ mod tests {
     async fn ten_events_flush_immediately_and_next_batch_gets_its_own_idle_timer() {
         let (sender, mut received, task) = start();
         for i in 0..9 {
-            sender
-                .events
-                .try_send(Queued::new(event(format!("{i}:"))))
-                .unwrap();
+            sender.log(&event(format!("{i}:")));
         }
         tokio::task::yield_now().await;
         assert!(received.try_recv().is_err());
         tokio::time::advance(Duration::from_millis(900)).await;
-        sender.events.try_send(Queued::new(event("tenth"))).unwrap();
+        sender.log(&event("tenth"));
         tokio::task::yield_now().await;
         assert_eq!(
             received.try_recv().unwrap()["embeds"]
@@ -587,7 +507,7 @@ mod tests {
         );
         // A long empty interval must not cause the next event to flush early.
         tokio::time::advance(Duration::from_secs(10)).await;
-        sender.events.try_send(Queued::new(event("tail"))).unwrap();
+        sender.log(&event("tail"));
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(999)).await;
         tokio::task::yield_now().await;
@@ -603,10 +523,7 @@ mod tests {
         );
         // A later partial batch also waits a full second after its arrival.
         tokio::time::advance(Duration::from_secs(1)).await;
-        sender
-            .events
-            .try_send(Queued::new(event("next tail")))
-            .unwrap();
+        sender.log(&event("next tail"));
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(999)).await;
         tokio::task::yield_now().await;
@@ -626,11 +543,7 @@ mod tests {
 
     #[tokio::test]
     async fn blocked_send_bounds_logs_and_reserves_interactive_capacity() {
-        let (sender, receiver) = channel();
-        let id = ChannelId::new(1);
-        let outbox = DiscordOutbox {
-            channels: Arc::new(HashMap::from([(id, sender)])),
-        };
+        let (outbox, receiver) = channel();
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let worker_gate = gate.clone();
         let (output, mut received) = mpsc::unbounded_channel();
@@ -646,26 +559,25 @@ mod tests {
                 Ok(MessageId::new(99))
             }
         }));
-        outbox.send(Some(id), CreateMessage::new().content("blocking"));
+        outbox.send(CreateMessage::new().content("blocking"));
         assert_eq!(received.recv().await.unwrap()["content"], "blocking");
         tokio::time::timeout(Duration::from_secs(1), async {
             for _ in 0..EVENT_CAPACITY + 5 {
-                outbox.log(Some(id), &event("queued"));
+                outbox.log(&event("queued"));
             }
             for _ in 0..MESSAGE_CAPACITY + 5 {
-                outbox.send(Some(id), CreateMessage::new().content("interactive"));
+                outbox.send(CreateMessage::new().content("interactive"));
             }
             for i in 0..100 {
-                outbox.dashboard(Some(id), CreateEmbed::new().title(i.to_string()));
+                outbox.dashboard(CreateEmbed::new().title(i.to_string()));
             }
         })
         .await
         .expect("publication must not wait for Discord");
-        let sender = &outbox.channels[&id];
-        assert_eq!(sender.events.capacity(), 0);
-        assert_eq!(sender.messages.capacity(), 0);
+        assert_eq!(outbox.events.capacity(), 0);
+        assert_eq!(outbox.messages.capacity(), 0);
         // The first drop is reported immediately; the remaining nine aggregate.
-        assert_eq!(sender.drops.lock().unwrap().0, 9);
+        assert_eq!(outbox.drops.lock().unwrap().0, 9);
         // Requests dispatch while the first HTTP future is still blocked.
         for _ in 0..32 {
             tokio::task::yield_now().await;
@@ -675,8 +587,8 @@ mod tests {
             dispatched += 1;
         }
         assert_eq!(dispatched, MAX_OUTSTANDING);
-        assert_eq!(sender.events.capacity(), EVENT_CAPACITY);
-        assert_eq!(sender.messages.capacity(), MESSAGE_CAPACITY);
+        assert_eq!(outbox.events.capacity(), EVENT_CAPACITY);
+        assert_eq!(outbox.messages.capacity(), MESSAGE_CAPACITY);
         gate.add_permits(EVENT_CAPACITY + MESSAGE_CAPACITY + 5);
         drop(outbox);
         task.await.unwrap();
@@ -685,19 +597,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn dashboard_coalesces_pending_state_and_reuses_message_id() {
         let (sender, mut received, task) = start();
-        sender
-            .dashboard
-            .send_replace(Some(CreateEmbed::new().title("old")));
-        sender
-            .dashboard
-            .send_replace(Some(CreateEmbed::new().title("latest")));
+        sender.dashboard(CreateEmbed::new().title("old"));
+        sender.dashboard(CreateEmbed::new().title("latest"));
         assert_eq!(
             received.recv().await.unwrap()["dashboard"]["title"],
             "latest"
         );
-        sender
-            .dashboard
-            .send_replace(Some(CreateEmbed::new().title("next")));
+        sender.dashboard(CreateEmbed::new().title("next"));
         tokio::task::yield_now().await;
         assert!(received.try_recv().is_err());
         tokio::time::advance(DASHBOARD_INTERVAL).await;
@@ -721,19 +627,36 @@ mod tests {
             output.send(()).unwrap();
             std::future::ready(Err(()))
         }));
-        sender
-            .messages
-            .try_send(Queued::new(CreateMessage::new().content("first")))
-            .unwrap();
-        sender
-            .messages
-            .try_send(Queued::new(CreateMessage::new().content("second")))
-            .unwrap();
+        sender.send(CreateMessage::new().content("first"));
+        sender.send(CreateMessage::new().content("second"));
         drop(sender);
         task.await.unwrap();
         assert_eq!(received.recv().await, Some(()));
         assert_eq!(received.recv().await, Some(()));
         assert_eq!(received.recv().await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_dashboard_edit_keeps_the_original_message_for_the_next_update() {
+        let (sender, receiver) = channel();
+        let (output, mut received) = mpsc::unbounded_channel();
+        let mut attempts = 0;
+        let task = tokio::spawn(run(receiver, move |delivery| {
+            let Delivery::Dashboard(id, _) = delivery else { unreachable!() };
+            attempts += 1;
+            let attempt = attempts;
+            output.send(id).unwrap();
+            async move {
+                if attempt == 2 { panic!("simulated transport panic"); }
+                Ok(MessageId::new(99))
+            }
+        }));
+        for expected in [None, Some(MessageId::new(99)), Some(MessageId::new(99))] {
+            sender.dashboard(CreateEmbed::new());
+            assert_eq!(tokio::time::timeout(Duration::from_secs(10), received.recv()).await.unwrap(), Some(expected));
+        }
+        drop(sender);
+        task.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -757,17 +680,10 @@ mod tests {
                 Ok(MessageId::new(99))
             }
         }));
-        sender
-            .dashboard
-            .send_replace(Some(CreateEmbed::new().title("first")));
+        sender.dashboard(CreateEmbed::new().title("first"));
         assert!(received.recv().await.unwrap()["id"].is_null());
-        sender
-            .dashboard
-            .send_replace(Some(CreateEmbed::new().title("latest")));
-        sender
-            .messages
-            .try_send(Queued::new(CreateMessage::new().content("independent")))
-            .unwrap();
+        sender.dashboard(CreateEmbed::new().title("latest"));
+        sender.send(CreateMessage::new().content("independent"));
         assert_eq!(received.recv().await.unwrap()["content"], "independent");
         tokio::time::advance(Duration::from_secs(10)).await;
         tokio::task::yield_now().await;
@@ -803,14 +719,10 @@ mod tests {
             }
         }));
         for i in 0..20 {
-            slow.events
-                .try_send(Queued::new(event(format!("{i}:"))))
-                .unwrap();
+            slow.log(&event(format!("{i}:")));
         }
         tokio::task::yield_now().await;
-        fast.messages
-            .try_send(Queued::new(CreateMessage::new().content("unaffected")))
-            .unwrap();
+        fast.send(CreateMessage::new().content("unaffected"));
         assert_eq!(fast_output.recv().await.unwrap()["content"], "unaffected");
         // The second full batch completes before the first request returns.
         assert_eq!(
@@ -820,11 +732,9 @@ mod tests {
                 .len(),
             10
         );
-        slow.messages
-            .try_send(Queued::new(CreateMessage::new().content("same channel")))
-            .unwrap();
+        slow.send(CreateMessage::new().content("same channel"));
         assert_eq!(received.recv().await.unwrap()["content"], "same channel");
-        slow.events.try_send(Queued::new(event("partial"))).unwrap();
+        slow.log(&event("partial"));
         tokio::task::yield_now().await;
         tokio::time::advance(FLUSH_INTERVAL).await;
         tokio::task::yield_now().await;
@@ -850,64 +760,85 @@ mod tests {
         fast_task.await.unwrap();
     }
 
+    #[cfg(feature = "server_registration")]
+    #[tokio::test]
+    async fn dashboard_keeps_server_details_across_live_map_and_player_updates() {
+        use crate::unchained::events::bus::Subscriber;
+        use crate::unchained::features::server_browser::server_metadata::ServerStatus;
+        use crate::unchained::modules::discord::dashboard::DashboardSubscriber;
+
+        let (outbox, _) = channel();
+        let mut dashboard = DashboardSubscriber::new(outbox.clone());
+        dashboard.on_event(&GameEvent::ServerStatusEvent(ServerStatus {
+            name: "Test server".into(), description: "Public".into(), password_protected: false,
+            current_map: "First".into(), player_count: 2, max_players: 16,
+            all_mods: vec![], active_mods: vec![],
+        })).await;
+        dashboard.on_tick().await;
+        dashboard.on_event(&GameEvent::MapChangeEvent("Second".into())).await;
+        dashboard.on_event(&event("Player")).await;
+        dashboard.on_tick().await;
+        let embed = serde_json::to_value(outbox.dashboard.borrow().as_ref().unwrap()).unwrap();
+        assert_eq!(embed["title"], "🛡️ Test server");
+        assert_eq!(embed["description"], "Public");
+        let fields = embed["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), 3);
+        for (name, value) in [("Map", "Second"), ("Players", "3/16"), ("Active Mods", "None")] {
+            assert!(fields.iter().any(|field| field["name"] == name && field["value"] == value));
+        }
+    }
+
     #[tokio::test]
     async fn discord_callbacks_never_wait_for_a_blocked_transport() {
-        use crate::unchained::events::broadcast_message::discord::DiscordBroadcastSubscriber;
-        use crate::unchained::events::bus::Subscriber;
+        use crate::unchained::events::broadcast::BroadcastMessage;
+        use crate::unchained::events::broadcast_message::discord::DiscordChat;
+        use crate::unchained::events::bus::{EventPublisher, Subscriber};
         use crate::unchained::events::models::{
             AdminAlert, ChatSource, CommandSource, GameChatMessage,
         };
-        use crate::unchained::features::discord::DiscordConfig;
-        use crate::unchained::modules::chat::{ChatRelaySubscriber, DiscordChatSink};
         use crate::unchained::modules::command::CommandSubscriber;
         use crate::unchained::modules::discord::{
             admin_alert::AdminAlertModule, dashboard::DashboardSubscriber,
         };
 
-        let id = ChannelId::new(1);
-        let config = Box::leak(Box::new(DiscordConfig {
-            bot_token: "unused".into(),
-            admin_role_id: Some(7),
-            mention_on_admin: false,
-            general_chat_channel_id: Some(id),
-            admin_notification_channel_id: Some(id),
-            dashboard_channel_id: Some(id),
-            event_log_channel_id: Some(id),
-        }));
-        let (sender, receiver) = channel();
-        let outbox = DiscordOutbox {
-            channels: Arc::new(HashMap::from([(id, sender)])),
-        };
+        let (outbox, receiver) = channel();
         let (started, mut sending) = mpsc::unbounded_channel();
         let task = tokio::spawn(run(receiver, move |_| {
             started.send(()).unwrap();
             std::future::pending::<Result<MessageId, ()>>()
         }));
-        outbox.send(Some(id), CreateMessage::new().content("blocking"));
+        outbox.send(CreateMessage::new().content("blocking"));
         sending.recv().await.unwrap();
-        let (publisher, _) = crate::unchained::test_utils::mock_game_event_publisher();
-        let (broadcast, _) = crate::unchained::test_utils::mock_broadcaster();
-        let mut relay =
-            ChatRelaySubscriber::new(vec![Box::new(DiscordChatSink::new(config, outbox.clone()))]);
-        let mut alerts = AdminAlertModule::new(outbox.clone(), config, publisher);
-        let mut dashboard = DashboardSubscriber::new(outbox.clone(), config);
-        let mut logs = EventLogSubscriber::new(outbox.clone(), config);
-        let mut broadcasts = DiscordBroadcastSubscriber::new(outbox.clone(), config);
-        let mut commands = CommandSubscriber::new(broadcast, publisher);
-        commands.set_discord_connection(config, outbox.clone());
-        commands.register(crate::unchained::modules::say::SayCommand::new(broadcast));
+        let (publisher, _) = EventPublisher::channel();
+        let (broadcast, mut general_messages) = EventPublisher::channel();
+        let mut relay = DiscordChat(outbox.clone());
+        let mut alerts = AdminAlertModule { outbox: outbox.clone(), mention: None, events: publisher.clone() };
+        let mut dashboard = DashboardSubscriber::new(outbox.clone());
+        let mut logs = EventLogSubscriber(outbox.clone());
+        let mut commands = CommandSubscriber::new(&broadcast, &publisher);
+        commands.set_discord_channels([(2, relay.clone())].into());
+        commands.register(crate::unchained::modules::say::SayCommand::new(&broadcast));
         let mut help = crate::unchained::test_utils::mock_command_request(
             crate::unchained::test_utils::mock_actor("Admin"),
             "help",
             vec![],
         );
         help.source = CommandSource::Discord;
+        help.actor.identity = crate::unchained::events::models::ActorIdentity::DiscordUser {
+            user_id: 1, channel_id: 2, roles: vec![],
+        };
         tokio::time::timeout(Duration::from_secs(1), async {
+            relay.on_event(&GameEvent::GameChatMessageEvent(GameChatMessage {
+                chat_source: ChatSource::Discord,
+                sender: "Member".into(),
+                message: "Do not echo".into(),
+            })).await;
+            assert_eq!(outbox.messages.capacity(), MESSAGE_CAPACITY);
             relay
                 .on_event(&GameEvent::GameChatMessageEvent(GameChatMessage {
-                    chat_source: ChatSource::Native(crate::unchained::events::models::NativeChat::Player {
+                    chat_source: ChatSource::Player {
                         channel: unchained_sdk::Chivalry2::TBL::EChatType::EChatType::AllSay, faction: None,
-                    }),
+                    },
                     sender: "Player".into(),
                     message: "chat".into(),
                 }))
@@ -921,20 +852,21 @@ mod tests {
             dashboard.on_event(&event("Player")).await;
             dashboard.on_tick().await;
             logs.on_event(&event("Player")).await;
-            broadcasts.on_event(&"broadcast".to_string().into()).await;
+            relay.on_event(&BroadcastMessage::new().content("broadcast")).await;
             commands
                 .on_event(&GameEvent::CommandRequestEvent(help))
                 .await;
         })
         .await
         .expect("Discord callbacks must not await network I/O");
+        assert!(general_messages.try_recv().is_err(), "Discord help leaked to general broadcasts");
         // All publication paths reached their queues while the first send stayed blocked.
         assert_eq!(
-            outbox.channels[&id].messages.capacity(),
+            outbox.messages.capacity(),
             MESSAGE_CAPACITY - 4
         );
-        assert_eq!(outbox.channels[&id].events.capacity(), EVENT_CAPACITY - 1);
-        assert!(outbox.channels[&id].dashboard.borrow().is_some());
+        assert_eq!(outbox.events.capacity(), EVENT_CAPACITY - 1);
+        assert!(outbox.dashboard.borrow().is_some());
         task.abort();
         let _ = task.await;
     }
@@ -972,72 +904,57 @@ mod tests {
     #[tokio::test]
     async fn native_private_chat_never_reaches_discord_chat_or_event_log_queues(channel: EChatType, system: bool) {
         use crate::unchained::events::bus::Subscriber;
-        use crate::unchained::events::models::{ChatSource, GameChatMessage, NativeChat};
-        use crate::unchained::features::discord::DiscordConfig;
-        use crate::unchained::modules::chat::{ChatRelaySubscriber, DiscordChatSink};
-        let id = ChannelId::new(1);
-        let config = Box::leak(Box::new(DiscordConfig {
-            bot_token: "unused".into(), admin_role_id: None, mention_on_admin: false,
-            general_chat_channel_id: Some(id), event_log_channel_id: Some(id),
-            admin_notification_channel_id: None, dashboard_channel_id: None,
-        }));
-        let (sender, _receiver) = super::channel();
-        let outbox = DiscordOutbox { channels: Arc::new(HashMap::from([(id, sender)])) };
-        let mut relay = ChatRelaySubscriber::new(vec![Box::new(DiscordChatSink::new(config, outbox.clone()))]);
-        let mut logs = EventLogSubscriber::new(outbox.clone(), config);
-        let (native, text) = if system {
-            (NativeChat::System { channel }, "system text")
+        use crate::unchained::events::models::{ChatSource, GameChatMessage};
+        use crate::unchained::events::broadcast_message::discord::DiscordChat;
+        let (outbox, _receiver) = super::channel();
+        let mut relay = DiscordChat(outbox.clone());
+        let mut logs = EventLogSubscriber(outbox.clone());
+        let (chat_source, text) = if system {
+            (ChatSource::System { channel }, "system text")
         } else {
-            (NativeChat::Player { channel, faction: None }, if channel == EChatType::AllSay { "!help" } else { "hello" })
+            (ChatSource::Player { channel, faction: None }, if channel == EChatType::AllSay { "!help" } else { "hello" })
         };
         let chat = GameChatMessage {
-            chat_source: ChatSource::Native(native),
+            chat_source,
             sender: "Player".into(), message: text.into(),
         };
         let event = GameEvent::GameChatMessageEvent(chat);
         relay.on_event(&event).await;
         logs.on_event(&event).await;
-        assert_eq!(outbox.channels[&id].messages.capacity(), MESSAGE_CAPACITY);
-        assert_eq!(outbox.channels[&id].events.capacity(), EVENT_CAPACITY);
+        assert_eq!(outbox.messages.capacity(), MESSAGE_CAPACITY);
+        assert_eq!(outbox.events.capacity(), EVENT_CAPACITY);
     }
 
     #[tokio::test]
-    async fn queued_broadcasts_preserve_the_admin_mention_setting() {
-        use crate::unchained::events::broadcast::{BroadcastMessage, Notify};
-        use crate::unchained::events::broadcast_message::discord::DiscordBroadcastSubscriber;
-        use crate::unchained::events::bus::Subscriber;
+    async fn only_admin_alerts_can_mention_the_configured_role() {
+        use crate::unchained::events::broadcast::BroadcastMessage;
+        use crate::unchained::events::broadcast_message::discord::DiscordChat;
+        use crate::unchained::events::bus::{EventPublisher, Subscriber};
+        use crate::unchained::events::models::AdminAlert;
+        use crate::unchained::modules::discord::admin_alert::AdminAlertModule;
         use crate::unchained::features::discord::DiscordConfig;
         for mentions in [false, true] {
-            let id = ChannelId::new(1);
-            let config = Box::leak(Box::new(DiscordConfig {
-                bot_token: "unused".into(),
-                admin_role_id: Some(7),
+            let config = DiscordConfig {
+                moderator_mention_role_id: Some(7),
                 mention_on_admin: mentions,
-                general_chat_channel_id: Some(id),
-                admin_notification_channel_id: None,
-                dashboard_channel_id: None,
-                event_log_channel_id: None,
-            }));
-            let (sender, mut receiver) = channel();
-            let outbox = DiscordOutbox {
-                channels: Arc::new(HashMap::from([(id, sender)])),
+                ..Default::default()
             };
-            let mut subscriber = DiscordBroadcastSubscriber::new(outbox, config);
-            subscriber
-                .on_event(
-                    &BroadcastMessage::new()
-                        .content(crate::rich_text!("**{}**", "alert"))
-                        .notify(Notify::Admin),
-                )
-                .await;
+            let (outbox, mut receiver) = channel();
+            let mut chat = DiscordChat(outbox.clone());
+            chat.on_event(&BroadcastMessage::new().content("<@&7>")).await;
+            let public = serde_json::to_value(receiver.messages.try_recv().unwrap().value).unwrap();
+            assert_eq!(public["allowed_mentions"]["parse"], serde_json::json!([]));
+            assert_eq!(public["allowed_mentions"]["roles"], serde_json::json!([]));
+
+            let (events, _) = EventPublisher::channel();
+            let mut alerts = AdminAlertModule { outbox, mention: config.admin_mention(), events };
+            alerts.on_event(&GameEvent::AdminAlertEvent(AdminAlert {
+                reporter: "Player".into(), reason: "help".into(),
+            })).await;
             let value = serde_json::to_value(receiver.messages.try_recv().unwrap().value).unwrap();
-            assert!(value["content"].as_str().unwrap().starts_with("**alert**"));
+            assert_eq!(value["content"].as_str().unwrap_or_default().contains("<@&7>"), mentions);
             assert_eq!(
-                value["content"].as_str().unwrap().contains("<@&7>"),
-                mentions
-            );
-            assert_eq!(
-                value["allowed_mentions"]["roles"].as_array().unwrap().len(),
+                value["allowed_mentions"]["roles"].as_array().map_or(0, Vec::len),
                 usize::from(mentions)
             );
         }

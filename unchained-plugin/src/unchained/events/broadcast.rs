@@ -1,34 +1,7 @@
-//! The broadcast system is used for distributing rich messages to multiple message backends.
-//!
-//! # Architecture
-//!
-//! [`BroadcastMessage`] is the core model that represents a notification to be sent to users.
-//! It supports both simple text content and "rich" features (title, fields, footer, color, embed support)
-//! that can be rendered by sophisticated backends like Discord.
-//!
-//! # Backends
-//!
-//! The system broadcasts messages to several backends via subscribers:
-//! - **Discord**: Messages are converted to embeds or content and sent via [`DiscordBroadcastSubscriber`].
-//! - **Game Chat**: Messages are sent to the in-game chat via [`InGameChatBroadcastSubscriber`].
-//! - **Server Console**: Messages are printed to the server console via [`ConsoleChatBroadcastSubscriber`].
-//!
-//! # Usage in Project
-//!
-//! Broadcasts are triggered throughout the project for:
-//! - **Game Events**: Announcements like killstreaks, player joins/leaves.
-//! - **Admin Notifications**: Critical server alerts or crash reports (using [`Notify::Admin`]).
-//! - **Commands**: Feedback from commands like `!say` or `!vote`.
-//!
-//! Messages are typically published to the `message_broadcast_event_bus` defined in `src/features/events.rs`.
-use serenity::builder::{CreateEmbed, CreateEmbedFooter, CreateMessage};
+//! Shared messages rendered for the console, game chat and Discord.
+use super::rich_text::Format;
 
-#[derive(Clone, Debug)]
-pub enum Notify {
-    Admin
-}
-
-pub use crate::unchained::events::rich_text::{RichText, RichTextChunk};
+pub use crate::unchained::events::rich_text::RichText;
 
 #[derive(Clone, Debug, Default)]
 pub struct BroadcastMessage {
@@ -37,7 +10,6 @@ pub struct BroadcastMessage {
     pub fields: Vec<(RichText, RichText)>,
     pub footer: Option<RichText>,
     pub color: Option<u32>,
-    pub notify: Vec<Notify>,
 }
 
 impl BroadcastMessage {
@@ -70,118 +42,41 @@ impl BroadcastMessage {
         self
     }
 
-    pub fn notify(mut self, notify: Notify) -> Self {
-        self.notify.push(notify);
-        self
-    }
-
-    pub fn content_ref(&self) -> Option<&RichText> {
-        self.content.as_ref()
-    }
-
-    pub fn get_content(&self) -> Option<&RichText> {
-        self.content_ref()
-    }
-
-    pub fn notify_roles(&self) -> &[Notify] {
-        &self.notify
-    }
-
     pub fn to_plain_text(&self) -> String {
-        let body = self.render_body(RichText::to_plain_text);
+        let body = self.render_body(Format::Plain);
         match &self.title {
+            Some(title) if body.is_empty() => title.to_plain_text(),
             Some(title) => format!("{}\n{body}", title.to_plain_text()),
             None => body,
         }
     }
 
     pub(crate) fn game_chat_parts(&self) -> (Option<String>, String) {
-        (self.title.as_ref().map(RichText::to_game_chat), self.render_body(RichText::to_game_chat))
+        (self.title.as_ref().map(RichText::to_game_chat), self.render_body(Format::Game))
     }
 
-    fn render_body(&self, render: fn(&RichText) -> String) -> String {
-        let mut message = self.content.as_ref().map(render).unwrap_or_default();
-        for (name, value) in &self.fields {
-            message.push_str(&format!("\n{}: {}", render(name), render(value)));
+    fn render_body(&self, format: Format) -> String {
+        let mut body = String::new();
+        let lines = self.content.iter().map(|text| (None, text))
+            .chain(self.fields.iter().map(|(name, value)| (Some(name), value)))
+            .chain(self.footer.iter().map(|text| (None, text)));
+        for (i, (name, value)) in lines.enumerate() {
+            if i != 0 { body.push('\n'); }
+            if let Some(name) = name {
+                name.write_to(&mut body, format);
+                body.push_str(": ");
+            }
+            value.write_to(&mut body, format);
         }
-        if let Some(footer) = &self.footer {
-            message.push_str(&format!("\n{}", render(footer)));
-        }
-        message
+        body
     }
 }
 
-impl From<&BroadcastMessage> for CreateMessage {
-    fn from(broadcast_message: &BroadcastMessage) -> Self {
-        let message = CreateMessage::new();
-        let BroadcastMessage {
-            title,
-            content,
-            fields,
-            footer,
-            color,
-            notify: _,
-        } = broadcast_message;
-
-        let should_create_embed = title.is_some() || !fields.is_empty() || footer.is_some() || color.is_some();
-
-        if should_create_embed {
-            let mut embed = CreateEmbed::new();
-            if let Some(title) = title {
-                embed = embed.title(title.to_discord());
-            }
-            if let Some(content) = content {
-                embed = embed.description(content.to_discord());
-            }
-            for (name, value) in fields {
-                embed = embed.field(name.to_discord(), value.to_discord(), false);
-            }
-            if let Some(footer) = footer {
-                embed = embed.footer(CreateEmbedFooter::new(footer.to_discord()));
-            }
-            if let Some(color) = color {
-                embed = embed.color(*color);
-            }
-            message.embed(embed)
-        } else if let Some(content) = content {
-            message.content(content.to_discord())
-        } else {
-            message
-        }
-    }
-}
-
-impl From<BroadcastMessage> for CreateMessage {
-    fn from(broadcast_message: BroadcastMessage) -> Self {
-        Self::from(&broadcast_message)
-    }
-}
-
-impl From<BroadcastMessage> for String {
-    fn from(broadcast_message: BroadcastMessage) -> Self {
-        broadcast_message.to_plain_text()
-    }
-}
-
-impl From<String> for BroadcastMessage {
-    fn from(content: String) -> Self {
+impl<T: Into<RichText>> From<T> for BroadcastMessage {
+    fn from(content: T) -> Self {
         Self::new().content(content)
     }
 }
-
-impl From<RichText> for BroadcastMessage {
-    fn from(content: RichText) -> Self {
-        Self::new().content(content)
-    }
-}
-
-impl From<&str> for BroadcastMessage {
-    fn from(content: &str) -> Self {
-        Self::new().content(content)
-    }
-}
-
-
 
 #[cfg(test)]
 mod tests {
@@ -203,8 +98,19 @@ mod tests {
     }
 
     #[test]
+    fn empty_lines_and_literal_fields_keep_their_positions() {
+        let message = BroadcastMessage::new().title("Help").content("");
+        assert_eq!(message.to_plain_text(), "Help");
+        let message = message.field("<name>", "A & B").field("empty", "").footer("");
+        assert_eq!(message.to_plain_text(), "Help\n\n<name>: A & B\nempty: \n");
+        assert_eq!(message.game_chat_parts().1, "\n&lt;name&gt;: A &amp; B\nempty: \n");
+    }
+
+    #[cfg(feature = "discord_integration")]
+    #[test]
     fn discord_embed_formats_each_field() {
-        let discord = serde_json::to_value(CreateMessage::from(formatted_message())).unwrap();
+        use serenity::builder::CreateMessage;
+        let discord = serde_json::to_value(CreateMessage::from(&formatted_message())).unwrap();
         let embed = &discord["embeds"][0];
         assert_eq!(embed["title"], "**title**");
         assert_eq!(embed["description"], "**body**");

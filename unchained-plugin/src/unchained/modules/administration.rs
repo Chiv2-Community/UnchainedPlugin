@@ -209,7 +209,6 @@ impl HostModerationCommand {
         })
     }
 
-    #[cfg(feature = "cli_commands")]
     pub(crate) fn run(self) -> Result<String, String> {
         use crate::unchained::features::administration::{bans::with_manager, details, history, summary};
         match self {
@@ -241,7 +240,6 @@ impl IpBanCommand {
         }
     }
 
-    #[cfg(any(feature = "cli_commands", test))]
     fn execute(self, manager: &BanManager, moderator: Identity) -> Result<(), String> {
         match self {
             Self::Ban { ip, duration, reason } => issue_ban(
@@ -297,8 +295,8 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(3);
 
     fn parse_host(line: &str) -> IpBanCommand {
-        use crate::unchained::commands::{route_console_line, ConsoleRoute};
-        let ConsoleRoute::HostModeration(Ok(HostModerationCommand::Change(command))) = route_console_line(line, true, |_| false) else {
+        let (name, args) = crate::unchained::tools::command_parser::command_words(line).unwrap();
+        let Some(Ok(HostModerationCommand::Change(command))) = HostModerationCommand::parse(&name, &args) else {
             panic!("expected host moderation");
         };
         command

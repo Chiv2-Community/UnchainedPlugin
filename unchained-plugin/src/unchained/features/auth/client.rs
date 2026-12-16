@@ -1,5 +1,6 @@
 //! Acquire a signed ticket using the local PlayFab session.
 use super::Playfab;
+use crate::unchained::runtime_modifications::unchained_integration::game_thread::query_game_thread;
 use crate::unchained::tools::hook_globals::{cli_args, globals};
 use server_browser_client_sdk::playfab;
 use std::net::SocketAddr;
@@ -12,14 +13,9 @@ pub(crate) async fn request_join_ticket(target: SocketAddr, account: &str) -> Op
     let mut success_message = "Join token received.";
     playfab::issue_with_session(&cli_args().server_browser_backend, target, account, || async {
         success_message = "PlayFab ID validated. Join token received.";
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread(
-            move || {
-                let token = Playfab::with(|playfab| unsafe { playfab.get_identity()?.get_playfab_auth_token() });
-                let _ = sender.send(token);
-            },
-        );
-        receiver.await.ok().flatten()
+        query_game_thread(|| {
+            Ok(Playfab::with(|playfab| unsafe { playfab.get_identity()?.get_playfab_auth_token() }))
+        }).await.ok().flatten()
     })
     .await
     .inspect(|attempt| {
