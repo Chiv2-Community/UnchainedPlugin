@@ -14,4 +14,5 @@ pub mod mod_list;
 pub mod mod_list_maps;
 pub mod vote;
 mod votes;
+#[cfg(feature = "discord_integration")]
 pub mod discord;
