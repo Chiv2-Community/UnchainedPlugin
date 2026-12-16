@@ -1,25 +1,27 @@
-//! Complete SDK initialization on the game thread after engine startup.
+#[cfg(feature = "server_registration")]
+use crate::unchained::{features::auth::Playfab, tools::hook_globals::cli_args};
+use crate::STARTUP;
 use unchained_sdk::Chivalry2::Engine::Runtime::Launch::LaunchEngineLoop::FEngineLoop;
 
 #[unchained_macros_core::bind_func_detour(FEngineLoop::Init)]
 unsafe fn engine_loop_init_detour(engine: *mut FEngineLoop) -> i32 {
-    let result = unsafe { engine.Init() };
-    let callback = crate::STARTUP.callback.lock().expect("post-init callback").take();
-    if let Some(callback) = callback {
-        if result != 0 {
-            crate::STARTUP.record_native_result(false);
-            return result;
-        }
-        let ready = unsafe { callback.run() };
-        #[cfg(feature = "server_registration")]
-        if ready.is_ok() && !crate::unchained::tools::hook_globals::cli_args().no_validate_players {
-            unsafe { crate::unchained::features::auth::Playfab::initialize() };
-        }
-        crate::STARTUP.record_native_result(ready.is_ok());
-        match ready {
-            Ok(()) => sinfo!("Runtime native bindings initialized."),
-            Err(error) => serror!("Post-engine initialization failed: {error}"),
-        }
+    let Some(callback) = STARTUP.callback.lock().expect("engine init callback").take() else {
+        return unsafe { engine.Init() };
+    };
+
+    // Init loads the first frontend map. Its hook needs the Asset Registry bindings.
+    let bound = unsafe { callback.run() };
+    match &bound {
+        Ok(()) => sinfo!("Runtime native bindings initialized."),
+        Err(error) => serror!("Runtime binding initialization failed: {error}"),
     }
+
+    let result = unsafe { engine.Init() };
+    let ready = result == 0 && bound.is_ok();
+    #[cfg(feature = "server_registration")]
+    if ready && !cli_args().no_validate_players {
+        unsafe { Playfab::initialize() };
+    }
+    STARTUP.record_native_result(ready);
     result
 }

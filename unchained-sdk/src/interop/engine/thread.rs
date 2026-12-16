@@ -1,4 +1,4 @@
-//! Game-thread identity recorded during post-engine initialization.
+//! Game-thread identity recorded at engine init entry.
 use std::{
     sync::OnceLock,
     thread::{self, ThreadId},
@@ -19,7 +19,7 @@ impl GameThread {
         if *Self::global().id.get_or_init(|| current) == current {
             Ok(())
         } else {
-            Err("SDK post-engine initialization ran on a different thread".into())
+            Err("SDK engine initialization ran on a different thread".into())
         }
     }
 
