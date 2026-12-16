@@ -9,6 +9,8 @@ mod ban_lists;
 pub(crate) mod bans;
 #[cfg(feature = "server_registration")]
 pub(crate) mod command_permissions;
+#[cfg(feature = "server_registration")]
+mod roles;
 
 /// Standalone games have authority even without a launcher server flag.
 /// Call on the game thread with a live controller.

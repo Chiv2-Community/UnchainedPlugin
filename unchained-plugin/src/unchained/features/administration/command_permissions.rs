@@ -192,7 +192,7 @@ impl RequiredPermission {
         controller: *mut ATBLPlayerController,
         line: &str,
     ) -> Result<(), &'static str> {
-        let is_host = || unsafe {
+        let is_host = unsafe {
             ATBLPlayerController::from_ptr(controller).is_some_and(|player| super::is_local_host(player))
         };
         self.check_role(is_host, cli_args().no_validate_players, || unsafe {
@@ -202,13 +202,13 @@ impl RequiredPermission {
 
     fn check_role(
         self,
-        is_host: impl FnOnce() -> bool,
+        is_host: bool,
         validation_disabled: bool,
         native_validate: impl FnOnce() -> bool,
     ) -> Result<(), &'static str> {
         let role = self.role.ok_or("No server role configured for command")?;
-        if role == "dev" && is_host() {
-            return Ok(());
+        if is_host {
+            return super::roles::host_has_role(role).then_some(()).ok_or("Missing host role");
         }
         if self.declaration.is_some() && validation_disabled {
             return Err("Player validation is disabled");
@@ -230,18 +230,20 @@ mod tests {
     };
 
     #[test]
-    fn local_dev_is_an_exact_grant_not_a_role_hierarchy() {
+    fn host_inherits_dev_roles_without_granting_them_to_remote_players() {
         let mut permissions = CommandPermissions::default();
         permissions.add_command(&OVERRIDE).unwrap();
         let referee = permissions.server_permission("join").unwrap();
-        let dev = RequiredPermission { role: Some("dev"), ..referee };
-        let host = || true;
-        let remote = || false;
-        assert_eq!(dev.check_role(host, true, || panic!("local host")), Ok(()));
-        assert!(referee.check_role(host, false, || false).is_err());
-        assert!(dev.check_role(remote, false, || false).is_err());
-        assert!(dev.check_role(remote, true, || panic!("validation disabled")).is_err());
-        assert_eq!(dev.check_role(remote, false, || true), Ok(()));
+        let host = true;
+        let remote = false;
+        for role in ["dev", "superadmin", "admin", "limitedadmin"] {
+            let permission = RequiredPermission { role: Some(role), ..referee };
+            assert_eq!(permission.check_role(host, true, || panic!("local host")), Ok(()));
+            assert!(permission.check_role(remote, false, || false).is_err());
+            assert!(permission.check_role(remote, true, || panic!("validation disabled")).is_err());
+            assert_eq!(permission.check_role(remote, false, || true), Ok(()));
+        }
+        assert!(referee.check_role(host, false, || true).is_err());
     }
 
     #[test]
