@@ -13,13 +13,11 @@ use std::env;
 use std::sync::{Mutex, OnceLock};
 use tokio::sync::Notify;
 use crate::unchained::tools::hook_globals::{cli_args, globals, init_globals, CLI_ARGS};
-use serenity::all::ChannelId;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows::Win32::System::Threading::{CreateThread, THREAD_CREATION_FLAGS};
 
 use crate::unchained::features::tokio_runtime::TOKIO_RUNTIME;
-use crate::unchained::features::discord::DiscordConfig;
 
 static STARTUP: RuntimeStartup = RuntimeStartup::new();
 
@@ -65,8 +63,10 @@ async fn initialize_services() {
     features::server_browser::registration::start();
 
     features::events::initialize_subscribers().await;
+    #[cfg(feature = "discord_integration")]
     if let Some(bot_token) = args.discord_bot_token.clone() {
-        features::discord::initialize_discord_system(DiscordConfig {
+        use serenity::all::ChannelId;
+        features::discord::initialize_discord_system(features::discord::DiscordConfig {
             bot_token,
             dashboard_channel_id: args.discord_dashboard_channel_id.map(ChannelId::new),
             general_chat_channel_id: args.discord_general_channel_id.map(ChannelId::new),
