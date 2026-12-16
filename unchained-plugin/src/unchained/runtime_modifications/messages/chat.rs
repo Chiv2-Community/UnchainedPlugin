@@ -107,12 +107,11 @@ fn capture_chat(player: &ATBLPlayerState, message: *const FString, chat_type: u3
         return;
     };
     let player_id = authoritative.then_some(player.base.player_id as u64);
-    let command = player_command(&sender, &message, chat_type, player_id).map(|(line, request)| {
-        #[cfg(feature = "server_registration")]
-        return crate::unchained::features::console::handle_chat(player, line, request);
-        #[cfg(not(feature = "server_registration"))]
-        GameEvent::CommandRequestEvent(request)
-    });
+    let command = player_command(&sender, &message, chat_type, player_id);
+    #[cfg(feature = "server_registration")]
+    let command = command.map(|(line, request)| crate::unchained::features::console::handle_chat(player, line, request));
+    #[cfg(not(feature = "server_registration"))]
+    let command = command.map(|(_, request)| GameEvent::CommandRequestEvent(request));
     EVENT_SYSTEM
         .game_event_publisher
         .publish(GameEvent::GameChatMessageEvent(GameChatMessage {
