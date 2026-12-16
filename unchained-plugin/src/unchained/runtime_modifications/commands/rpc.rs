@@ -1,38 +1,39 @@
 //! Native command role lookup and server dispatch detours.
 use crate::unchained::{
     features::{
-        administration::command_permissions::{CommandPermissions, Side},
+        administration::command_permissions::{CommandPermissions, RequiredPermission, Side},
         console::dispatch_player,
     },
     tools::hook_globals::cli_args,
 };
 use unchained_sdk::Chivalry2::{Engine::FString, TBL::ATBLPlayerController};
 
+unsafe fn command_line(command: *const FString) -> Option<String> {
+    unsafe { command.as_ref() }?.copy_to_string().ok()
+}
+
 #[unchained_macros_core::bind_func_detour(ATBLPlayerController::LookupAdminCommandRole)]
 unsafe fn lookup_role(command: *const FString, role: *mut FString, server: *mut bool) -> bool {
     if role.is_null() || server.is_null() {
         return false;
     }
-    let Some(line) = (unsafe { command.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
+    let Some(line) = (unsafe { command_line(command) }) else {
         return false;
     };
-    let Some(permission) = CommandPermissions::get().and_then(|p| p.native_lookup(&line, cli_args().is_server()))
-    else {
-        return unsafe { ATBLPlayerController::LookupAdminCommandRole(command, role, server) };
-    };
-    let Some(required) = permission.role else {
-        return false;
-    };
-    unsafe {
-        *role = FString::from(required);
-        *server = permission.side == Side::Server;
+    match CommandPermissions::get().and_then(|index| index.native_lookup(&line, cli_args().is_server())) {
+        Some(RequiredPermission { role: Some(required), side, .. }) => unsafe {
+            *role = FString::from(required);
+            *server = side == Side::Server;
+            true
+        },
+        Some(_) => false, // A known role-free command must not fall through to native lookup.
+        None => unsafe { ATBLPlayerController::LookupAdminCommandRole(command, role, server) },
     }
-    true
 }
 
 #[unchained_macros_core::bind_func_detour(ATBLPlayerController::ServerAdminCmd_Implementation, || cli_args().is_server())]
 unsafe fn dispatch(controller: *mut ATBLPlayerController, command: *const FString) {
-    let Some(line) = (unsafe { command.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
+    let Some(line) = (unsafe { command_line(command) }) else {
         swarn!("Rejected unreadable RPC command");
         return;
     };

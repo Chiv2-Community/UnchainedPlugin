@@ -4,7 +4,10 @@ use crate::unchained::{events::models::CommandSource, tools::hook_globals::cli_a
 use crate::unchained::tools::command_parser::valid_rpc_line;
 use std::{any::TypeId, collections::HashMap, sync::OnceLock};
 use unchained_sdk::Chivalry2::TBL::TBLConsole::ConsoleCommandLists;
-use unchained_sdk::Chivalry2::{Engine::FString, TBL::ATBLPlayerController};
+use unchained_sdk::Chivalry2::{
+    Engine::{FString, UObjectType},
+    TBL::ATBLPlayerController,
+};
 
 static COMMANDS: OnceLock<CommandPermissions> = OnceLock::new();
 
@@ -179,9 +182,6 @@ impl RequiredPermission {
         source: CommandSource,
     ) -> Result<TypeId, &'static str> {
         let handler = self.handler(expected.command_type, source)?;
-        if cli_args().no_validate_players {
-            return Err("Player validation is disabled");
-        }
         unsafe { self.validate(controller, line) }?;
         Ok(handler)
     }
@@ -192,13 +192,28 @@ impl RequiredPermission {
         controller: *mut ATBLPlayerController,
         line: &str,
     ) -> Result<(), &'static str> {
-        if self.role.is_none() {
-            return Err("No server role configured for command");
+        let is_host = || unsafe {
+            ATBLPlayerController::from_ptr(controller).is_some_and(|player| super::is_local_host(player))
+        };
+        self.check_role(is_host, cli_args().no_validate_players, || unsafe {
+            controller.ServerAdminCmd_Validate(&FString::from(line))
+        })
+    }
+
+    fn check_role(
+        self,
+        is_host: impl FnOnce() -> bool,
+        validation_disabled: bool,
+        native_validate: impl FnOnce() -> bool,
+    ) -> Result<(), &'static str> {
+        let role = self.role.ok_or("No server role configured for command")?;
+        if role == "dev" && is_host() {
+            return Ok(());
         }
-        if !unsafe { controller.ServerAdminCmd_Validate(&FString::from(line)) } {
-            return Err("Server denied command authorization");
+        if self.declaration.is_some() && validation_disabled {
+            return Err("Player validation is disabled");
         }
-        Ok(())
+        native_validate().then_some(()).ok_or("Server denied command authorization")
     }
 }
 
@@ -213,6 +228,21 @@ mod tests {
         rpc: Some(RpcRole::Required("referee")),
         discord_role: None,
     };
+
+    #[test]
+    fn local_dev_is_an_exact_grant_not_a_role_hierarchy() {
+        let mut permissions = CommandPermissions::default();
+        permissions.add_command(&OVERRIDE).unwrap();
+        let referee = permissions.server_permission("join").unwrap();
+        let dev = RequiredPermission { role: Some("dev"), ..referee };
+        let host = || true;
+        let remote = || false;
+        assert_eq!(dev.check_role(host, true, || panic!("local host")), Ok(()));
+        assert!(referee.check_role(host, false, || false).is_err());
+        assert!(dev.check_role(remote, false, || false).is_err());
+        assert!(dev.check_role(remote, true, || panic!("validation disabled")).is_err());
+        assert_eq!(dev.check_role(remote, false, || true), Ok(()));
+    }
 
     #[test]
     fn server_grant_requires_the_exact_handler_and_source() {
