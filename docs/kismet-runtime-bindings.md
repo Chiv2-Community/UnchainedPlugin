@@ -140,9 +140,11 @@ is Steam-only; other storefronts are skipped pending verification.
 
 The plugin calls `unchained_sdk::initialize` with the module base, cached offsets,
 and platform before engine startup. The SDK initializes early native bindings,
-patches and hooks, and returns a one-shot `PostEngineInitCallback`. Run it on the
-game thread after `FEngineLoop::Init` returns to bind reflected functions, attach
-listeners and apply post-init patches. Dummy print listeners are Steam-only.
+patches and hooks, and returns a one-shot `EngineInitCallback`. Run it on the
+game thread at `FEngineLoop::Init` entry, after native class registration.
+The original `Init` loads the frontend, so the `LoadFrontEndMap` hook and Asset
+Registry methods must already be bound. Publish readiness only after both
+binding and `Init` succeed. Dummy print listeners are Steam-only.
 
 For backend work:
 
