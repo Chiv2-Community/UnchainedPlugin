@@ -10,6 +10,7 @@ pre-build-steps = ["generate-native-binding-docs", "embed-build-metadata"]
 [[bin]]
 name = "mock_server"
 path = "src/mock_server/mock_server.rs"
+required-features = ["discord_integration"]
 
 [lib]
 name = "UnchainedPlugin"

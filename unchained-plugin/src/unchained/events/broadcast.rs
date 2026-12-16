@@ -1,5 +1,4 @@
 //! Shared messages rendered for the console, game chat and Discord.
-use serenity::builder::{CreateEmbed, CreateEmbedFooter, CreateMessage};
 use super::rich_text::Format;
 
 pub use crate::unchained::events::rich_text::RichText;
@@ -73,37 +72,6 @@ impl BroadcastMessage {
     }
 }
 
-impl From<&BroadcastMessage> for CreateMessage {
-    fn from(broadcast: &BroadcastMessage) -> Self {
-        let message = CreateMessage::new();
-        let BroadcastMessage { title, content, fields, footer, color } = broadcast;
-        if title.is_none() && fields.is_empty() && footer.is_none() && color.is_none() {
-            return match content {
-                Some(text) => message.content(text.to_discord()),
-                None => message,
-            };
-        }
-
-        let mut embed = CreateEmbed::new();
-        if let Some(title) = title {
-            embed = embed.title(title.to_discord());
-        }
-        if let Some(content) = content {
-            embed = embed.description(content.to_discord());
-        }
-        for (name, value) in fields {
-            embed = embed.field(name.to_discord(), value.to_discord(), false);
-        }
-        if let Some(footer) = footer {
-            embed = embed.footer(CreateEmbedFooter::new(footer.to_discord()));
-        }
-        if let Some(color) = color {
-            embed = embed.color(*color);
-        }
-        message.embed(embed)
-    }
-}
-
 impl<T: Into<RichText>> From<T> for BroadcastMessage {
     fn from(content: T) -> Self {
         Self::new().content(content)
@@ -138,8 +106,10 @@ mod tests {
         assert_eq!(message.game_chat_parts().1, "\n&lt;name&gt;: A &amp; B\nempty: \n");
     }
 
+    #[cfg(feature = "discord_integration")]
     #[test]
     fn discord_embed_formats_each_field() {
+        use serenity::builder::CreateMessage;
         let discord = serde_json::to_value(CreateMessage::from(&formatted_message())).unwrap();
         let embed = &discord["embeds"][0];
         assert_eq!(embed["title"], "**title**");

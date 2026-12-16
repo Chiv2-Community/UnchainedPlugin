@@ -6,8 +6,9 @@ use crate::unchained::events::models::{
     ActorIdentity, CommandFailed, CommandRejected, CommandRequest, CommandSource, GameEvent, RejectionReason,
 };
 use async_trait::async_trait;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, RwLock};
 use std::collections::{btree_map::Entry, BTreeMap};
+#[cfg(feature = "discord_integration")]
 use crate::unchained::events::broadcast_message::discord::DiscordChat;
 
 type Handlers = BTreeMap<String, Arc<dyn ErasedCommand>>;
@@ -18,7 +19,8 @@ pub struct CommandSubscriber {
     commands: Arc<RwLock<Handlers>>,
     broadcaster: EventPublisher<BroadcastMessage>,
     game_event_publisher: EventPublisher<GameEvent>,
-    discord: Arc<OnceLock<BTreeMap<u64, DiscordChat>>>,
+    #[cfg(feature = "discord_integration")]
+    discord: Arc<std::sync::OnceLock<BTreeMap<u64, DiscordChat>>>,
 }
 
 impl CommandSubscriber {
@@ -30,16 +32,9 @@ impl CommandSubscriber {
             commands: Arc::default(),
             broadcaster: broadcaster.clone(),
             game_event_publisher: game_event_publisher.clone(),
+            #[cfg(feature = "discord_integration")]
             discord: Arc::default(),
         }
-    }
-
-    pub(crate) fn set_discord_channels(&self, channels: BTreeMap<u64, DiscordChat>) {
-        let _ = self.discord.set(channels);
-    }
-
-    pub(crate) fn discord_channel(&self, channel_id: u64) -> Option<&DiscordChat> {
-        self.discord.get()?.get(&channel_id)
     }
 
     fn handler(&self, name: &str) -> Option<Arc<dyn ErasedCommand>> {
@@ -89,10 +84,8 @@ impl CommandSubscriber {
         let Some(help) = self.help(req.source, req.args.iter().any(|arg| arg == "--all")) else { return };
         match req.source {
             CommandSource::Discord => {
-                let ActorIdentity::DiscordUser { channel_id, .. } = req.actor.identity else { return };
-                if let Some(chat) = self.discord_channel(channel_id) {
-                    chat.send((&help).into());
-                }
+                #[cfg(feature = "discord_integration")]
+                self.reply_discord(req, help);
             }
             CommandSource::GameChat => crate::unchained::features::native_chat::send_ingame_message(help.to_plain_text(), None),
             CommandSource::ServerConsole | CommandSource::ClientConsole => sinfo!("{}", help.to_plain_text()),
@@ -103,11 +96,9 @@ impl CommandSubscriber {
         let Some(handler) = self.handler(&req.name) else { return };
         let Some(reply) = handler.on_unauthorized(req).await else { return };
         match &req.actor.identity {
-            ActorIdentity::DiscordUser { channel_id, .. } => {
-                if let Some(chat) = self.discord_channel(*channel_id) {
-                    let message = BroadcastMessage::from(crate::rich_text!("**{}**: {}", req.actor.display_name, reply));
-                    chat.send((&message).into());
-                }
+            ActorIdentity::DiscordUser { .. } => {
+                #[cfg(feature = "discord_integration")]
+                self.reply_discord(req, crate::rich_text!("**{}**: {}", req.actor.display_name, reply).into());
             }
             ActorIdentity::GamePlayer { player_id } | ActorIdentity::AuthorizedRpcPlayer { player_id, .. } => {
                 crate::unchained::features::native_chat::send_player_message(*player_id, reply);
@@ -139,6 +130,24 @@ impl CommandSubscriber {
                 }
                 GameEvent::CommandFailedEvent(CommandFailed { request: req.clone(), error })
             }
+        }
+    }
+}
+
+#[cfg(feature = "discord_integration")]
+impl CommandSubscriber {
+    pub(crate) fn set_discord_channels(&self, channels: BTreeMap<u64, DiscordChat>) {
+        let _ = self.discord.set(channels);
+    }
+
+    pub(crate) fn discord_channel(&self, channel_id: u64) -> Option<&DiscordChat> {
+        self.discord.get()?.get(&channel_id)
+    }
+
+    fn reply_discord(&self, req: &CommandRequest, message: BroadcastMessage) {
+        let ActorIdentity::DiscordUser { channel_id, .. } = req.actor.identity else { return };
+        if let Some(chat) = self.discord_channel(channel_id) {
+            chat.send((&message).into());
         }
     }
 }

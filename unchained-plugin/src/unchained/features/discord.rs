@@ -100,23 +100,22 @@ async fn register_discord_subscribers(config: &DiscordConfig, http: Arc<serenity
     let mut outbox = outbound::outboxes(http);
     let game = &EVENT_SYSTEM.game_event_bus;
     let messages = &EVENT_SYSTEM.message_broadcast_event_bus;
+    let mut replies = std::collections::BTreeMap::new();
 
     if let Some(channel) = config.general_chat_channel_id {
         let chat = DiscordChat(outbox(channel));
+        replies.insert(channel.get(), chat.clone());
         game.subscribe(chat.clone()).await;
         messages.subscribe(chat).await;
     } else {
         swarn!("Discord chat relay disabled: no general chat channel configured.");
     }
 
-    EVENT_SYSTEM.command_subscriber.set_discord_channels(
-        [config.general_chat_channel_id, config.admin_notification_channel_id]
-            .into_iter().flatten().map(|id| (id.get(), DiscordChat(outbox(id)))).collect()
-    );
-
     if let Some(channel) = config.admin_notification_channel_id {
+        let outbox = outbox(channel);
+        replies.insert(channel.get(), DiscordChat(outbox.clone()));
         let alerts = AdminAlertModule {
-            outbox: outbox(channel),
+            outbox,
             mention: config.admin_mention(),
             events: EVENT_SYSTEM.game_event_publisher.clone(),
         };
@@ -126,6 +125,7 @@ async fn register_discord_subscribers(config: &DiscordConfig, http: Arc<serenity
     } else {
         swarn!("Discord admin alert subscriber not registered because admin notification channel is not configured.");
     }
+    EVENT_SYSTEM.command_subscriber.set_discord_channels(replies);
 
     if let Some(channel) = config.dashboard_channel_id {
         game.subscribe(DashboardSubscriber::new(outbox(channel))).await;
