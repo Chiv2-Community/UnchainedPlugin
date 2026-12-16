@@ -16,6 +16,13 @@ use binary_bloodhound::BinaryMatcher;
 use patternsleuth::MemoryTrait;
 use std::os::raw::c_void;
 
+// First direct call in ServerAdminCmd_Validate on the Steam and EGS shipping builds.
+#[cfg(feature = "server_registration")]
+define_pattern_resolver!(
+    ATBLPlayerController__LookupAdminCommandRole,
+    ["48 8B C4 55 48 8D 68 A1 48 81 EC 00 01 00 00 83 79 08 00 4C 89 60 E0 4C 8B E2"]
+);
+
 // The client RPC wrapper dispatches through the controller's ProcessEvent
 // override; intercepting UObject::ProcessEvent is too late to prevent sending.
 // Resolve its FName cache from the registered name, then the wrapper reference.
@@ -95,6 +102,12 @@ pub struct ATBLPlayerController {
 
 #[unchained_macros_core::runtime_bindings]
 impl ATBLPlayerController {
+    /// Native lookup helper used by ServerAdminCmd_Validate; descriptive name (not reflected).
+    /// Receives the full command, an initialized output FString and a separate native policy flag.
+    #[cfg(feature = "server_registration")]
+    #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__LookupAdminCommandRole)]
+    pub unsafe fn LookupAdminCommandRole(command: *const FString, role: *mut FString, special: *mut bool) -> bool {}
+
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__GetOwnershipFromPlayerControllerAndState)]
     pub unsafe fn GetOwnershipFromPlayerControllerAndState(
         result: *mut FOwnershipResponse,
@@ -120,6 +133,12 @@ impl ATBLPlayerController {
     #[rpc]
     #[unchained_macros_core::bind_resolved_func(ATBLPlayerController__ServerSubmitIdToken)]
     pub unsafe fn ServerSubmitIdToken(self: *mut Self, token: *const FString) {}
+
+    /// # Safety
+    /// Call on the game thread with a live controller and a borrowed native string.
+    #[cfg(feature = "server_registration")]
+    #[rpc(with_validation = true)]
+    pub unsafe fn ServerAdminCmd(self: *mut Self, command: *const FString) {}
 
     /// # Safety
     /// Call on the game thread with a live controller.
@@ -166,4 +185,15 @@ impl ATBLPlayerController {
 
     #[rpc]
     pub unsafe fn ClientReceiveLocalizedChat(self: *mut Self, message: *const FText, channel: u32) {}
+}
+
+#[cfg(feature = "server_registration")]
+impl ATBLPlayerController {
+    /// # Safety
+    /// Read on the game thread; the returned borrow cannot outlive the native player state.
+    pub unsafe fn command_player_state<'a>(controller: *mut Self) -> Option<&'a ATBLPlayerState> {
+        use crate::Chivalry2::Engine::UObjectType;
+        let controller = unsafe { Self::from_ptr(controller) }?;
+        unsafe { ATBLPlayerState::from_ptr(controller.base.base.player_state) }
+    }
 }
