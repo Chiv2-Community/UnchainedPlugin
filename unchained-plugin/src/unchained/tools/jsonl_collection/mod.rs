@@ -37,13 +37,13 @@ mod mutation;
 mod snapshot;
 use snapshot::Rows;
 mod watch;
+pub(crate) use super::file_sync::has_lock_suffix;
 use file::FileStamp;
 use parking_lot::{Condvar, Mutex, RwLock};
 use serde::{de::DeserializeOwned, Serialize};
 pub use snapshot::{JsonlEntry, RecordPosition, Snapshot};
 use std::{
     collections::{HashMap, VecDeque},
-    ffi::OsStr,
     hash::Hash,
     path::{Path, PathBuf},
     sync::Arc,
@@ -463,14 +463,6 @@ impl<K: Eq + Hash, I: Eq + Hash, T: DeserializeOwned> Inner<K, I, T> {
         progress.pending.pop_front().expect("completed write");
         let _ = done.send(result);
     }
-}
-
-/// Whether the filename ends in the reserved `.lock` suffix, ignoring ASCII case.
-pub(crate) fn has_lock_suffix(filename: &OsStr) -> bool {
-    filename
-        .as_encoded_bytes()
-        .last_chunk::<5>()
-        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".lock"))
 }
 
 #[cfg(test)]
