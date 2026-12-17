@@ -82,6 +82,8 @@ fn periodic_reload_recovers_without_a_directory_notification() {
     let mut options = JsonFileOptions::<u32>::default();
     options.check_interval = Duration::from_millis(50);
     let file = JsonFile::open_with_options(&path, options).unwrap();
+    // A writer preparing an atomic replacement must not block readers.
+    let _lock = file_sync::try_lock(&path).unwrap();
     fs::write(other, "2").unwrap();
     eventually(|| file.snapshot().as_deref() == Ok(&2));
 }
