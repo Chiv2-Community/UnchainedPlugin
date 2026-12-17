@@ -1,8 +1,9 @@
 //! Client console forwarding and server-side dispatch of declared commands.
-use crate::unchained::features::administration::command_permissions::{CommandPermissions, RequiredPermission};
+use crate::unchained::features::administration::command_permissions::{admin_command, CommandPermissions, RequiredPermission};
 use crate::unchained::{
     events::models::{ActorIdentity, CommandActor, CommandRequest, CommandSource, GameEvent, RejectionReason, RolePrincipal},
     features::events::EVENT_SYSTEM,
+    modules::administration::AccountBanCommand,
     runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
     runtime_modifications::hosting::permissions::principal,
     tools::{
@@ -16,13 +17,15 @@ use unchained_sdk::Chivalry2::{
 };
 
 pub(crate) fn try_forward_console(line: &str) -> bool {
-    let Some(d) = CommandPermissions::get()
-        .and_then(|p| p.server_permission(line))
-        .and_then(|p| p.declaration)
-    else {
+    let Some(permission) = CommandPermissions::get().and_then(|p| p.server_permission(line)) else {
         return false;
     };
-    if !d.sources.contains(&CommandSource::ClientConsole) || !valid_rpc_line(line) {
+    let allowed = match permission.declaration {
+        Some(command) => command.sources.contains(&CommandSource::ClientConsole),
+        None if AccountBanCommand::split_rpc(line).is_some() => true,
+        None => return false,
+    };
+    if !allowed || !valid_rpc_line(line) {
         swarn!("Command cannot be sent from the client console");
         return true;
     }
@@ -67,7 +70,7 @@ pub(crate) unsafe fn dispatch_player(
     line: &str,
     permission: RequiredPermission,
 ) {
-    let Some(command) = parse_command(line) else {
+    let Some(command) = parse_command(admin_command(line).unwrap_or(line)) else {
         swarn!("Rejected malformed RPC command");
         return;
     };

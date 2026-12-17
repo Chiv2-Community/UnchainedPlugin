@@ -11,6 +11,12 @@ use unchained_sdk::Chivalry2::{
 
 static COMMANDS: OnceLock<CommandPermissions> = OnceLock::new();
 
+/// The game forwards the `admin` prefix; plugin console commands arrive without it.
+pub(crate) fn admin_command(line: &str) -> Option<&str> {
+    let (prefix, command) = line.trim_start().split_once(char::is_whitespace)?;
+    prefix.eq_ignore_ascii_case("admin").then(|| command.trim_start())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Side {
     Client,
@@ -88,14 +94,12 @@ impl CommandPermissions {
             return Err("Invalid RPC command line");
         }
         Self::get().ok_or("Server role index unavailable")?
-            .server_permission(line).ok_or("Unknown server command")
+            .server_permission(admin_command(line).unwrap_or(line)).ok_or("Unknown server command")
     }
 
     pub(crate) fn native_lookup(&self, line: &str, on_server: bool) -> Option<RequiredPermission> {
-        if let Some((prefix, command)) = line.trim().split_once(char::is_whitespace) {
-            if prefix.eq_ignore_ascii_case("admin") {
-                return self.server_permission(command);
-            }
+        if let Some(command) = admin_command(line) {
+            return self.server_permission(command);
         }
         let [client, server] = self.lookup(line);
         if on_server { server.or(client) } else { client.or(server) }
@@ -272,6 +276,12 @@ mod tests {
         index.get_required_permission("stat FPS", Client, None);
         index.get_required_permission("stat", Server, Some("referee"));
         assert_eq!(index.native_lookup(line, on_server).unwrap().role, expected);
+    }
+
+    #[test]
+    fn admin_prefix_preserves_the_command_and_arguments() {
+        assert_eq!(admin_command(" AdMiN  SaY \"Mixed  Case\""), Some("SaY \"Mixed  Case\""));
+        assert_eq!(admin_command("adminchat hello"), None);
     }
 
     #[test]
