@@ -106,6 +106,7 @@ pub(crate) fn apply_reload() {
     }) {
         return;
     }
+    sdebug!("Applying updated permissions to connected players");
     let objects = unsafe { &*GUObjectArray.read() };
     PLAYERS.with_borrow_mut(|players| {
         players.retain(|(weak, principal)| {

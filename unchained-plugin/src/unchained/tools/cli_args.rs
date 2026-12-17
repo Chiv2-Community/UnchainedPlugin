@@ -68,6 +68,9 @@ pub struct CLIArgs {
     /// Override the host-managed PlayFab access-group file.
     #[arg(long)]
     pub permissions_file: Option<std::path::PathBuf>,
+    /// Seconds between fallback checks for missed permissions changes.
+    #[arg(long, default_value = "30")]
+    pub permissions_check_interval_secs: std::num::NonZeroU32,
 
     #[arg(long, default_value = "https://servers.polehammer.net")]
     pub server_browser_backend: String,
@@ -185,7 +188,8 @@ impl std::fmt::Debug for CLIArgs {
             };
         }
         public_fields!(
-            legacy_backend_banlist, ban_list_file, ban_list_check_interval_secs, permissions_file, server_mods,
+            legacy_backend_banlist, ban_list_file, ban_list_check_interval_secs,
+            permissions_file, permissions_check_interval_secs, server_mods,
             is_unchained, rcon_port, apply_desync_patch, is_headless, next_map, launched_profile,
             unchained_profile_location, playable_listen, register, no_validate_players,
             local_ip, local_ip_explicit, use_ipv6, platform, saved_dir_suffix, log4rs_yaml,
