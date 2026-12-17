@@ -1,5 +1,10 @@
 use crate::unchained::events::models::{CommandActor, CommandRequest, CommandSource};
 
+#[cfg(feature = "server_registration")]
+pub(crate) fn valid_rpc_line(line: &str) -> bool {
+    !line.contains(['\0', '\r', '\n']) && line.encode_utf16().count() < 8192
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
     pub name: String,

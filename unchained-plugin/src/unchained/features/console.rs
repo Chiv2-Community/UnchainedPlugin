@@ -1,0 +1,91 @@
+//! Server-side dispatch of declared commands.
+use crate::unchained::features::administration::command_permissions::{CommandPermissions, RequiredPermission};
+use crate::unchained::{
+    events::models::{ActorIdentity, CommandActor, CommandRequest, CommandSource, GameEvent, RejectionReason},
+    features::events::EVENT_SYSTEM,
+    tools::command_parser::parse_command,
+};
+use unchained_sdk::Chivalry2::TBL::{ATBLPlayerController, ATBLPlayerState};
+
+/// The chat hook already parsed the authoritative player's message.
+pub(crate) fn handle_chat(player: &ATBLPlayerState, line: &str, request: CommandRequest) -> GameEvent {
+    let Some(expected) = EVENT_SYSTEM.command_subscriber.declaration(&request.name).filter(|d| d.rpc.is_some()) else {
+        return GameEvent::CommandRequestEvent(request);
+    };
+    let Some(controller) = (unsafe { super::native_chat::player_controller(player) }) else {
+        return player_event(request, Err("Chat sender does not match the invoking player"));
+    };
+    let verdict = CommandPermissions::resolve_rpc(line).and_then(|permission| unsafe {
+        permission.authorize_plugin(controller, line, expected, request.source)
+    });
+    player_event(request, verdict)
+}
+
+fn player_event(mut request: CommandRequest, verdict: Result<std::any::TypeId, &'static str>) -> GameEvent {
+    match verdict {
+        Ok(command_type) => {
+            let ActorIdentity::GamePlayer { player_id, .. } = request.actor.identity else {
+                unreachable!("only player requests enter RPC authorization");
+            };
+            request.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id, command_type };
+            GameEvent::CommandRequestEvent(request)
+        }
+        Err(reason) => request.rejected(RejectionReason::Unauthorized(reason.into())),
+    }
+}
+
+pub(crate) unsafe fn dispatch_player(
+    controller: *mut ATBLPlayerController,
+    line: &str,
+    permission: RequiredPermission,
+) {
+    let Some(command) = parse_command(line) else {
+        swarn!("Rejected malformed RPC command");
+        return;
+    };
+    let Some(player) = (unsafe { ATBLPlayerController::command_player_state(controller) }) else {
+        swarn!("Rejected RPC command without player state");
+        return;
+    };
+    let Ok(display_name) = player.base.player_name_private.copy_to_string() else {
+        swarn!("Rejected RPC command without player name");
+        return;
+    };
+    let actor = CommandActor::player(player.base.player_id as u64, display_name);
+    let request = command.into_request(actor, CommandSource::ClientConsole);
+    let verdict = EVENT_SYSTEM.command_subscriber.declaration(&request.name)
+        .ok_or("Command handler unavailable")
+        .and_then(|expected| unsafe { permission.authorize_plugin(controller, line, expected, request.source) });
+    EVENT_SYSTEM.game_event_publisher.publish(player_event(request, verdict));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::unchained::{modules::say::SayArgs, test_utils::mock_actor};
+
+    fn request() -> CommandRequest {
+        parse_command("SaY \"Mixed Case\"").unwrap()
+            .into_request(mock_actor("Player"), CommandSource::ClientConsole)
+    }
+
+    #[test]
+    fn denial_keeps_the_unprivileged_player() {
+        let GameEvent::CommandRejectedEvent(denied) = player_event(request(), Err("Denied")) else {
+            panic!("expected rejection");
+        };
+        assert!(matches!(denied.rejection_reason, RejectionReason::Unauthorized(reason) if reason == "Denied"));
+        assert!(matches!(denied.request.actor.identity, ActorIdentity::GamePlayer { player_id: 123 }));
+    }
+
+    #[test]
+    fn grant_keeps_the_original_arguments_and_binds_the_handler() {
+        let expected = std::any::TypeId::of::<SayArgs>();
+        let GameEvent::CommandRequestEvent(granted) = player_event(request(), Ok(expected)) else {
+            panic!("expected authorized request");
+        };
+        assert_eq!(granted.raw_args, "\"Mixed Case\"");
+        assert!(matches!(granted.actor.identity,
+            ActorIdentity::AuthorizedRpcPlayer { player_id: 123, command_type } if command_type == expected));
+    }
+}

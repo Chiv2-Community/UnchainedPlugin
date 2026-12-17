@@ -22,3 +22,6 @@ pub mod discord;
 pub mod native_chat;
 
 pub mod config_overrides;
+
+#[cfg(feature = "server_registration")]
+pub(crate) mod console;

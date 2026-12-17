@@ -5,9 +5,10 @@ use unchained_sdk::Chivalry2::TBL::{ATBLGameMode, ATBLPlayerController, ATBLPlay
 use crate::unchained::events::models::GameChatMessage;
 use crate::unchained::events::models::GameEvent;
 use crate::unchained::events::models::{
-    ChatSource, CommandActor, CommandSource,
+    ChatSource, CommandActor, CommandRequest, CommandSource,
 };
 use crate::unchained::features::events::EVENT_SYSTEM;
+use crate::unchained::features::administration::is_local_host;
 use crate::unchained::tools::command_parser::parse_command;
 use regex::Regex;
 
@@ -26,6 +27,12 @@ pub(crate) unsafe fn client_receive_chat_detour(
             capture_chat(player, message, chat_type, false);
         }
     }
+    // Only the host's own chat gets a local dev marker. Keep native flags for all senders.
+    let is_sender_dev = is_sender_dev || !sender.is_null() && unsafe {
+        ATBLPlayerController::from_ptr(this).is_some_and(|recipient| {
+            recipient.base.base.player_state == sender.cast() && is_local_host(recipient)
+        })
+    };
     unsafe {
         this.ClientReceiveChat_Implementation(sender, message, chat_type, is_sender_dev, override_color);
     }
@@ -107,7 +114,11 @@ fn capture_chat(player: &ATBLPlayerState, message: *const FString, chat_type: u3
         return;
     };
     let player_id = authoritative.then_some(player.base.player_id as u64);
-    let command = player_command_event(&sender, &message, chat_type, player_id);
+    let command = player_command(&sender, &message, chat_type, player_id);
+    #[cfg(feature = "server_registration")]
+    let command = command.map(|(line, request)| crate::unchained::features::console::handle_chat(player, line, request));
+    #[cfg(not(feature = "server_registration"))]
+    let command = command.map(|(_, request)| GameEvent::CommandRequestEvent(request));
     EVENT_SYSTEM
         .game_event_publisher
         .publish(GameEvent::GameChatMessageEvent(GameChatMessage {
@@ -123,7 +134,7 @@ fn capture_chat(player: &ATBLPlayerState, message: *const FString, chat_type: u3
     }
 }
 
-fn player_command_event(sender: &str, message: &str, chat_type: EChatType, player_id: Option<u64>) -> Option<GameEvent> {
+fn player_command<'a>(sender: &str, message: &'a str, chat_type: EChatType, player_id: Option<u64>) -> Option<(&'a str, CommandRequest)> {
     let player_id = player_id?;
     if chat_type != EChatType::AllSay {
         return None;
@@ -131,7 +142,7 @@ fn player_command_event(sender: &str, message: &str, chat_type: EChatType, playe
     let content = message.strip_prefix('!')?;
     let command = parse_command(content)?;
     let actor = CommandActor::player(player_id, sender.into());
-    Some(GameEvent::CommandRequestEvent(command.into_request(actor, CommandSource::GameChat)))
+    Some((content, command.into_request(actor, CommandSource::GameChat)))
 }
 
 fn system_message(line: &str) -> Option<(EChatType, Option<&str>, &str)> {
@@ -171,11 +182,8 @@ mod tests {
 
     #[test]
     fn global_player_command_preserves_arguments() {
-        let Some(GameEvent::CommandRequestEvent(command)) =
-            player_command_event("Player", "!vote kick\nreason", EChatType::AllSay, Some(42))
-        else {
-            panic!("missing command event");
-        };
+        let (line, command) = player_command("Player", "!vote kick\nreason", EChatType::AllSay, Some(42)).unwrap();
+        assert_eq!(line, "vote kick\nreason");
         assert_eq!(command.name, "vote");
         assert!(matches!(command.actor.identity, ActorIdentity::GamePlayer { player_id: 42, .. }));
         assert_eq!(command.args, ["kick", "reason"]);
@@ -184,7 +192,7 @@ mod tests {
 
     #[test]
     fn receiving_clients_never_dispatch_player_commands() {
-        assert!(player_command_event("Player", "!help", EChatType::AllSay, None).is_none());
+        assert!(player_command("Player", "!help", EChatType::AllSay, None).is_none());
     }
 
     #[test]
@@ -194,23 +202,19 @@ mod tests {
             .copied()
             .filter(|channel| *channel != EChatType::AllSay)
         {
-            assert!(player_command_event("Player", "!vote kick", channel, Some(42)).is_none());
+            assert!(player_command("Player", "!vote kick", channel, Some(42)).is_none());
         }
     }
 
     #[test_case::test_case("hello\nworld"; "ordinary_chat")]
     #[test_case::test_case("!"; "empty_command")]
     fn global_noncommands_are_ignored(message: &str) {
-        assert!(player_command_event("Player", message, EChatType::AllSay, Some(42)).is_none());
+        assert!(player_command("Player", message, EChatType::AllSay, Some(42)).is_none());
     }
 
     #[test]
     fn console_named_player_keeps_game_chat_identity() {
-        let Some(GameEvent::CommandRequestEvent(command)) =
-            player_command_event("Console", "!cmd quit", EChatType::AllSay, Some(42))
-        else {
-            panic!("missing command event");
-        };
+        let (_, command) = player_command("Console", "!cmd quit", EChatType::AllSay, Some(42)).unwrap();
         assert_eq!(command.source, CommandSource::GameChat);
         assert!(matches!(
             command.actor.identity,

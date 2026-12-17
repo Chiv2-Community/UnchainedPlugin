@@ -1,11 +1,10 @@
-//! Diagnostics and native console routing.
+//! Logging-only hooks; native behavior is unchanged.
 
 use unchained_sdk::Chivalry2::Engine::Runtime::Engine::EngineUtils::FConsoleOutputDevice;
 use unchained_sdk::Chivalry2::Engine::Runtime::Engine::Kismet::GameplayStatics::UGameplayStatics;
 #[cfg(feature = "kismet_log")]
 use unchained_sdk::Chivalry2::Engine::{FFrame, UObject};
 use unchained_sdk::Chivalry2::Engine::{FName, FString, USaveGame, TCHAR};
-use unchained_sdk::Chivalry2::TBL::TBLUtilityLibrary::TBLUtility;
 use unchained_sdk::Chivalry2::TBL::UserFeedbackAndBugReportsLibrary::UUserFeedbackAndBugReportsLibrary;
 
 #[unchained_macros_core::bind_func_detour(UUserFeedbackAndBugReportsLibrary::GetGameInfo)]
@@ -16,21 +15,6 @@ pub(crate) unsafe fn get_game_info_detour(
     let result = unsafe { UUserFeedbackAndBugReportsLibrary::GetGameInfo(storage, world) };
     sinfo!("{}", unsafe { (&*result).to_string() });
     result
-}
-
-#[unchained_macros_core::bind_func_detour(TBLUtility::ExecuteConsoleCommand)]
-pub(crate) unsafe fn execute_console_command_detour(command: *const FString) {
-    use crate::unchained::features::console_input::{dispatch_console_line, ConsoleInput};
-    let Some(text) = (unsafe { command.as_ref() }) else { return };
-    if crate::STARTUP.native_ready() {
-        if let Ok(line) = text.copy_to_string() {
-            if dispatch_console_line(&line, ConsoleInput::Engine).is_none() {
-                return;
-            }
-        }
-    }
-    sinfo!("Executing: {}", text);
-    unsafe { TBLUtility::ExecuteConsoleCommand(command) }
 }
 
 #[unchained_macros_core::bind_func_detour(UGameplayStatics::LoadGameFromSlot)]
