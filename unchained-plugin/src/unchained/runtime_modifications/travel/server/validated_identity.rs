@@ -8,6 +8,7 @@ use crate::unchained::{
     tools::hook_globals::{cli_args, globals},
 };
 use crate::unchained::features::auth::identity::OnlinePlayerId;
+use crate::unchained::{events::models::RolePrincipal, runtime_modifications::hosting::permissions};
 use crate::unchained::tools::playfab_id;
 use std::{cell::RefCell, time::{Duration, Instant}};
 use unchained_sdk::Chivalry2::{
@@ -24,11 +25,14 @@ unsafe fn restore_same_account(mode: *mut AGameMode, controller: *mut APlayerCon
         return unsafe { mode.FindInactivePlayer(controller) };
     }
     // Login assigned this ID before SetPlayer/PostLogin reached the lookup.
-    let account = unsafe { ATBLPlayerState::from_ptr((*controller).base.player_state) }
-        .and_then(|state| unsafe { state.playfab_oss_unique_id.to_native_string() });
+    let Some(state) = (unsafe { ATBLPlayerState::from_ptr((*controller).base.player_state) }) else {
+        return false;
+    };
+    let account = unsafe { state.playfab_oss_unique_id.to_native_string() };
     let Some(account) = account.filter(|account| playfab_id::valid_account_id_string(account)) else {
         return false;
     };
+    let principal = permissions::principal(state);
     // Keep UE's restore/override/reactivation behavior, but never let its
     // network-ID or address/name match cross a verified account boundary.
     let saved = unsafe { std::mem::replace(&mut (*mode).inactive_player_array, TArray::new()) };
@@ -70,6 +74,15 @@ unsafe fn restore_same_account(mode: *mut AGameMode, controller: *mut APlayerCon
     inactive.clear();
     for state in merged {
         inactive.push(state);
+    }
+    // UE can replace the login PlayerState. Only carry the verified account across that swap.
+    if let (true, Some(RolePrincipal::Account(verified))) = (restored, principal) {
+        let player = unsafe { (*controller).base.player_state };
+        let id = unsafe { ATBLPlayerState::from_ptr(player) }
+            .and_then(|state| unsafe { state.playfab_oss_unique_id.to_native_string() });
+        if id.is_some_and(|id| id.eq_ignore_ascii_case(&verified)) {
+            unsafe { permissions::remember(player.cast(), verified) };
+        }
     }
     restored
 }
@@ -197,7 +210,7 @@ unsafe fn assign_verified_identity(
             .SetPlayFabOSSUniqueId(id)
     };
     if cli_args().is_server() {
-        unsafe { crate::unchained::runtime_modifications::hosting::permissions::remember(state.cast(), account) };
+        unsafe { permissions::remember(state.cast(), account) };
     }
     Ok(())
 }
