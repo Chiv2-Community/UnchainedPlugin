@@ -68,6 +68,12 @@ pub async fn initialize_subscribers() {
     #[cfg(feature = "mod_management")]
     commands.register(DumpModsCommand);
     commands.register(GameInfoCommand);
+    #[cfg(feature = "server_registration")]
+    {
+        use crate::unchained::modules::administration_roles::{AddRole, RemoveRole};
+        commands.register(AddRole);
+        commands.register(RemoveRole);
+    }
 
     messages.subscribe(ConsoleChatBroadcastSubscriber {}).await;
     messages.subscribe(InGameChatBroadcastSubscriber).await;

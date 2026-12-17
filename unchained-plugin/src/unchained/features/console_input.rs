@@ -26,8 +26,11 @@ impl ConsoleInput {
     }
 
     fn allows(self, name: &str, declaration: &CommandDeclaration) -> bool {
-        // Engine calls lack a player identity. Loopback RCON historically grants only `say`.
-        declaration.rpc.is_none() || matches!(self, Self::Stdin) || (matches!(self, Self::Rcon) && name == "say")
+        declaration.rpc.is_none() || match self {
+            Self::Stdin => true,
+            Self::Engine => false,
+            Self::Rcon => name == "say" || (cfg!(feature = "server_registration") && matches!(name, "add-role" | "remove-role")),
+        }
     }
 }
 
@@ -119,11 +122,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rcon_only_grants_say_among_privileged_commands() {
+    fn rcon_grants_say_and_role_edits_but_not_cmd() {
         use crate::unchained::commands::CommandArgs;
         use crate::unchained::modules::{cmd::CmdArgs, say::SayArgs};
         assert!(ConsoleInput::Rcon.allows("say", &SayArgs::DECLARATION));
         assert!(!ConsoleInput::Rcon.allows("cmd", &CmdArgs::DECLARATION));
+        #[cfg(feature = "server_registration")]
+        {
+            use crate::unchained::modules::administration_roles::{AddRoleArgs, RemoveRoleArgs};
+            assert!(ConsoleInput::Rcon.allows("add-role", &AddRoleArgs::DECLARATION));
+            assert!(ConsoleInput::Rcon.allows("remove-role", &RemoveRoleArgs::DECLARATION));
+        }
         assert!(!ConsoleInput::Engine.allows("cmd", &CmdArgs::DECLARATION));
         assert!(ConsoleInput::Stdin.allows("cmd", &CmdArgs::DECLARATION));
         assert_eq!(

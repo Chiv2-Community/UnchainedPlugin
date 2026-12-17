@@ -260,10 +260,10 @@ mod tests {
         let mut req = mock_command_request(mock_actor("Player"), "rpc-test", vec!["two words".into()]);
         req.source = CommandSource::ClientConsole;
         assert!(handler.execute(&req).await.is_err());
-        req.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id: 10, command_type: TypeId::of::<TestArgs>() };
+        req.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id: 10, principal: None, command_type: TypeId::of::<TestArgs>() };
         assert!(handler.execute(&req).await.is_err());
         assert!(!executed.load(Ordering::SeqCst));
-        req.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id: 10, command_type: TypeId::of::<RpcArgs>() };
+        req.actor.identity = ActorIdentity::AuthorizedRpcPlayer { player_id: 10, principal: None, command_type: TypeId::of::<RpcArgs>() };
         assert!(handler.help(req.source, false).contains("[referee]"));
         handler.execute(&req).await.unwrap();
         assert!(executed.load(Ordering::SeqCst));

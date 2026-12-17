@@ -28,8 +28,7 @@ pub(super) fn host_roles(graph: &Inheritance) -> BTreeSet<String> {
 }
 
 pub(super) fn host_has_role(role: &str) -> bool {
-    static HOST: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| host_roles(&defaults()));
-    HOST.contains(&role.to_ascii_lowercase())
+    super::permissions::snapshot().host_roles().contains(&role.to_ascii_lowercase())
 }
 
 #[cfg(test)]

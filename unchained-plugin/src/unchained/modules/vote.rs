@@ -244,6 +244,7 @@ mod tests {
         assert!(voting.active.lock().unwrap().is_some());
         req.actor.identity = ActorIdentity::AuthorizedRpcPlayer {
             player_id: 123,
+            principal: None,
             command_type: std::any::TypeId::of::<CancelVoteArgs>(),
         };
         commands.on_event(&GameEvent::CommandRequestEvent(req)).await;

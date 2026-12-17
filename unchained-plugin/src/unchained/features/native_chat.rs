@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 use crate::unchained::runtime_modifications::unchained_integration::game_thread::run_on_game_thread;
 
 /// On the game thread, check that the owner still points back to this player.
-pub(super) unsafe fn player_controller(player: &ATBLPlayerState) -> Option<*mut ATBLPlayerController> {
+pub(crate) unsafe fn player_controller(player: &ATBLPlayerState) -> Option<*mut ATBLPlayerController> {
     let owner = player.base.base.base.owner.cast::<ATBLPlayerController>();
     let controller = ATBLPlayerController::from_ptr(owner)?;
     std::ptr::eq(controller.base.base.player_state, &player.base).then_some(owner)

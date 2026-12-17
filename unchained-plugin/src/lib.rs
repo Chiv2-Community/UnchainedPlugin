@@ -261,6 +261,10 @@ fn postinit_rustlib() {
             TOKIO_RUNTIME.spawn(features::auth::keys::maintain());
         }
     }
+    #[cfg(feature = "server_registration")]
+    if let Err(error) = features::administration::permissions::start() {
+        swarn!("Cannot start host permissions; no remote roles granted: {error}");
+    }
     unsafe { seh::install() };
 
     TOKIO_RUNTIME.spawn(initialize_services());

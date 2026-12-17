@@ -23,6 +23,10 @@ pub(crate) unsafe fn tick_detour(this: *mut UGameEngine, delta: f32, state: u8) 
         return;
     }
     ENABLE_IPV6.call_once(|| queue_native_command("net.DisableIPv6 0"));
+    #[cfg(feature = "server_registration")]
+    if crate::cli_args().is_server() {
+        crate::unchained::runtime_modifications::hosting::permissions::apply_reload();
+    }
     let jobs = match JOB_QUEUE.try_lock() {
         Ok(mut queue) => std::mem::take(&mut *queue),
         Err(_) => Vec::new(),

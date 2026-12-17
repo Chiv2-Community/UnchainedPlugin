@@ -49,7 +49,9 @@ pub(crate) unsafe fn broadcast_chat_detour(
     if let Some(player) =
         unsafe { AActor::from_ptr(sender).and_then(|actor| actor_player_state(actor)) }
     {
-        capture_chat(player, message, chat_type, crate::cli_args().is_server() && has_authority());
+        if capture_chat(player, message, chat_type, crate::cli_args().is_server() && has_authority()) {
+            return;
+        }
     }
     unsafe {
         this.BroadcastChat(sender, message, chat_type, override_color);
@@ -102,36 +104,45 @@ unsafe fn actor_player_state(sender: &AActor) -> Option<&ATBLPlayerState> {
     }
 }
 
-fn capture_chat(player: &ATBLPlayerState, message: *const FString, chat_type: u32, authoritative: bool) {
+/// Return true when a role edit must not reach the native chat broadcast.
+fn capture_chat(player: &ATBLPlayerState, message: *const FString, chat_type: u32, authoritative: bool) -> bool {
     let Some(message) = (unsafe { message.as_ref() }).and_then(|s| s.copy_to_string().ok()) else {
-        return;
+        return false;
     };
     let Some(chat_type) = EChatType::from_repr(chat_type as usize) else {
         swarn!("Invalid native chat type: {chat_type}");
-        return;
+        return false;
     };
+    #[cfg(feature = "server_registration")]
+    let private = crate::cli_args().is_server()
+        && message.strip_prefix('!').and_then(|line| line.split_whitespace().next())
+            .is_some_and(crate::unchained::modules::administration_roles::is_role_command);
+    #[cfg(not(feature = "server_registration"))]
+    let private = false;
     let Ok(sender) = player.base.player_name_private.copy_to_string() else {
-        return;
+        return private;
     };
     let player_id = authoritative.then_some(player.base.player_id as u64);
     let command = player_command(&sender, &message, chat_type, player_id);
     #[cfg(feature = "server_registration")]
+    let private = private || command.as_ref().is_some_and(|(_, req)|
+        crate::unchained::modules::administration_roles::is_role_command(&req.name));
+    #[cfg(feature = "server_registration")]
     let command = command.map(|(line, request)| crate::unchained::features::console::handle_chat(player, line, request));
     #[cfg(not(feature = "server_registration"))]
     let command = command.map(|(_, request)| GameEvent::CommandRequestEvent(request));
-    EVENT_SYSTEM
-        .game_event_publisher
-        .publish(GameEvent::GameChatMessageEvent(GameChatMessage {
+    let events = &EVENT_SYSTEM.game_event_publisher;
+    if !private {
+        events.publish(GameEvent::GameChatMessageEvent(GameChatMessage {
             sender,
             message,
-            chat_source: ChatSource::Player {
-                channel: chat_type,
-                faction: Some(player.faction),
-            },
+            chat_source: ChatSource::Player { channel: chat_type, faction: Some(player.faction) },
         }));
-    if let Some(event) = command {
-        EVENT_SYSTEM.game_event_publisher.publish(event);
     }
+    if let Some(event) = command {
+        events.publish(event);
+    }
+    private
 }
 
 fn player_command<'a>(sender: &str, message: &'a str, chat_type: EChatType, player_id: Option<u64>) -> Option<(&'a str, CommandRequest)> {
