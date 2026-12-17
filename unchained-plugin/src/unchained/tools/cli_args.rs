@@ -72,7 +72,7 @@ pub struct CLIArgs {
     #[arg(long)]
     pub permissions_max_bytes: Option<std::num::NonZeroU64>,
     /// Seconds between fallback checks for missed permissions changes.
-    #[arg(long, default_value = "30")]
+    #[arg(long, default_value = "300")]
     pub permissions_check_interval_secs: std::num::NonZeroU32,
 
     #[arg(long, default_value = "https://servers.polehammer.net")]

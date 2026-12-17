@@ -50,11 +50,11 @@ impl Permissions {
         Ok(())
     }
 
-    pub(crate) fn effective_roles(&self, id: &str) -> BTreeSet<String> {
+    fn effective_roles(&self, id: &str) -> BTreeSet<String> {
         roles::expand(&self.role_inheritence, self.user_roles.get(id).cloned().unwrap_or_default())
     }
 
-    pub(crate) fn host_roles(&self) -> BTreeSet<String> {
+    pub(super) fn host_roles(&self) -> BTreeSet<String> {
         roles::host_roles(&self.role_inheritence)
     }
 
@@ -113,17 +113,13 @@ pub(crate) fn snapshot() -> Arc<Permissions> {
 type Grants = BTreeMap<String, BTreeSet<String>>;
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PermissionsFile {
-    #[serde(default)]
-    user_roles: Grants,
-    role_inheritence: Option<Inheritance>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 enum StoredPermissions {
-    Current(PermissionsFile),
+    Current {
+        #[serde(default)]
+        user_roles: Grants,
+        role_inheritence: Option<Inheritance>,
+    },
     Legacy(Grants),
 }
 
@@ -143,36 +139,36 @@ fn role(name: &str) -> Result<String, &'static str> {
     .ok_or("Invalid role name")
 }
 
-fn decode(bytes: &[u8]) -> Result<Decoded<Permissions>, String> {
-    let (input, inheritance) = match serde_json::from_slice(bytes).map_err(|e| e.to_string())? {
-        StoredPermissions::Current(file) => (file.user_roles, file.role_inheritence),
-        StoredPermissions::Legacy(roles) => (roles, None),
-    };
-    let mut user_roles = Grants::new();
-    for (id, roles) in input {
-        let id = account(&id)?;
-        let roles = roles.into_iter().map(|name| role(&name)).collect::<Result<_, _>>()?;
-        if user_roles.insert(id, roles).is_some() {
-            return Err("Duplicate PlayFab ID".into());
+fn normalize(
+    input: Grants,
+    key: fn(&str) -> Result<String, &'static str>,
+    duplicate: &'static str,
+) -> Result<Grants, &'static str> {
+    let mut normalized = Grants::new();
+    for (name, roles) in input {
+        let name = key(&name)?;
+        let roles = roles.into_iter().map(|r| role(&r)).collect::<Result<_, _>>()?;
+        if normalized.insert(name, roles).is_some() {
+            return Err(duplicate);
         }
     }
-    let needs_migration = inheritance.is_none();
-    let role_inheritence = match inheritance {
-        Some(input) => {
-            let mut normalized = Inheritance::new();
-            for (name, inherited) in input {
-                let inherited = inherited.iter().map(|name| role(name)).collect::<Result<_, _>>()?;
-                if normalized.insert(role(&name)?, inherited).is_some() {
-                    return Err("Duplicate inheritance role".into());
-                }
-            }
-            normalized
-        }
-        None => roles::defaults(),
+    Ok(normalized)
+}
+
+fn decode(bytes: &[u8]) -> Result<Decoded<Permissions>, String> {
+    let (grants, inheritance) = match serde_json::from_slice(bytes).map_err(|e| e.to_string())? {
+        StoredPermissions::Current { user_roles, role_inheritence } => (user_roles, role_inheritence),
+        StoredPermissions::Legacy(grants) => (grants, None),
     };
     Ok(Decoded {
-        value: Permissions { user_roles, role_inheritence },
-        needs_migration,
+        needs_migration: inheritance.is_none(),
+        value: Permissions {
+            user_roles: normalize(grants, account, "Duplicate PlayFab ID")?,
+            role_inheritence: match inheritance {
+                Some(graph) => normalize(graph, role, "Duplicate inheritance role")?,
+                None => roles::defaults(),
+            },
+        },
     })
 }
 

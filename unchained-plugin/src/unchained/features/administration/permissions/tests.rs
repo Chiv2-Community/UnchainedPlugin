@@ -1,5 +1,5 @@
 use super::*;
-use crate::unchained::modules::administration_roles::apply_edit;
+use crate::unchained::{modules::administration_roles::apply_edit, tools::eventually};
 use std::{fs, path::Path};
 
 fn open(path: &Path) -> JsonFile<Permissions> {
@@ -31,17 +31,9 @@ fn two_hosts_share_grants_and_revocations() {
     let first = open(&path);
     let second = open(&path);
     first.edit(|grants| apply_edit(grants, None, "ABC", "superadmin", true)).unwrap();
-    wait_for(&second, |grants| grants.effective_roles("ABC").contains("admin"));
+    eventually(|| second.snapshot().unwrap().effective_roles("ABC").contains("admin"));
     second.edit(|grants| apply_edit(grants, None, "ABC", "superadmin", false)).unwrap();
-    wait_for(&first, |grants| grants.effective_roles("ABC").is_empty());
-}
-
-fn wait_for(file: &JsonFile<Permissions>, check: impl Fn(&Permissions) -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !check(&file.snapshot().unwrap()) {
-        assert!(std::time::Instant::now() < deadline, "role change was not observed");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    eventually(|| first.snapshot().unwrap().effective_roles("ABC").is_empty());
 }
 
 #[test_case::test_case("dev", &["admin", "dev", "limitedadmin", "superadmin"]; "dev inherits all")]
@@ -82,9 +74,12 @@ fn custom_inheritance_follows_chains_and_stops_at_cycles() {
     );
 }
 
-#[test]
-fn rejects_scalar_inheritance_values() {
-    assert!(decode(br#"{"user_roles":{"ABC":["dev"]},"role_inheritence":{"dev":"superadmin"}}"#).is_err());
+#[test_case::test_case(r#"{"role_inheritence":{"dev":"superadmin"}}"#; "scalar inheritance")]
+#[test_case::test_case(r#"{"user_roles":{"ABC":[],"abc":["dev"]}}"#; "conflicting accounts")]
+#[test_case::test_case(r#"{"role_inheritence":{"Owner":[],"owner":["dev"]}}"#; "conflicting roles")]
+#[test_case::test_case(r#"{"user_roles":{},"role_inheritance":{}}"#; "unknown field")]
+fn rejects_invalid_permissions(input: &str) {
+    assert!(decode(input.as_bytes()).is_err());
 }
 
 #[test]

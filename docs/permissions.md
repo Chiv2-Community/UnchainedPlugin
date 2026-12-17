@@ -13,7 +13,7 @@ use a filesystem that supports file locking and atomic replacement across hosts.
 
 Role commands reread the file under a sibling `permissions.json.lock`, recheck
 the caller's roles, and replace the file atomically. Other servers apply changes
-to connected players when notified. They also reread the file every 30 seconds
+to connected players when notified. They also reread the file every 300 seconds
 in case a notification was missed. Use `--permissions-check-interval-secs 5`
 to shorten that interval to five seconds.
 
