@@ -165,6 +165,58 @@ must use fresh registration UUIDs.
   `--ban-list-check-interval-secs` from its default of 300 seconds. For example,
   `--ban-list-check-interval-secs 60` checks for missed changes once a minute.
 
+### Moderation commands
+
+With player validation enabled, the game's native admin RPC handles
+`BanById <PlayFab ID> <positive whole hours|permanent> [reason]`,
+`BanByName <name> <positive whole hours|permanent> [reason]`, and
+`UnbanById <PlayFab ID> [reason]` for authorized admins. Command names are
+case-insensitive.
+
+Arguments use shell quoting. A name must be one argument; a reason can span
+multiple words. Use double quotes for names with spaces and for names or
+reasons containing `#` or apostrophes:
+`BanByName "O'Brien #2" 24 "Ignored rule #3"`.
+A bare trailing `\` is invalid; use `\\` for a literal trailing backslash
+in a double-quoted argument.
+
+Dedicated server stdin accepts `BanByIp <ip> <hours|permanent> [reason]`,
+`UnbanByIp <ip> [reason]`, `banlist`, `banhistory <query>`, and `bandetails <query>`.
+Those stdin commands are not available through RCON, game chat, Discord,
+or the native admin RPC. Reports show up to 200 saved records from the current
+ban list, including expired records but excluding queued or archived records.
+
+A queued ban applies locally before it is saved. An unban takes effect after
+it is saved. Check the host log for write failures.
+
+An unban adds audit metadata and can fail if an encoded JSON record would
+exceed 16 KiB (excluding its newline) or the file would exceed 16 MiB. The
+ban stays in effect; unbans do not trigger archiving. First retry with a
+shorter reason or no reason.
+
+If the file is still too large, stop all hosts sharing the file, back it up,
+and move only expired records to a separate archive file. Keep scheduled
+bans in the active file. Restart the hosts and retry the unban.
+
+If a record still exceeds the limit or there isn't enough expired history
+to free space, stop all hosts sharing the file, back it up, and remove only
+active records matching the unban's type and offender (PlayFab ID for account
+bans, IP address for IP bans). Keep those records for audit, then restart the
+hosts.
+
+When pending bans would exceed the file's record or size limit, the server
+tries to archive all expired bans. If the pending bans still won't fit, it
+also tries to archive the first 1,000 remaining records, or the number of
+pending bans if that's larger. If fewer records remain, it considers all of
+them. If the batch still won't fit, the server archives nothing. Pending
+bans that fit without archiving can still be saved.
+**Archived bans are no longer enforced.** The default list (`ban-list.jsonl`)
+uses `ban-list.archive.jsonl`. For a custom list, the server appends
+`.custom.archive.jsonl` to the full filename (for example,
+`ban-list.custom.archive.jsonl` for `ban-list`). Active ban-list filenames must
+not end in `.archive.jsonl` or `.lock`, regardless of case. An oversized record is
+rejected without archiving any bans.
+
 ## Credential handling
 
 Travel is rebuilt from the resolved destination, canonical PlayFab ID, admission

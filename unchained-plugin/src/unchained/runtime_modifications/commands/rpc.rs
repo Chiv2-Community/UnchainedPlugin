@@ -1,9 +1,10 @@
 //! Native command role lookup and server dispatch detours.
 use crate::unchained::{
     features::{
-        administration::command_permissions::{CommandPermissions, RequiredPermission, Side},
+        administration::command_permissions::{admin_command, CommandPermissions, RequiredPermission, Side},
         console::dispatch_player,
     },
+    modules::administration::AccountBanCommand,
     tools::hook_globals::cli_args,
 };
 use unchained_sdk::Chivalry2::{Engine::FString, TBL::ATBLPlayerController};
@@ -43,7 +44,21 @@ unsafe fn dispatch(controller: *mut ATBLPlayerController, command: *const FStrin
             dispatch_player(controller, &line, permission)
         },
         Ok(permission) => match unsafe { permission.validate(controller, &line) } {
-            Ok(()) => unsafe { controller.ServerAdminCmd_Implementation(command) },
+            Ok(()) => {
+                if !cli_args().no_validate_players {
+                    let body = admin_command(&line).unwrap_or(&line);
+                    if let Some((name, args)) = AccountBanCommand::split_rpc(body) {
+                        let result = AccountBanCommand::parse_rpc_args(args, name)
+                            .and_then(|ban| unsafe { ban.execute(&(*controller).base, name) });
+                        match result {
+                            Ok(()) => sinfo!("{name}: shared ban-list update queued"),
+                            Err(error) => swarn!("{name}: {error}"),
+                        }
+                        return;
+                    }
+                }
+                unsafe { controller.ServerAdminCmd_Implementation(command) }
+            }
             Err(reason) => swarn!("Rejected native RPC command: {reason}"),
         },
     }

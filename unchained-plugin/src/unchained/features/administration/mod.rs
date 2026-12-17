@@ -5,7 +5,8 @@ use unchained_sdk::Chivalry2::{
     TBL::ATBLPlayerController,
 };
 
-mod ban_lists;
+mod ban_manager;
+pub(crate) use ban_manager::{details, history, summary, Ban, BanKey, BanManager, BanType, Identity};
 pub(crate) mod bans;
 #[cfg(feature = "server_registration")]
 pub(crate) mod command_permissions;
