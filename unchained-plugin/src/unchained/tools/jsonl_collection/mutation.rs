@@ -52,17 +52,13 @@ impl<K: Eq + Hash, I: Eq + Hash, T: DeserializeOwned> Inner<K, I, T> {
         if unchanged > remaining_bytes {
             return Err(io::Error::other(InsertError::MaxFileBytesExceeded));
         }
-        let parent = self.path.parent().expect("absolute path");
-        let mut output = tempfile::NamedTempFile::new_in(parent)?;
-        file::copy_with_edits(
-            &mut input,
-            &mut output,
-            len,
-            edits.iter().map(|(pos, bytes)| (*pos, bytes.as_slice())),
-        )?;
-        drop(input);
-        file::sync_replacement(output.as_file(), Some(&meta))?;
-        output.persist(&self.path)?;
-        file::sync_parent(parent)
+        file_sync::replace(&self.path, Some(&meta), move |output| {
+            file::copy_with_edits(
+                &mut input,
+                output,
+                len,
+                edits.iter().map(|(pos, bytes)| (*pos, bytes.as_slice())),
+            )
+        })
     }
 }

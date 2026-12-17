@@ -17,7 +17,9 @@ to connected players when notified. They also reread the file every 30 seconds
 in case a notification was missed. Use `--permissions-check-interval-secs 5`
 to shorten that interval to five seconds.
 
-The file is limited to 1 MiB. A missing file is created with no remote grants.
+The default limit for reads and writes is 64 MiB. Set the same limit on each
+server, for example `--permissions-max-bytes 134217728` for 128 MiB.
+A missing file is created with no remote grants.
 An invalid file disables remote grants and blocks edits until repaired.
 When editing by hand, avoid concurrent role changes and save the complete file.
 

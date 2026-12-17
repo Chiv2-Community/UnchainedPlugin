@@ -63,19 +63,19 @@ fn migration_writes_default_inheritance(input: &str) {
     let path = dir.path().join("permissions.json");
     fs::write(&path, input).unwrap();
     let loaded = open(&path).snapshot().unwrap();
-    let (stored, needs_write) = decode(&fs::read(&path).unwrap()).unwrap();
-    assert!(!needs_write);
-    assert_eq!(*loaded, stored);
-    assert_eq!(stored.role_inheritence, roles::defaults());
-    assert_eq!(stored.user_roles["ABC"], BTreeSet::from(["dev".into()]));
+    let stored = decode(&fs::read(&path).unwrap()).unwrap();
+    assert!(!stored.needs_migration);
+    assert_eq!(*loaded, stored.value);
+    assert_eq!(loaded.role_inheritence, roles::defaults());
+    assert_eq!(loaded.user_roles["ABC"], BTreeSet::from(["dev".into()]));
 }
 
 #[test]
 fn custom_inheritance_follows_chains_and_stops_at_cycles() {
-    let (permissions, _) = decode(br#"{
+    let permissions = decode(br#"{
         "user_roles":{"ABC":["OWNER"]},
         "role_inheritence":{"Owner":["senior","audit"],"senior":["owner"],"audit":["superadmin"]}
-    }"#).unwrap();
+    }"#).unwrap().value;
     assert_eq!(
         permissions.effective_roles("ABC"),
         BTreeSet::from(["owner".into(), "senior".into(), "audit".into(), "superadmin".into()])
@@ -93,8 +93,9 @@ fn role_updates_preserve_an_explicitly_empty_inheritance_map() {
     let path = dir.path().join("permissions.json");
     fs::write(&path, r#"{"user_roles":{},"role_inheritence":{}}"#).unwrap();
     open(&path).edit(|grants| apply_edit(grants, None, "ABC", "dev", true)).unwrap();
-    let (stored, needs_write) = decode(&fs::read(&path).unwrap()).unwrap();
-    assert!(!needs_write);
+    let stored = decode(&fs::read(&path).unwrap()).unwrap();
+    assert!(!stored.needs_migration);
+    let stored = stored.value;
     assert!(stored.role_inheritence.is_empty());
     assert_eq!(stored.effective_roles("ABC"), BTreeSet::from(["dev".into()]));
     assert_eq!(stored.host_roles(), stored.effective_roles("ABC"));

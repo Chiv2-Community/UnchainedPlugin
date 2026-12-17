@@ -4,7 +4,7 @@ use crate::unchained::{
     events::models::RolePrincipal,
     tools::{
         hook_globals::cli_args,
-        json_file::{JsonFile, JsonFileOptions},
+        json_file::{Decoded, JsonFile, JsonFileOptions},
         playfab_id,
     },
 };
@@ -76,6 +76,9 @@ pub(crate) fn start() -> Result<(), String> {
         }))
         .ok_or("Cannot determine permissions path")?;
     let mut options = JsonFileOptions::new(decode);
+    if let Some(limit) = args.permissions_max_bytes {
+        options.max_bytes = limit.get();
+    }
     if args.is_server() {
         options.check_interval = Duration::from_secs(args.permissions_check_interval_secs.get().into());
         let file = JsonFile::open_with_options(path, options)?;
@@ -140,7 +143,7 @@ fn role(name: &str) -> Result<String, &'static str> {
     .ok_or("Invalid role name")
 }
 
-fn decode(bytes: &[u8]) -> Result<(Permissions, bool), String> {
+fn decode(bytes: &[u8]) -> Result<Decoded<Permissions>, String> {
     let (input, inheritance) = match serde_json::from_slice(bytes).map_err(|e| e.to_string())? {
         StoredPermissions::Current(file) => (file.user_roles, file.role_inheritence),
         StoredPermissions::Legacy(roles) => (roles, None),
@@ -153,7 +156,7 @@ fn decode(bytes: &[u8]) -> Result<(Permissions, bool), String> {
             return Err("Duplicate PlayFab ID".into());
         }
     }
-    let needs_write = inheritance.is_none();
+    let needs_migration = inheritance.is_none();
     let role_inheritence = match inheritance {
         Some(input) => {
             let mut normalized = Inheritance::new();
@@ -167,7 +170,10 @@ fn decode(bytes: &[u8]) -> Result<(Permissions, bool), String> {
         }
         None => roles::defaults(),
     };
-    Ok((Permissions { user_roles, role_inheritence }, needs_write))
+    Ok(Decoded {
+        value: Permissions { user_roles, role_inheritence },
+        needs_migration,
+    })
 }
 
 #[cfg(test)]
