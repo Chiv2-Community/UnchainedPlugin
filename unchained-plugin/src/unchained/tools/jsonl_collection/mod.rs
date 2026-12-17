@@ -36,14 +36,14 @@ pub use rotate::{RotateError, RotationPolicy};
 mod mutation;
 mod snapshot;
 use snapshot::Rows;
-mod watch;
+use super::file_sync;
+pub(crate) use super::file_sync::has_lock_suffix;
 use file::FileStamp;
 use parking_lot::{Condvar, Mutex, RwLock};
 use serde::{de::DeserializeOwned, Serialize};
 pub use snapshot::{JsonlEntry, RecordPosition, Snapshot};
 use std::{
     collections::{HashMap, VecDeque},
-    ffi::OsStr,
     hash::Hash,
     path::{Path, PathBuf},
     sync::Arc,
@@ -69,7 +69,7 @@ impl Default for CollectionOptions {
             max_entries: 100_000,
             max_file_bytes: 16 * 1024 * 1024,
             max_line_bytes: 16 * 1024,
-            check_interval: Duration::from_secs(300),
+            check_interval: file_sync::DEFAULT_CHECK_INTERVAL,
         }
     }
 }
@@ -105,7 +105,7 @@ impl std::error::Error for InsertError {}
 /// Unkeyed collections use `()` and keep duplicate inserts. Queries read memory.
 pub struct JsonlCollection<K, I, V> {
     inner: Arc<Inner<K, I, V>>,
-    _watch: watch::WatchTask,
+    _watch: file_sync::WatchTask,
 }
 
 /// Optional write policies for a watched collection.
@@ -190,7 +190,7 @@ impl<
     /// Wait at most `timeout` for a usable snapshot and for the queue to drain.
     /// Reports write errors until a new batch is queued.
     pub fn flush(&self, timeout: Duration) -> Result<(), String> {
-        watch::blocking_wait(|| {
+        file_sync::blocking_wait(|| {
             let data = &self.inner;
             let mut guard = data.progress.lock();
             let wait = data.updated.wait_while_for(
@@ -317,8 +317,26 @@ impl<
                 pending: Rows::default(),
             }),
         });
-        let watch = watch::start(inner.clone(), wait)?;
+        let worker = Worker(inner.clone());
+        let watch = file_sync::watch(inner.path.clone(), inner.wake.clone(), wait, move |force| {
+            let shared = &worker.0;
+            shared.sync_pass(&mut shared.file.lock(), force)
+        })?;
         Ok(Self { inner, _watch: watch })
+    }
+}
+
+/// Release pending receipts and wake waiters even if the watch task is cancelled.
+struct Worker<K, I, T>(Arc<Inner<K, I, T>>);
+
+impl<K, I, T> Drop for Worker<K, I, T> {
+    fn drop(&mut self) {
+        let mut progress = self.0.progress.lock();
+        progress.stopped = true;
+        let pending = std::mem::take(&mut progress.pending);
+        drop(progress);
+        self.0.updated.notify_all();
+        drop(pending);
     }
 }
 
@@ -463,14 +481,6 @@ impl<K: Eq + Hash, I: Eq + Hash, T: DeserializeOwned> Inner<K, I, T> {
         progress.pending.pop_front().expect("completed write");
         let _ = done.send(result);
     }
-}
-
-/// Whether the filename ends in the reserved `.lock` suffix, ignoring ASCII case.
-pub(crate) fn has_lock_suffix(filename: &OsStr) -> bool {
-    filename
-        .as_encoded_bytes()
-        .last_chunk::<5>()
-        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".lock"))
 }
 
 #[cfg(test)]

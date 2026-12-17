@@ -1,5 +1,6 @@
 //! Incremental reads and sidecar-locked appends.
 use super::{CollectionOptions, InsertError, JsonlEntry, LoadChange, RecordPosition, Validator};
+pub(super) use crate::unchained::tools::file_sync::{open_lock, sync_parent, sync_replacement, try_lock};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_jsonlines::BufReadExt;
 use std::{
@@ -158,45 +159,10 @@ impl FileStamp {
     }
 }
 
-pub(super) fn try_lock(path: &Path) -> io::Result<File> {
-    let lock = open_lock(path)?;
-    lock.try_lock()?;
-    Ok(lock)
-}
-
-pub(super) fn open_lock(path: &Path) -> io::Result<File> {
-    // Atomic replacement changes the data file's identity. Keep its lock at a stable path.
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path.with_added_extension("lock"))
-}
-
 pub(super) fn open_append(path: &Path, create: bool) -> io::Result<File> {
     OpenOptions::new().append(true).create(create).open(path)
 }
 
-pub(super) fn sync_replacement(output: &File, original: Option<&fs::Metadata>) -> io::Result<()> {
-    #[cfg(unix)]
-    if let Some(original) = original {
-        output.set_permissions(original.permissions())?;
-    }
-    // Windows Permissions only exposes read-only, which tempfile's persist
-    // clears with SetFileAttributesW. Keep the existing replacement behavior.
-    #[cfg(not(unix))]
-    let _ = original;
-    output.sync_all()
-}
-
-pub(super) fn sync_parent(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    File::open(path)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
-}
 /// Missing data is distinct from an invalid path or an unavailable parent directory.
 pub(super) fn open_data_file(path: &Path) -> io::Result<Option<File>> {
     match fs::symlink_metadata(path) {
