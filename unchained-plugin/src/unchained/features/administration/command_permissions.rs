@@ -1,12 +1,12 @@
 //! Required roles for native and plugin commands, indexed independently on each execution side.
-use crate::unchained::commands::{CommandDeclaration, RpcRole};
-use crate::unchained::{events::models::CommandSource, tools::hook_globals::cli_args};
-use crate::unchained::tools::command_parser::valid_rpc_line;
+use crate::unchained::{
+    commands::{CommandDeclaration, CommandSource, RpcRole},
+    tools::{command_parser::valid_rpc_line, hook_globals::cli_args},
+};
 use std::{any::TypeId, collections::HashMap, sync::OnceLock};
-use unchained_sdk::Chivalry2::TBL::TBLConsole::ConsoleCommandLists;
 use unchained_sdk::Chivalry2::{
     Engine::{FString, UObjectType},
-    TBL::ATBLPlayerController,
+    TBL::{ATBLPlayerController, TBLConsole::ConsoleCommandLists},
 };
 
 static COMMANDS: OnceLock<CommandPermissions> = OnceLock::new();
@@ -29,7 +29,7 @@ type PermissionsBySide = [Option<RequiredPermission>; 2];
 #[derive(Default)]
 pub(crate) struct CommandPermissions {
     by_name: HashMap<String, PermissionsBySide>,
-    longest_name: usize,
+    max_words: usize,
 }
 
 impl CommandPermissions {
@@ -61,7 +61,7 @@ impl CommandPermissions {
                 let name = item
                     .copy_to_string()
                     .map_err(|e| format!("Invalid native command name: {e:?}"))?;
-                permissions.add_native(&name, side, role);
+                permissions.get_required_permission(&name, side, role);
             }
         }
         if permissions.by_name.is_empty() {
@@ -92,8 +92,8 @@ impl CommandPermissions {
     }
 
     pub(crate) fn native_lookup(&self, line: &str, on_server: bool) -> Option<RequiredPermission> {
-        if let Some((prefix, command)) = line.trim_start().split_once(char::is_whitespace) {
-            if prefix.eq_ignore_ascii_case("admin") && !command.trim().is_empty() {
+        if let Some((prefix, command)) = line.trim().split_once(char::is_whitespace) {
+            if prefix.eq_ignore_ascii_case("admin") {
                 return self.server_permission(command);
             }
         }
@@ -102,66 +102,57 @@ impl CommandPermissions {
     }
 
     /// Override the native entry on the declaration's side, inheriting its role unless specified.
-    fn add_command(&mut self, d: &'static CommandDeclaration) -> Result<(), String> {
-        let side = if d.rpc.is_some() { Side::Server } else { Side::Client };
-        let name = (d.name)();
-        let entry = self.get_required_permission(&name, side);
-        if entry.is_some_and(|p| p.declaration.is_some()) {
+    fn add_command(&mut self, command: &'static CommandDeclaration) -> Result<(), String> {
+        let side = if command.rpc.is_some() { Side::Server } else { Side::Client };
+        let name = (command.name)();
+        let entry = self.get_required_permission(&name, side, None);
+        if entry.declaration.is_some() {
             return Err(format!("Duplicate {side:?} command: {name}"));
         }
-        let role = match d.rpc {
-            Some(RpcRole::Required(role)) => Some(role),
-            _ => entry.and_then(|p| p.role),
-        };
-        *entry = Some(RequiredPermission {
-            side,
-            role,
-            declaration: Some(d),
-        });
+        if let Some(RpcRole::Required(role)) = command.rpc {
+            entry.role = Some(role);
+        }
+        entry.declaration = Some(command);
         Ok(())
     }
 
     /// Find the longest matching name (e.g. "stat FPS") independently on each side.
     fn lookup(&self, line: &str) -> PermissionsBySide {
         let mut key = String::new();
-        let mut matched = [None; 2];
-        for word in line.split_whitespace().take(self.longest_name) {
+        let mut client = None;
+        let mut server = None;
+        for word in line.split_whitespace().take(self.max_words) {
             if !key.is_empty() {
                 key.push(' ');
             }
             let start = key.len();
             key.push_str(word);
             key[start..].make_ascii_lowercase();
-            if let Some(slots) = self.by_name.get(&key) {
-                for permission in slots.iter().flatten() {
-                    matched[permission.side as usize] = Some(*permission);
-                }
+            if let Some([client_match, server_match]) = self.by_name.get(&key) {
+                client = client_match.or(client);
+                server = server_match.or(server);
             }
         }
-        matched
+        [client, server]
     }
 
-    fn get_required_permission(&mut self, name: &str, side: Side) -> &mut Option<RequiredPermission> {
+    /// The first native list containing a name sets its default role on that side.
+    fn get_required_permission(
+        &mut self, name: &str, side: Side, role: Option<&'static str>,
+    ) -> &mut RequiredPermission {
         let words: Vec<_> = name.split_whitespace().collect();
-        self.longest_name = self.longest_name.max(words.len());
+        self.max_words = self.max_words.max(words.len());
         let mut key = words.join(" ");
         key.make_ascii_lowercase();
-        &mut self.by_name.entry(key).or_default()[side as usize]
-    }
-
-    fn add_native(&mut self, name: &str, side: Side, role: Option<&'static str>) {
-        self.get_required_permission(name, side).get_or_insert(RequiredPermission {
-            side,
-            role,
-            declaration: None,
-        });
+        self.by_name.entry(key).or_default()[side as usize]
+            .get_or_insert(RequiredPermission { side, role, declaration: None })
     }
 }
 
 impl RequiredPermission {
     // The native matcher can select a longer command than the plugin parser.
     // Never transfer its grant to the handler for a shorter prefix.
-    fn handler(&self, expected: TypeId, source: CommandSource) -> Result<TypeId, &'static str> {
+    fn check_handler(&self, expected: TypeId, source: CommandSource) -> Result<(), &'static str> {
         let declaration = self.declaration.ok_or("No plugin role declaration")?;
         if declaration.command_type != expected {
             return Err("Server role lookup selected a different command");
@@ -169,7 +160,7 @@ impl RequiredPermission {
         if !declaration.sources.contains(&source) {
             return Err("Command is unavailable from this source");
         }
-        Ok(declaration.command_type)
+        Ok(())
     }
 
     /// # Safety
@@ -181,9 +172,9 @@ impl RequiredPermission {
         expected: &CommandDeclaration,
         source: CommandSource,
     ) -> Result<TypeId, &'static str> {
-        let handler = self.handler(expected.command_type, source)?;
+        self.check_handler(expected.command_type, source)?;
         unsafe { self.validate(controller, line) }?;
-        Ok(handler)
+        Ok(expected.command_type)
     }
 
     /// Validate the original line on the game thread with the invoking controller.
@@ -220,94 +211,74 @@ impl RequiredPermission {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::unchained::{commands::CommandArgs, modules::{cmd::CmdArgs, say::SayArgs}};
+    use Side::{Client, Server};
 
-    static OVERRIDE: CommandDeclaration = CommandDeclaration {
-        name: || "JOIN".into(),
-        command_type: TypeId::of::<()>(),
-        sources: &[CommandSource::ServerConsole, CommandSource::ClientConsole],
-        rpc: Some(RpcRole::Required("referee")),
-        discord_role: None,
+    const SAY: RequiredPermission = RequiredPermission {
+        side: Server,
+        role: Some("admin"),
+        declaration: Some(&SayArgs::DECLARATION),
     };
 
     #[test]
-    fn host_inherits_dev_roles_without_granting_them_to_remote_players() {
-        let mut permissions = CommandPermissions::default();
-        permissions.add_command(&OVERRIDE).unwrap();
-        let referee = permissions.server_permission("join").unwrap();
-        let host = true;
-        let remote = false;
-        for role in ["dev", "superadmin", "admin", "limitedadmin"] {
-            let permission = RequiredPermission { role: Some(role), ..referee };
-            assert_eq!(permission.check_role(host, true, || panic!("local host")), Ok(()));
-            assert!(permission.check_role(remote, false, || false).is_err());
-            assert!(permission.check_role(remote, true, || panic!("validation disabled")).is_err());
-            assert_eq!(permission.check_role(remote, false, || true), Ok(()));
-        }
-        assert!(referee.check_role(host, false, || true).is_err());
+    fn host_uses_inherited_roles_instead_of_native_validation() {
+        assert!(SAY.check_role(true, true, || panic!("local host")).is_ok());
+        let custom = RequiredPermission { role: Some("referee"), ..SAY };
+        assert!(custom.check_role(true, false, || true).is_err());
     }
 
     #[test]
-    fn server_grant_requires_the_exact_handler_and_source() {
-        let mut permissions = CommandPermissions::default();
-        permissions.add_command(&OVERRIDE).unwrap();
-        let permission = permissions.server_permission("join red").unwrap();
-        let handler = OVERRIDE.command_type;
-        assert!(permission.handler(TypeId::of::<u32>(), CommandSource::ClientConsole).is_err());
-        assert!(permission.handler(handler, CommandSource::GameChat).is_err());
-        assert_eq!(permission.handler(handler, CommandSource::ClientConsole), Ok(handler));
+    fn remote_player_needs_native_approval() {
+        assert!(SAY.check_role(false, false, || false).is_err());
+        assert!(SAY.check_role(false, false, || true).is_ok());
     }
 
     #[test]
-    fn server_override_preserves_the_independent_client_requirement() {
-        let mut permissions = CommandPermissions::default();
-        permissions.add_native("Join", Side::Client, Some("limitedadmin"));
-        permissions.add_native("join", Side::Server, Some("admin"));
-        assert_eq!(
-            permissions.server_permission("JOIN red").unwrap().role,
-            Some("admin")
-        );
-        permissions.add_command(&OVERRIDE).unwrap();
-        assert_eq!(
-            permissions.native_lookup("join red", false).unwrap().role,
-            Some("limitedadmin")
-        );
-        assert_eq!(
-            permissions.server_permission("join red").unwrap().role,
-            Some("referee")
-        );
+    fn disabled_validation_rejects_remote_plugin_commands() {
+        assert!(SAY.check_role(false, true, || panic!("validation disabled")).is_err());
     }
 
     #[test]
-    fn native_precedence_and_multiword_entries_are_preserved() {
-        let mut permissions = CommandPermissions::default();
-        permissions.add_native("stat FPS", Side::Client, None);
-        permissions.add_native("stat", Side::Client, Some("limitedadmin"));
-        permissions.add_native("stat", Side::Client, Some("admin"));
-        assert_eq!(
-            permissions
-                .native_lookup(" stat   fps ", false)
-                .unwrap()
-                .role,
-            None
-        );
-        assert_eq!(
-            permissions
-                .native_lookup("stat memory", false)
-                .unwrap()
-                .role,
-            Some("limitedadmin")
-        );
-        assert!(permissions.server_permission("stat fps").is_none());
-        assert!(permissions.native_lookup("status", false).is_none());
+    fn grants_are_bound_to_the_registered_handler() {
+        let source = CommandSource::ClientConsole;
+        assert!(SAY.check_handler(TypeId::of::<SayArgs>(), source).is_ok());
+        assert!(SAY.check_handler(TypeId::of::<CmdArgs>(), source).is_err());
     }
 
     #[test]
-    fn preferred_side_wins_even_when_the_other_name_is_longer() {
-        let mut permissions = CommandPermissions::default();
-        permissions.add_native("stat FPS", Side::Client, None);
-        permissions.add_native("stat", Side::Server, Some("referee"));
-        assert_eq!(permissions.native_lookup("STAT fps", false).unwrap().side, Side::Client);
-        assert_eq!(permissions.native_lookup("STAT fps", true).unwrap().role, Some("referee"));
-        assert_eq!(permissions.native_lookup("Admin  stat FPS", false).unwrap().role, Some("referee"));
+    fn cmd_is_not_available_from_chat() {
+        let cmd = RequiredPermission { declaration: Some(&CmdArgs::DECLARATION), ..SAY };
+        assert!(cmd.check_handler(TypeId::of::<CmdArgs>(), CommandSource::GameChat).is_err());
+    }
+
+    #[test]
+    fn plugin_override_changes_only_the_server_role() {
+        let mut index = CommandPermissions::default();
+        index.get_required_permission("Say", Client, Some("limitedadmin"));
+        index.get_required_permission("say", Server, Some("superadmin"));
+        index.add_command(&SayArgs::DECLARATION).unwrap();
+        assert_eq!(index.native_lookup("SAY hello", false).unwrap().role, Some("limitedadmin"));
+        assert_eq!(index.server_permission("say hello").unwrap().role, Some("admin"));
+    }
+
+    #[test_case::test_case("stat memory", false, Some("limitedadmin"); "first native list wins")]
+    #[test_case::test_case(" stat   FPS ", false, None; "longest client name is role free")]
+    #[test_case::test_case("stat fps", true, Some("referee"); "server prefers its shorter name")]
+    #[test_case::test_case("Admin stat fps", false, Some("referee"); "admin prefix forces server lookup")]
+    fn native_role(line: &str, on_server: bool, expected: Option<&str>) {
+        let mut index = CommandPermissions::default();
+        index.get_required_permission("stat", Client, Some("limitedadmin"));
+        index.get_required_permission("stat", Client, Some("admin"));
+        index.get_required_permission("stat FPS", Client, None);
+        index.get_required_permission("stat", Server, Some("referee"));
+        assert_eq!(index.native_lookup(line, on_server).unwrap().role, expected);
+    }
+
+    #[test]
+    fn unmatched_commands_do_not_pick_up_a_grant() {
+        let mut index = CommandPermissions::default();
+        index.get_required_permission("stat", Client, Some("admin"));
+        assert!(index.native_lookup("status", false).is_none());
+        assert!(index.server_permission("stat fps").is_none());
     }
 }
