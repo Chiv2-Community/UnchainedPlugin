@@ -1,5 +1,5 @@
 //! Client console forwarding and server-side dispatch of declared commands.
-use crate::unchained::features::administration::command_permissions::{CommandPermissions, RequiredPermission};
+use crate::unchained::features::administration::command_permissions::{admin_command, CommandPermissions, RequiredPermission};
 use crate::unchained::{
     events::models::{ActorIdentity, CommandActor, CommandRequest, CommandSource, GameEvent, RejectionReason},
     features::events::EVENT_SYSTEM,
@@ -66,7 +66,7 @@ pub(crate) unsafe fn dispatch_player(
     line: &str,
     permission: RequiredPermission,
 ) {
-    let Some(command) = parse_command(line) else {
+    let Some(command) = parse_command(admin_command(line).unwrap_or(line)) else {
         swarn!("Rejected malformed RPC command");
         return;
     };
