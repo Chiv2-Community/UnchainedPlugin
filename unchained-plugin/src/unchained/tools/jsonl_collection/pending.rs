@@ -6,6 +6,7 @@ use std::{
 };
 
 const MAX_PENDING: usize = 1024;
+const BUSY_RETRY: Duration = Duration::from_millis(100);
 
 type InsertResult = Result<RecordPosition, InsertError>;
 pub(super) type CompletedInsert<'a> = (&'a mpsc::Sender<InsertResult>, InsertResult);
@@ -18,7 +19,7 @@ pub struct InsertReceipt {
 impl InsertReceipt {
     /// Block until this insert is confirmed or fails. A confirmed position is relative to that file version.
     pub fn wait(self) -> Result<RecordPosition, InsertError> {
-        watch::wait_for(&self.result)
+        file_sync::wait_for(&self.result)
             .unwrap_or_else(|_| Err(InsertError::Unconfirmed("collection closed before confirmation".into())))
     }
 }
@@ -30,7 +31,7 @@ pub struct UpdateReceipt {
 impl UpdateReceipt {
     /// Wait for the confirmed number of rewritten records.
     pub fn wait(self) -> Result<usize, String> {
-        watch::wait_for(&self.result).map_err(|_| "collection closed before update confirmation".to_string())?
+        file_sync::wait_for(&self.result).map_err(|_| "collection closed before update confirmation".to_string())?
     }
 }
 
@@ -49,11 +50,6 @@ pub(super) enum Pending<K, I, T> {
     },
 }
 
-pub(super) enum Pass {
-    Idle,
-    More,
-    Busy,
-}
 impl<
         K: Eq + Hash + Send + Sync + 'static,
         I: Hash + Eq + Send + Sync + 'static,
@@ -143,18 +139,18 @@ impl<
     }
 }
 impl<K: Eq + Hash, I: Hash + Eq, T: DeserializeOwned> Inner<K, I, T> {
-    pub(super) fn sync_pass(&self, file: &mut FileStamp, force: bool) -> Pass {
+    pub(super) fn sync_pass(&self, file: &mut FileStamp, force: bool) -> Duration {
         let first = self.progress.lock().pending.front().cloned();
         let work = first.map(|op| (op, file::try_lock(&self.path)));
         // Read even if another writer holds the lock; refresh under it if we acquired it.
         if self.refresh(file, force).is_err() {
-            return Pass::Idle;
+            return self.options.check_interval;
         }
         let Some((first, guard)) = work else {
             return self.next_pass();
         };
         if guard.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock) {
-            return Pass::Busy;
+            return BUSY_RETRY;
         }
         match first.as_ref() {
             Pending::Insert { .. } => {
@@ -167,7 +163,7 @@ impl<K: Eq + Hash, I: Hash + Eq, T: DeserializeOwned> Inner<K, I, T> {
                     .cloned()
                     .collect();
                 let Some(completed) = self.append_run(file, guard.as_ref(), &run) else {
-                    return Pass::Busy;
+                    return BUSY_RETRY;
                 };
                 let _ = self.reconcile(file, false, completed);
             }
@@ -268,12 +264,12 @@ impl<K: Eq + Hash, I: Hash + Eq, T: DeserializeOwned> Inner<K, I, T> {
         (!completed.is_empty()).then_some(completed)
     }
 
-    fn next_pass(&self) -> Pass {
+    fn next_pass(&self) -> Duration {
         let progress = self.progress.lock();
         if progress.load_error.is_some() || progress.pending.is_empty() {
-            Pass::Idle
+            self.options.check_interval
         } else {
-            Pass::More
+            Duration::ZERO
         }
     }
 }

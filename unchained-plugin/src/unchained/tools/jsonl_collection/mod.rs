@@ -36,7 +36,7 @@ pub use rotate::{RotateError, RotationPolicy};
 mod mutation;
 mod snapshot;
 use snapshot::Rows;
-mod watch;
+use super::file_sync;
 pub(crate) use super::file_sync::has_lock_suffix;
 use file::FileStamp;
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -105,7 +105,7 @@ impl std::error::Error for InsertError {}
 /// Unkeyed collections use `()` and keep duplicate inserts. Queries read memory.
 pub struct JsonlCollection<K, I, V> {
     inner: Arc<Inner<K, I, V>>,
-    _watch: watch::WatchTask,
+    _watch: file_sync::WatchTask,
 }
 
 /// Optional write policies for a watched collection.
@@ -190,7 +190,7 @@ impl<
     /// Wait at most `timeout` for a usable snapshot and for the queue to drain.
     /// Reports write errors until a new batch is queued.
     pub fn flush(&self, timeout: Duration) -> Result<(), String> {
-        watch::blocking_wait(|| {
+        file_sync::blocking_wait(|| {
             let data = &self.inner;
             let mut guard = data.progress.lock();
             let wait = data.updated.wait_while_for(
@@ -317,8 +317,26 @@ impl<
                 pending: Rows::default(),
             }),
         });
-        let watch = watch::start(inner.clone(), wait)?;
+        let worker = Worker(inner.clone());
+        let watch = file_sync::watch(inner.path.clone(), inner.wake.clone(), wait, move |force| {
+            let shared = &worker.0;
+            shared.sync_pass(&mut shared.file.lock(), force)
+        })?;
         Ok(Self { inner, _watch: watch })
+    }
+}
+
+/// Release pending receipts and wake waiters even if the watch task is cancelled.
+struct Worker<K, I, T>(Arc<Inner<K, I, T>>);
+
+impl<K, I, T> Drop for Worker<K, I, T> {
+    fn drop(&mut self) {
+        let mut progress = self.0.progress.lock();
+        progress.stopped = true;
+        let pending = std::mem::take(&mut progress.pending);
+        drop(progress);
+        self.0.updated.notify_all();
+        drop(pending);
     }
 }
 

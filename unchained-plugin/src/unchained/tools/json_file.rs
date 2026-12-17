@@ -3,8 +3,10 @@
 //! Writers must share the lock and a filesystem that supports atomic rename.
 //!
 //! ```no_run
-//! use UnchainedPlugin::unchained::tools::json_file::JsonFile;
-//! let names = JsonFile::<Vec<String>>::open("names.json")?;
+//! use UnchainedPlugin::unchained::tools::json_file::{JsonFile, JsonFileOptions};
+//! let mut options = JsonFileOptions::<Vec<String>>::default();
+//! options.max_bytes = 8 * 1024 * 1024;
+//! let names = JsonFile::open_with_options("names.json", options)?;
 //! names.edit(|names| {
 //!     names.push("alice".into());
 //!     Ok(())
@@ -31,19 +33,27 @@ pub struct JsonFile<T> {
 
 /// Limits and decoding policy for one document.
 pub struct JsonFileOptions<T> {
-    /// Maximum input and serialized output size, including the trailing newline. Default: 1 MiB.
+    /// Maximum input and serialized output size, including the trailing newline. Default: 64 MiB.
     pub max_bytes: u64,
     /// Recheck even when no filesystem event arrives. Default: 30 seconds.
     pub check_interval: Duration,
-    decode: fn(&[u8]) -> Result<(T, bool), String>,
+    decode: fn(&[u8]) -> Result<Decoded<T>, String>,
+}
+
+/// A decoded document and its storage format status.
+pub struct Decoded<T> {
+    pub value: T,
+    /// Rewrite legacy input in the current format during synchronization.
+    pub needs_migration: bool,
 }
 
 impl<T: DeserializeOwned> Default for JsonFileOptions<T> {
     fn default() -> Self {
         Self::new(|bytes| {
-            serde_json::from_slice(bytes)
-                .map(|value| (value, false))
-                .map_err(|e| e.to_string())
+            Ok(Decoded {
+                value: serde_json::from_slice(bytes).map_err(|e| e.to_string())?,
+                needs_migration: false,
+            })
         })
     }
 }
@@ -51,13 +61,18 @@ impl<T: DeserializeOwned> Default for JsonFileOptions<T> {
 impl<T: Default> JsonFileOptions<T> {
     /// Read once without creating, migrating or watching the file.
     pub fn read(&self, path: impl AsRef<Path>) -> Result<T, String> {
-        self.load(path.as_ref()).map(|(value, _)| value)
+        Ok(self.load(path.as_ref())?.value)
     }
 
-    fn load(&self, path: &Path) -> Result<(T, bool), String> {
+    fn load(&self, path: &Path) -> Result<Decoded<T>, String> {
         let file = match File::open(path) {
             Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((T::default(), true)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(Decoded {
+                    value: T::default(),
+                    needs_migration: true,
+                });
+            }
             Err(e) => return Err(e.to_string()),
         };
         let mut bytes = Vec::new();
@@ -70,10 +85,10 @@ impl<T: Default> JsonFileOptions<T> {
 }
 
 impl<T> JsonFileOptions<T> {
-    /// The decoder returns the value and whether it needs migration to the current format.
-    pub fn new(decode: fn(&[u8]) -> Result<(T, bool), String>) -> Self {
+    /// Use a custom decoder to validate or migrate documents.
+    pub fn new(decode: fn(&[u8]) -> Result<Decoded<T>, String>) -> Self {
         Self {
-            max_bytes: 1024 * 1024,
+            max_bytes: 64 * 1024 * 1024,
             check_interval: Duration::from_secs(30),
             decode,
         }
@@ -87,14 +102,15 @@ impl<T> JsonFileOptions<T> {
     }
 }
 
-impl<T: Default + PartialEq + Serialize + DeserializeOwned + Send + Sync + 'static> JsonFile<T> {
+impl<T: Default + PartialEq + Serialize + Send + Sync + 'static> JsonFile<T> {
     /// Create missing documents from `T::default()` and watch for external changes.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, String>
+    where
+        T: DeserializeOwned,
+    {
         Self::open_with_options(path, JsonFileOptions::default())
     }
-}
 
-impl<T: Default + PartialEq + Serialize + Send + Sync + 'static> JsonFile<T> {
     /// Wait for the first load attempt. Invalid documents remain watched for recovery.
     pub fn open_with_options(path: impl AsRef<Path>, options: JsonFileOptions<T>) -> Result<Self, String> {
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
@@ -108,10 +124,7 @@ impl<T: Default + PartialEq + Serialize + Send + Sync + 'static> JsonFile<T> {
             current: RwLock::new(Err("Loading JSON file".into())),
         });
         let document = inner.clone();
-        let watch = file_sync::watch(path, Default::default(), true, move |_| {
-            document.refresh();
-            document.options.check_interval
-        })?;
+        let watch = file_sync::watch(path, Default::default(), true, move |_| document.refresh())?;
         Ok(Self { inner, _watch: watch })
     }
 
@@ -132,7 +145,7 @@ impl<T: Default + PartialEq + Serialize + Send + Sync + 'static> JsonFile<T> {
             .inspect_err(|error| doc.publish(Err(error.clone())))?;
         change(&mut value)?;
         doc.write(&value)?;
-        doc.publish(Ok(Arc::new(value)));
+        doc.publish(Ok(value));
         Ok(())
     }
 }
@@ -159,26 +172,29 @@ impl<T: Default + PartialEq + Serialize> Document<T> {
         }
     }
 
-    fn refresh(&self) {
+    fn refresh(&self) -> Duration {
         let _guard = self.io.lock();
         let result = self.lock().and_then(|_lock| {
-            let (value, migrate) = self.options.load(&self.path)?;
-            if migrate {
-                self.write(&value)?;
+            let decoded = self.options.load(&self.path)?;
+            if decoded.needs_migration {
+                self.write(&decoded.value)?;
             }
-            Ok(Arc::new(value))
+            Ok(decoded.value)
         });
         self.publish(result);
+        self.options.check_interval
     }
 
-    fn publish(&self, next: Result<Arc<T>, String>) {
-        let mut current = self.current.write();
-        if *current != next {
-            if let Err(error) = &next {
-                swarn!("Cannot load {}: {error}", self.path.display());
-            }
-            *current = next;
+    // The I/O mutex serializes publishers. Keep the same Arc on unchanged
+    // reloads so the game thread can detect changes by pointer identity.
+    fn publish(&self, next: Result<T, String>) {
+        if self.current.read().as_deref() == next.as_ref() {
+            return;
         }
+        if let Err(error) = &next {
+            swarn!("Cannot load {}: {error}", self.path.display());
+        }
+        *self.current.write() = next.map(Arc::new);
     }
 
     fn write(&self, value: &T) -> Result<(), String> {
@@ -186,18 +202,12 @@ impl<T: Default + PartialEq + Serialize> Document<T> {
         bytes.push(b'\n');
         self.options.check_size(&bytes)?;
         // Do not publish a value that another reader would reject or interpret differently.
-        let (stored, migrate) = (self.options.decode)(&bytes)?;
-        if migrate || stored != *value {
+        let stored = (self.options.decode)(&bytes)?;
+        if stored.needs_migration || stored.value != *value {
             return Err("JSON value did not round-trip".into());
         }
-        let parent = self.path.parent().expect("absolute file path");
         let original = fs::metadata(&self.path).ok();
-        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-        temp.write_all(&bytes)
-            .and_then(|_| file_sync::sync_replacement(temp.as_file(), original.as_ref()))
-            .map_err(|e| e.to_string())?;
-        temp.persist(&self.path).map_err(|e| e.to_string())?;
-        file_sync::sync_parent(parent).map_err(|e| e.to_string())
+        file_sync::replace(&self.path, original.as_ref(), |temp| temp.write_all(&bytes)).map_err(|e| e.to_string())
     }
 }
 

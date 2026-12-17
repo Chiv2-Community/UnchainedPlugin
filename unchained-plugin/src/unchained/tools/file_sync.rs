@@ -108,6 +108,19 @@ pub(super) fn open_lock(path: &Path) -> io::Result<File> {
         .open(path.with_added_extension("lock"))
 }
 
+pub(super) fn replace(
+    path: &Path,
+    original: Option<&fs::Metadata>,
+    write: impl FnOnce(&mut tempfile::NamedTempFile) -> io::Result<()>,
+) -> io::Result<()> {
+    let parent = path.parent().expect("absolute file path");
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    write(&mut temp)?;
+    sync_replacement(temp.as_file(), original)?;
+    temp.persist(path)?;
+    sync_parent(parent)
+}
+
 pub(super) fn sync_replacement(output: &File, original: Option<&fs::Metadata>) -> io::Result<()> {
     #[cfg(unix)]
     if let Some(original) = original {
@@ -125,6 +138,16 @@ pub(super) fn sync_parent(path: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+#[cfg(test)]
+#[track_caller]
+pub(super) fn eventually(mut check: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !check() {
+        assert!(std::time::Instant::now() < deadline, "file change was not observed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn watch_file(path: &Path, wake: Arc<Notify>, failed: Arc<AtomicBool>) -> notify::Result<notify::RecommendedWatcher> {

@@ -1,4 +1,5 @@
 use super::*;
+use file_sync::eventually;
 use std::{
     fs,
     io::Write,
@@ -980,14 +981,6 @@ fn one_entry_can_be_found_under_multiple_distinct_indexes() {
     assert_eq!(c.get_all(&3).unwrap(), std::slice::from_ref(&entry));
     assert_eq!(c.get_all(&0).unwrap(), [entry]);
     assert!(c.get_by_line(1).unwrap().is_none());
-}
-
-fn eventually(mut check: impl FnMut() -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    while !check() {
-        assert!(std::time::Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(5));
-    }
 }
 
 #[test]

@@ -1,13 +1,6 @@
 use super::*;
+use file_sync::eventually;
 use std::thread;
-
-fn eventually(mut check: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !check() {
-        assert!(Instant::now() < deadline, "document did not converge");
-        thread::sleep(Duration::from_millis(10));
-    }
-}
 
 #[test]
 fn two_writers_preserve_each_others_edits() {
@@ -44,6 +37,7 @@ fn rejected_edit_changes_neither_disk_nor_snapshot() {
         Err("denied".into())
     });
     assert_eq!(result.unwrap_err(), "denied");
+    file.edit(|_| Ok(())).unwrap();
     assert!(Arc::ptr_eq(&before, &file.snapshot().unwrap()));
     assert_eq!(fs::read_to_string(path).unwrap().trim(), "0");
 }
