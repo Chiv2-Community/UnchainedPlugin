@@ -934,11 +934,14 @@ fn writer_rechecks_after_competing_append(limit: usize, expected: Result<usize, 
 fn pending_tail_after_replacing_confirmed_prefix(replacement: &[u8], offset: u64) {
     with_records(b"1\n", Default::default(), |c, path| {
         let lock = file::try_lock(path).unwrap();
+        // The writer lock still allows background reads, which can block replacement on Windows.
+        let reader = c.inner.file.lock();
         let first = c.insert(33).unwrap();
         let second = c.insert(555).unwrap();
         let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap()).unwrap();
         temp.write_all(replacement).unwrap();
         temp.persist(path).unwrap();
+        drop(reader);
         eventually(|| c.get_by_line(0).unwrap().unwrap().value != 1);
         let tail = c.get_all(&1).unwrap();
         let expected = [
