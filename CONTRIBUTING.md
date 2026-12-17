@@ -372,10 +372,17 @@ The macro supplies the same declaration to the handler and the native role index
 - Derive `clap::Parser` for arguments; it also supplies `CommandFactory`.
 - Declare sources on the argument struct with `input(chat, discord)`, for example. Use `input(any)` alone for all sources.
   `console` accepts client and host consoles; `server_console` accepts only the host console.
-- Set `role = "referee"` to require a named role. A role implies RPC. Use `rpc = true` without a role to inherit
-  the native server command's role. The host console can execute directly when allowed by `input`.
 - Use `discord_role = "admin"` for a local command like `listmodmaps` that requires a role only on Discord.
-- Player requests for RPC commands require server authorization for that exact handler. Discord uses its configured
+- Set `role = "referee"` to require a named role. A role implies RPC. The host console can execute directly
+  when allowed by `input`.
+- For client console commands, `rpc = true` sends the original line through `ServerAdminCmd`.
+  At engine startup the plugin indexes the seven native command lists and then applies command
+  declarations. The client and server entries for a name are independent. An RPC override inherits
+  the server entry’s role unless it declares another. Give new remote commands a role: without a
+  native server entry there is no role to inherit. The game’s validator checks the invoking player
+  against the resulting role. RPC transport requires `server_registration`.
+- Chat commands already arrive through the game's chat RPC. The host checks the sender before
+  dispatching; clients receiving a chat message do not forward it. Discord uses its configured
   role mapping and cannot inherit a native player's authorization.
 - Register server commands in `unchained-plugin/src/unchained/features/events.rs::initialize_subscribers`.
 - Register shared client and host diagnostics in `initialize_console_commands`.

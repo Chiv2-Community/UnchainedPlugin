@@ -1,4 +1,6 @@
 //! Route console input through the command bus or the native engine.
+#[cfg(feature = "server_registration")]
+use crate::unchained::features::console::try_forward_console;
 use crate::unchained::{
     commands::{queue_native_command, CommandDeclaration},
     events::models::{CommandActor, CommandSource, GameEvent},
@@ -75,6 +77,7 @@ pub(crate) fn dispatch_console_line(line: &str, input: ConsoleInput) -> Option<&
     }
 }
 
+#[cfg(not(feature = "server_registration"))]
 fn try_forward_console(line: &str) -> bool {
     use std::sync::LazyLock;
 

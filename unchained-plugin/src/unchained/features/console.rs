@@ -1,11 +1,38 @@
-//! Server-side dispatch of declared commands.
-use crate::unchained::features::administration::command_permissions::{CommandPermissions, RequiredPermission};
+//! Client console forwarding and server-side dispatch of declared commands.
+use crate::unchained::features::administration::command_permissions::{admin_command, CommandPermissions, RequiredPermission};
 use crate::unchained::{
     events::models::{ActorIdentity, CommandActor, CommandRequest, CommandSource, GameEvent, RejectionReason},
     features::events::EVENT_SYSTEM,
-    tools::command_parser::parse_command,
+    runtime_modifications::unchained_integration::game_thread::run_on_game_thread,
+    tools::{
+        command_parser::{parse_command, valid_rpc_line},
+        hook_globals::globals,
+    },
 };
-use unchained_sdk::Chivalry2::TBL::{ATBLPlayerController, ATBLPlayerState};
+use unchained_sdk::Chivalry2::{
+    Engine::{FString, UGameplayStatics, UObjectType},
+    TBL::{ATBLPlayerController, ATBLPlayerState},
+};
+
+pub(crate) fn try_forward_console(line: &str) -> bool {
+    let Some(d) = CommandPermissions::get()
+        .and_then(|p| p.server_permission(line))
+        .and_then(|p| p.declaration)
+    else {
+        return false;
+    };
+    if !d.sources.contains(&CommandSource::ClientConsole) || !valid_rpc_line(line) {
+        swarn!("Command cannot be sent from the client console");
+        return true;
+    }
+    let line = line.to_owned();
+    run_on_game_thread(move || {
+        if let Err(error) = unsafe { send(&line) } {
+            swarn!("ServerAdminCmd: {error}");
+        }
+    });
+    true
+}
 
 /// The chat hook already parsed the authoritative player's message.
 pub(crate) fn handle_chat(player: &ATBLPlayerState, line: &str, request: CommandRequest) -> GameEvent {
@@ -39,7 +66,7 @@ pub(crate) unsafe fn dispatch_player(
     line: &str,
     permission: RequiredPermission,
 ) {
-    let Some(command) = parse_command(line) else {
+    let Some(command) = parse_command(admin_command(line).unwrap_or(line)) else {
         swarn!("Rejected malformed RPC command");
         return;
     };
@@ -88,4 +115,12 @@ mod tests {
         assert!(matches!(granted.actor.identity,
             ActorIdentity::AuthorizedRpcPlayer { player_id: 123, command_type } if command_type == expected));
     }
+}
+
+unsafe fn send(line: &str) -> Result<(), String> {
+    let world = globals().world().ok_or("no active world")?;
+    let controller = unsafe { UGameplayStatics::GetPlayerController(world.cast(), 0) };
+    unsafe { ATBLPlayerController::from_ptr(controller) }.ok_or("no local player controller")?;
+    unsafe { ATBLPlayerController::ServerAdminCmd(controller.cast(), &FString::from(line)) };
+    Ok(())
 }
