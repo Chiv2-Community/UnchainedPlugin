@@ -15,6 +15,8 @@ use tokio::{
     task::{block_in_place, JoinHandle},
 };
 
+pub(super) const DEFAULT_CHECK_INTERVAL: Duration = Duration::from_secs(300);
+
 /// Abort an idle wait and drain any synchronous file pass before returning from drop.
 pub(crate) struct WatchTask {
     task: JoinHandle<()>,
@@ -142,7 +144,7 @@ pub(super) fn sync_parent(path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 #[track_caller]
-pub(super) fn eventually(mut check: impl FnMut() -> bool) {
+pub(crate) fn eventually(mut check: impl FnMut() -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !check() {
         assert!(std::time::Instant::now() < deadline, "file change was not observed");

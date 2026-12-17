@@ -69,7 +69,7 @@ impl Default for CollectionOptions {
             max_entries: 100_000,
             max_file_bytes: 16 * 1024 * 1024,
             max_line_bytes: 16 * 1024,
-            check_interval: Duration::from_secs(300),
+            check_interval: file_sync::DEFAULT_CHECK_INTERVAL,
         }
     }
 }

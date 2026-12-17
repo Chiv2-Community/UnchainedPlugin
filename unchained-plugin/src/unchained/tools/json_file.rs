@@ -35,7 +35,7 @@ pub struct JsonFile<T> {
 pub struct JsonFileOptions<T> {
     /// Maximum input and serialized output size, including the trailing newline. Default: 64 MiB.
     pub max_bytes: u64,
-    /// Recheck even when no filesystem event arrives. Default: 30 seconds.
+    /// Recheck even when no filesystem event arrives. Default: 300 seconds.
     pub check_interval: Duration,
     decode: fn(&[u8]) -> Result<Decoded<T>, String>,
 }
@@ -89,7 +89,7 @@ impl<T> JsonFileOptions<T> {
     pub fn new(decode: fn(&[u8]) -> Result<Decoded<T>, String>) -> Self {
         Self {
             max_bytes: 64 * 1024 * 1024,
-            check_interval: Duration::from_secs(30),
+            check_interval: file_sync::DEFAULT_CHECK_INTERVAL,
             decode,
         }
     }
@@ -174,7 +174,12 @@ impl<T: Default + PartialEq + Serialize> Document<T> {
 
     fn refresh(&self) -> Duration {
         let _guard = self.io.lock();
-        let result = self.lock().and_then(|_lock| {
+        let result = self.options.load(&self.path).and_then(|current| {
+            if !current.needs_migration {
+                return Ok(current.value);
+            }
+            // Only writers need the sidecar. Recheck in case another host migrated first.
+            let _lock = self.lock()?;
             let decoded = self.options.load(&self.path)?;
             if decoded.needs_migration {
                 self.write(&decoded.value)?;

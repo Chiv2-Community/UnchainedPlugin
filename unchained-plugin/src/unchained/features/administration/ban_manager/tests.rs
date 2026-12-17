@@ -4,12 +4,10 @@ use super::{
     model::{Ban, BanType, ForcedExpiration, Identity},
     render, BanKey, BanManager, NAME,
 };
+use crate::unchained::tools::eventually;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_jsonlines::{append_json_lines, write_json_lines};
-use std::{
-    fs, thread,
-    time::{Duration, Instant},
-};
+use std::{fs, time::Duration};
 use test_case::test_case;
 
 const WAIT: Duration = Duration::from_secs(3);
@@ -101,14 +99,6 @@ fn ip_only_event_key_uses_canonical_address_and_creation_time() {
         record.record_id(),
         (super::BanKey::Ip("192.0.2.1".parse().unwrap()), record.time_of_ban)
     );
-}
-
-fn eventually(mut predicate: impl FnMut() -> bool) {
-    let deadline = Instant::now() + WAIT;
-    while !predicate() {
-        assert!(Instant::now() < deadline, "ban-list watcher did not converge");
-        thread::sleep(Duration::from_millis(10));
-    }
 }
 
 #[test_case(None, Ok(None); "permanent")]
