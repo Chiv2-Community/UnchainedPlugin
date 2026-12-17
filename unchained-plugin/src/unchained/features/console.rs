@@ -87,22 +87,34 @@ pub(crate) unsafe fn dispatch_player(
 }
 
 #[cfg(test)]
-#[test]
-fn console_verdict_preserves_arguments_and_only_grants_the_selected_handler() {
+mod tests {
+    use super::*;
     use crate::unchained::{modules::say::SayArgs, test_utils::mock_actor};
-    let request = parse_command("SaY \"Mixed Case\"").unwrap()
-        .into_request(mock_actor("Player"), CommandSource::ClientConsole);
-    let GameEvent::CommandRejectedEvent(denied) = player_event(request.clone(), Err("Denied")) else {
-        panic!("expected rejection");
-    };
-    assert!(matches!(denied.rejection_reason, RejectionReason::Unauthorized(reason) if reason == "Denied"));
-    assert!(matches!(denied.request.actor.identity, ActorIdentity::GamePlayer { .. }));
-    let expected = std::any::TypeId::of::<SayArgs>();
-    let GameEvent::CommandRequestEvent(granted) = player_event(request, Ok(expected)) else {
-        panic!("expected authorized request");
-    };
-    assert_eq!(granted.raw_args, "\"Mixed Case\"");
-    assert!(matches!(granted.actor.identity, ActorIdentity::AuthorizedRpcPlayer { player_id: 123, command_type } if command_type == expected));
+
+    fn request() -> CommandRequest {
+        parse_command("SaY \"Mixed Case\"").unwrap()
+            .into_request(mock_actor("Player"), CommandSource::ClientConsole)
+    }
+
+    #[test]
+    fn denial_keeps_the_unprivileged_player() {
+        let GameEvent::CommandRejectedEvent(denied) = player_event(request(), Err("Denied")) else {
+            panic!("expected rejection");
+        };
+        assert!(matches!(denied.rejection_reason, RejectionReason::Unauthorized(reason) if reason == "Denied"));
+        assert!(matches!(denied.request.actor.identity, ActorIdentity::GamePlayer { player_id: 123 }));
+    }
+
+    #[test]
+    fn grant_keeps_the_original_arguments_and_binds_the_handler() {
+        let expected = std::any::TypeId::of::<SayArgs>();
+        let GameEvent::CommandRequestEvent(granted) = player_event(request(), Ok(expected)) else {
+            panic!("expected authorized request");
+        };
+        assert_eq!(granted.raw_args, "\"Mixed Case\"");
+        assert!(matches!(granted.actor.identity,
+            ActorIdentity::AuthorizedRpcPlayer { player_id: 123, command_type } if command_type == expected));
+    }
 }
 
 unsafe fn send(line: &str) -> Result<(), String> {
