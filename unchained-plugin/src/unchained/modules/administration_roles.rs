@@ -83,20 +83,15 @@ fn queue_edit(request: &CommandRequest, target: String, role: String, add: bool)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unchained::commands::{CommandHandler, ErasedCommand, RpcRole};
+    use crate::unchained::commands::{CommandArgs, CommandDeclaration, CommandSource::*, RpcRole};
 
-    #[test]
-    fn both_commands_require_superadmin_and_accept_chat_and_console() {
-        use crate::unchained::commands::CommandSource::*;
-        let add = CommandHandler::new(AddRole);
-        let remove = CommandHandler::new(RemoveRole);
-        for handler in [&add as &dyn ErasedCommand, &remove] {
-            let declaration = handler.declaration();
-            assert_eq!(declaration.rpc, Some(RpcRole::Required("superadmin")));
-            for source in [GameChat, ClientConsole, ServerConsole] {
-                assert!(declaration.sources.contains(&source));
-            }
-            assert!(!declaration.sources.contains(&Discord));
-        }
+    #[test_case::test_case(&AddRoleArgs::DECLARATION; "add-role")]
+    #[test_case::test_case(&RemoveRoleArgs::DECLARATION; "remove-role")]
+    fn role_edits_require_superadmin_in_chat_and_console(command: &CommandDeclaration) {
+        assert_eq!(command.rpc, Some(RpcRole::Required("superadmin")));
+        assert!(command.sources.contains(&GameChat));
+        assert!(command.sources.contains(&ClientConsole));
+        assert!(command.sources.contains(&ServerConsole));
+        assert!(!command.sources.contains(&Discord));
     }
 }
