@@ -1,7 +1,7 @@
 //! Native command role lookup and server dispatch detours.
 use crate::unchained::{
     features::{
-        administration::command_permissions::{CommandPermissions, RequiredPermission, Side},
+        administration::command_permissions::{admin_command, CommandPermissions, RequiredPermission, Side},
         console::dispatch_player,
     },
     modules::administration::AccountBanCommand,
@@ -46,7 +46,8 @@ unsafe fn dispatch(controller: *mut ATBLPlayerController, command: *const FStrin
         Ok(permission) => match unsafe { permission.validate(controller, &line) } {
             Ok(()) => {
                 if !cli_args().no_validate_players {
-                    if let Some((name, args)) = AccountBanCommand::split_rpc(&line) {
+                    let body = admin_command(&line).unwrap_or(&line);
+                    if let Some((name, args)) = AccountBanCommand::split_rpc(body) {
                         let result = AccountBanCommand::parse_rpc_args(args, name)
                             .and_then(|ban| unsafe { ban.execute(&(*controller).base, name) });
                         match result {
