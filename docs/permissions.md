@@ -5,6 +5,24 @@ role attributes. The default file is
 `%LOCALAPPDATA%\Chivalry 2\unchained\hosting\permissions.json`. Use
 `--permissions-file <path>` to override it.
 
+## Share permissions between servers
+
+Pass the same path to each server, for example `--permissions-file "D:\Shared\permissions.json"`.
+Each server needs read and write access to the directory. For a network share,
+use a filesystem that supports file locking and atomic replacement across hosts.
+
+Role commands reread the file under a sibling `permissions.json.lock`, recheck
+the caller's roles, and replace the file atomically. Other servers apply changes
+to connected players when notified. They also reread the file every 300 seconds
+in case a notification was missed. Use `--permissions-check-interval-secs 5`
+to shorten that interval to five seconds.
+
+The default limit for reads and writes is 64 MiB. Set the same limit on each
+server, for example `--permissions-max-bytes 134217728` for 128 MiB.
+A missing file is created with no remote grants.
+An invalid file disables remote grants and blocks edits until repaired.
+When editing by hand, avoid concurrent role changes and save the complete file.
+
 ## Role assignments
 
 Seed the first privileged account by editing `permissions.json`:
@@ -50,6 +68,3 @@ commands in chat are not broadcast.
 
 Server console and RCON can run `add-role` and `remove-role` without the `!`
 prefix or a player role. Use either to seed the first privileged account.
-
-Commands lock a sibling `.lock` file and replace `permissions.json` atomically.
-Running hosts pick up file edits, including for connected players.
