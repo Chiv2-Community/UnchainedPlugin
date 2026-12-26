@@ -2,6 +2,9 @@
 
 ## Contents
 
+- [Your first change](#your-first-change)
+- [Updating the SDK and macros](unchained-sdk/README.md)
+- [Adding an instruction patch](#adding-an-instruction-patch)
 - [Creating game hooks](#creating-game-hooks)
   - [Find the native owner and ABI](#find-the-native-owner-and-abi)
   - [Create a resolver](#create-a-resolver)
@@ -19,7 +22,30 @@
 - [State and game-thread work](#state-and-game-thread-work)
 - [Logging](#logging)
 
-Extend the plugin through native hooks, commands, votes, and event subscribers.
+## Your first change
+
+1. Branch from `main` in a fresh checkout. Describe the behavior you want to
+   change and how to reproduce it on the current build. Run Cargo from the
+   workspace root so rustup selects the [pinned toolchain](rust-toolchain.toml).
+2. Pick the smallest extension point. For example, to add a vote, follow
+   [the `Speed` variant](#creating-vote-types) and test both passing and failing
+   thresholds. Use a [subscriber](#creating-subscribers) to observe a game event
+   or a [command](#creating-commands) for an explicit action. Check existing
+   [SDK bindings](unchained-sdk/README.md) before adding a native hook.
+3. Add a focused test for the changed behavior. For a launch option, update
+   [`CLIArgs`](unchained-plugin/src/unchained/tools/cli_args.rs), its redaction
+   policy, parser tests, the consumer and the [option reference](docs/launch-options.md).
+   Run `cargo test --locked -p plugin-backend-integration-tests --test cli_args`
+   to test argument handling without launching the game.
+4. [Build the DLL](README.md#building-the-plugin) and run the
+   [relevant checks](unchained-sdk/README.md#check-your-change). Inspect
+   `git diff` after building: pre-build formatting can touch other files.
+5. Open a focused pull request. Include the reproduction, expected and observed
+   results, exact checks, features and storefronts tested. Call out anything
+   untested. For native changes, include the evidence for the contract and how
+   to undo the change. Omit game binaries, private source, credentials and caches.
+
+### Workspace conventions
 
 - Follow existing modules and feature gates.
 - Declare dependency versions, Git sources, and local crate paths in the root
@@ -85,7 +111,7 @@ Reuse an existing resolver or declare one beside the binding.
 - Keep native spelling and capitalization, including `TBL` and `GetPost_*`.
 - Upstream patternsleuth resolver types retain their upstream names.
 - Resolver identifiers are cache/registration keys. When explicitly renaming one,
-  update readiness checks, patches, tests, and baseline entries; old cached keys
+  update readiness checks, patches, tests and offset providers; old cached keys
   do not initialize the renamed binding.
 - Resolve function entries, not interior instructions, for callable bindings.
 - Wildcard relocations and build-dependent bytes with `??`.
@@ -171,7 +197,8 @@ Declare an empty `unsafe fn` inside `#[runtime_bindings] impl Type`.
 - Pass the resolver's type path to `bind_resolved_func`; do not rename its import.
 - `self::ResolverName` explicitly selects the current module's resolver.
   Qualification is optional when unambiguous; `Self::` instead refers to the type.
-- Use visibility accessible to the detour, usually `pub(crate)`.
+- Use `pub` for SDK methods referenced by plugin callbacks. `pub(crate)` limits
+  the method and generated callback metadata to the SDK crate.
 - For instance methods, declare `self: *mut Self` or another verified receiver.
 - The generated ABI is Windows x64 `extern "C"`.
 - Macros do not infer C++ layouts or verify signatures against the binary.
@@ -192,7 +219,7 @@ pub struct FUDPPing {
 #[unchained_macros_core::runtime_bindings]
 impl FUDPPing {
     #[unchained_macros_core::bind_resolved_func(FUDPPing__UDPEcho)]
-    pub(crate) unsafe fn UDPEcho(
+    pub unsafe fn UDPEcho(
         endpoint: *const FString,
         timeout: f32,
         #[native_by_value] callback: *mut FIcmpEchoResultCallback,
@@ -297,7 +324,8 @@ pub struct UObject {
 
 Target the binding method from a functional module under `unchained-plugin/src/unchained/runtime_modifications/`.
 
-- Put detours after imports, before patches, helpers, state, and tests.
+- Place detours after statics and before public structs. See
+  [declaration order](docs/engine-sources.md#declaration-order).
 - Use an unsafe free function; declare instance receivers as the first argument.
 - Use snake_case for detour function and parameter names, even when the native
   binding uses C++ spelling.
@@ -309,8 +337,9 @@ Target the binding method from a functional module under `unchained-plugin/src/u
   concrete virtual implementation, resolve its entry and declare a separate
   `runtime_bindings` method. Calling through the vtable may re-enter the hook;
   use the resolver-backed binding for original calls.
-- Native Patternsleuth and Kismet bindings support a replacement, an entry
-  listener, and an exit listener. Kismet `#[dummy]` declarations support entry only.
+- Choose one callback per native binding: replacement, entry listener or exit
+  listener. Kismet `#[dummy]` declarations support entry only. Mutually exclusive
+  runtime conditions do not allow two selected callbacks.
 - Only one detour may own a native address. For handwritten registration, pass the
   verified target and typed replacement to `DetourRegistration::new`; see the
   [core example](unchained-macros-core/README.md#handwritten-registrations).
@@ -320,21 +349,6 @@ Target the binding method from a functional module under `unchained-plugin/src/u
 - Match binding/replacement feature gates; gate whole modules when appropriate.
 - Keep `register_patch` instruction patches here too; keep resolvers in the native model.
 - See [binding and trampoline contracts](docs/native-bindings.md).
-
-Instruction patches import their resolver type and use `register_patch` on an
-immutable `Patch` static. An unqualified patch requires an unrestricted
-resolver; an explicit storefront cannot be disabled by the resolver:
-
-```rust
-#[register_patch(AllowAlternateBackend, unchained_sdk::PlatformType::STEAM)]
-static ALTERNATE_BACKEND_STEAM: Patch = Patch::bytes(0x4D, &[0x90, 0xE9]);
-```
-
-Patch names are item names. Coverage is grouped by resolver: its registered
-patches must jointly cover enabled required storefronts. An EGS `None` resolver
-entry removes the EGS requirement. Coverage is validated before scanning/writing;
-patch selections do not narrow other consumers of the resolver.
-Use `#[register_patch(Resolver, || condition)]` for a runtime gate.
 
 Alternative replacement for the existing UDP hook:
 
@@ -355,13 +369,44 @@ unsafe fn log_udp_echo(
 
 ### Validate hooks
 
-Test replacement behavior, not native signatures, layouts, or registrations.
+Test replacement behavior and check native contracts separately.
 
 - Add behavioral tests for the replacement.
 - Run `cargo test --locked --lib` on Windows with affected features enabled
   and disabled. Linux needs cargo-xwin and a Windows test runner such as Wine.
 - Verify addresses, ABI, and behavior in supported game builds; unit tests
   cannot prove native ABI correctness.
+- [Force a fresh scan](unchained-sdk/README.md#verify-a-resolver-change) when changing a resolver.
+
+## Adding an instruction patch
+
+Use a detour when you need the original call, typed arguments or a result.
+For a fixed change to an existing instruction, trace the current desync fix:
+[`--desync-patch`](docs/launch-options.md#launch-mode-profiles-and-mods)
+sets `apply_desync_patch`. The [net mode patch](unchained-plugin/src/unchained/runtime_modifications/hosting/desync/net_mode.rs)
+uses it to conditionally apply `FORCE_SERVER_NET_MODE` at the
+[SDK resolver](unchained-sdk/src/Chivalry2/Engine/Runtime/Engine/Engine/NetDriver.rs).
+That patch is already registered.
+
+1. Verify the target, original instructions, instruction boundaries and intended
+   change on each supported build. Record the byte **offset from the resolved
+   address**. Stop if a build has an ambiguous target or different instructions.
+2. Reuse or [declare a resolver](#create-a-resolver) in the SDK. In the plugin,
+   add your module under `runtime_modifications` and declare it in the parent
+   `mod.rs`. Import the resolver type and `unchained_macros_core::{register_patch, Patch}`.
+3. Put `#[register_patch(Resolver, || enabled())]` on a uniquely named,
+   immutable `static` of type `Patch`. Choose the constructor and, if needed,
+   a storefront selector using the [complete synthetic examples](unchained-macros-patternsleuth/patches.md).
+   A false condition skips application; it does not remove the scan requirement.
+4. An unqualified patch requires an unrestricted resolver. For storefront-specific
+   registrations, cover every required storefront enabled by the resolver across
+   the whole set. Check for overlapping writes. Registration checks cannot verify
+   the original bytes or roll back earlier writes after a later failure.
+5. Test selection and writes with a fake writer, as in
+   [`selected_patches.rs`](unchained-macros-patternsleuth/tests/selected_patches.rs).
+   Exercise the enabled, disabled and missing-target paths. Check a fresh scan
+   and launch with and without the change. To revert, exit the game, restore
+   the previous DLL and matching cache or rescan, then restart.
 
 ## Creating commands
 

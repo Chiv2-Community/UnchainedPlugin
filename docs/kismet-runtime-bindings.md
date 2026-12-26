@@ -27,7 +27,7 @@ short class name.
 impl UKismetSystemLibrary {
     /// # Safety
     /// Call on the game thread with a live world-context object.
-    pub(crate) unsafe fn IsServer(context: *mut UObject) -> bool {}
+    pub unsafe fn IsServer(context: *mut UObject) -> bool {}
 }
 ```
 
@@ -54,13 +54,18 @@ initialization panics.
 
 Put callbacks under `unchained-plugin/src/unchained/runtime_modifications`, separate from native declarations.
 Target the binding, not its resolver or Rust wrapper address.
+Choose one listener. To inspect the input:
 
 ```rust,ignore
 #[unchained_macros_core::bind_func_entry_listener(UKismetSystemLibrary::IsServer)]
 unsafe fn entering_server_check(context: &*mut UObject) {
     log::debug!("IsServer context: {:p}", *context);
 }
+```
 
+To inspect the result instead:
+
+```rust,ignore
 #[unchained_macros_core::bind_func_exit_listener(UKismetSystemLibrary::IsServer)]
 unsafe fn completed_server_check(result: &bool) {
     log::debug!("IsServer returned {result}");
@@ -96,7 +101,7 @@ exec wrapper instead:
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/Engine.KismetSystemLibrary")]
 impl UKismetSystemLibrary {
     #[dummy]
-    pub(crate) unsafe fn PrintWarning(message: &FString) {}
+    pub unsafe fn PrintWarning(message: &FString) {}
 }
 
 #[unchained_macros_core::bind_func_entry_listener(UKismetSystemLibrary::PrintWarning)]

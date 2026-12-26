@@ -46,17 +46,14 @@ Patch IDs remain globally unique.
 
 ## Initialization
 
-The host chooses when each backend's context is valid:
+The host chooses when each backend's context is valid. After required values
+are initialized, [SDK startup](../unchained-sdk/src/bootstrap.rs) uses this order:
 
 ```rust,ignore
 unsafe {
-    initialize_bindings_for::<Backend>(&context, &selectors)?;
+    initialize_bindings_for::<Backend>(&context, selector)?;
     apply_patches_for::<Backend, _>(&context, selector, &mut writer, &mut patch_state)?;
-}
-for hook in detour_inventory_for::<Backend>() {
-    if hook.resolver().supports(&selectors) && !hook.is_attached() {
-        unsafe { hook.attach()?; }
-    }
+    attach_hooks_for::<Backend>(selector).map_err(|e| e.to_string())?;
 }
 ```
 
@@ -73,7 +70,7 @@ Attachment selects the replacement itself or an entry/exit listener adapter and
 publishes the original trampoline to aliases only when the condition passes.
 
 `function_is_bound_for::<Backend>(name)` and
-`selectors.supports_resolver_for::<Backend>(name)` scope name queries to a backend.
+`supports_resolver_for::<Backend>(selector, name)` scope name queries to a backend.
 
 ## Function listeners
 

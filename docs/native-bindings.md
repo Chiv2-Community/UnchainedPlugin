@@ -61,7 +61,7 @@ Use a reflected class path instead of a scan resolver:
 ```rust,ignore
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/Engine.KismetSystemLibrary")]
 impl UKismetSystemLibrary {
-    pub(crate) unsafe fn IsServer(context: *mut UObject) -> bool {}
+    pub unsafe fn IsServer(context: *mut UObject) -> bool {}
 }
 ```
 
@@ -75,7 +75,7 @@ For a dummied body, add `#[dummy]` to the method declaration:
 #[unchained_macros_kismet::kismet_runtime_bindings("/Script/Engine.KismetSystemLibrary")]
 impl UKismetSystemLibrary {
     #[dummy]
-    pub(crate) unsafe fn PrintWarning(message: &FString) {}
+    pub unsafe fn PrintWarning(message: &FString) {}
 }
 ```
 
@@ -108,15 +108,19 @@ Dummied blueprints cannot have detours. They may have entry listeners, however. 
 
 ## Listeners
 
-Entry listeners borrow inputs; exit listeners append a borrowed final result.
-Both return `()`:
+Choose **one** of these alternatives in place of the detour above.
+An entry listener borrows inputs:
 
 ```rust,ignore
 #[unchained_macros_core::bind_func_entry_listener(UKismetSystemLibrary::IsServer)]
 unsafe fn entered(context: &*mut UObject) {
     log::debug!("IsServer context: {:p}", *context);
 }
+```
 
+An exit listener borrows the result:
+
+```rust,ignore
 #[unchained_macros_core::bind_func_exit_listener(UKismetSystemLibrary::IsServer)]
 unsafe fn returned(result: &bool) {
     log::debug!("IsServer returned {result}");

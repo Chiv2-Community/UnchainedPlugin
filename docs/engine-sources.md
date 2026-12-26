@@ -30,7 +30,8 @@ Organize native declarations by verified source/header paths.
 - Mirror used C++ statics/globals as Rust statics with native spelling under
   their declaring header; `GMalloc` belongs to `HAL/MemoryBase.h`, not
   `HAL/UnrealMemory.h`. Keep plugin-owned state separate.
-- Establish resolver ownership before choosing a native path; do not guess a header.
+- Establish resolver ownership before choosing a native path. If the original
+  TBL location is unknown, use the best-supported path and mark it as inferred.
 
 ### Source links
 
@@ -163,12 +164,21 @@ TBL/Plugins/OnlineSubsystemPlayFab/Source/OpenAPIMerged/Public/OpenAPIClientApi.
 
 ## Declaration order
 
-Keep callable native contracts easy to find.
+After module documentation, attributes and imports, order Rust items as follows:
 
-- Source comment and imports.
-- Resolver declarations, separated by blank lines.
-- Each native struct followed by its inherent impl.
-- Trait implementations, supporting functions, and tests.
+1. `static` declarations, including instruction patches.
+2. Detour functions of any visibility.
+3. Public structs.
+4. `impl` blocks that expose public methods or implement public traits.
+5. Public free functions.
+6. Private helpers.
+7. The private `#[cfg(test)] mod tests` block or `mod tests;`, if present.
+
+For this ordering, count `pub(crate)` and `pub(super)` items as public.
+
+In SDK modules:
+
+- Put resolver declarations before native types. Separate resolvers with blank lines.
 - Use `mod.rs` as a module index.
 - Keep static calls static; genuine UE globals remain free functions.
 - Preserve C++ method spelling on native bindings and vtable entries.
@@ -189,5 +199,6 @@ Organize plugin policy by functionality, not native source paths.
 - Detours and instruction patches: `unchained-plugin/src/unchained/runtime_modifications/`.
 - Custom blueprint layouts and adapters: `unchained-plugin/src/unchained/blueprints/`.
 - Keep queues, chat helpers, mounted-pak tracking, and override state out of native types.
-- Put detours after imports, before instruction patches, helpers, state, and tests.
+- Keep instruction patches with the other statics, before detours. See
+  [declaration order](#declaration-order).
 - See [native bindings and plugin detours](native-bindings.md) for call contracts.

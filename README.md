@@ -5,7 +5,7 @@ Most players and server hosts use [Unchained Launcher](https://github.com/Chiv2-
 
 - [Plugin launch options](docs/launch-options.md): game arguments, defaults and changes since v1.0.1.
 - [Hosting and joining](docs/signed-admission.md), [permissions](docs/permissions.md), [Discord](docs/discord-delivery.md) and [logs](docs/logging.md).
-- [Contributing](CONTRIBUTING.md): native bindings, hooks, commands and subscribers.
+- [Make a first contribution](CONTRIBUTING.md#your-first-change), [update the SDK and macros](unchained-sdk/README.md) or [add a patch](CONTRIBUTING.md#adding-an-instruction-patch).
 
 ## Development with VS Code and RustRover
 
@@ -22,12 +22,12 @@ Both VS Code and RustRover configurations rely on the `CHIVALRY2_DIR` environmen
 1.  **Define `CHIVALRY2_DIR`**:
     Copy the `.env.example` file to a new file named `.env` in the project root. Then, update the `CHIVALRY2_DIR` path to your Chivalry 2 installation directory.
     ```env
-    CHIVALRY2_DIR=C:\Program Files (x86)\Steam\steamapps\common\Chivalry 2
+    CHIVALRY2_DIR='C:\Program Files (x86)\Steam\steamapps\common\Chivalry 2'
     ```
     *Note: The path should be the root of the Chivalry 2 installation (the folder containing the `TBL` directory).
 2.  **Environment Variables in IDEs**: 
     - **VS Code**: 
-        - **Debugging**: The `launch.json` configuration uses the `envFile` property to automatically load variables from your `.env` file.
+        - **Debugging**: Set `CHIVALRY2_DIR` in the environment before starting VS Code. `launch.json` uses it to locate the program and working directory. `envFile` also passes `.env` to the child process.
         - **Tasks**: VS Code tasks use `cargo xtask` (defined in the `xtask` directory) to handle building and installation.
     - **RustRover**:
         - **Environment Variables**: For configurations that use `$CHIVALRY2_DIR$` (like launching the game), you must ensure the variable is available to the IDE. You can set it in your system environment or use a plugin like **EnvFile** to load it from `.env`.
@@ -39,6 +39,13 @@ Both VS Code and RustRover configurations rely on the `CHIVALRY2_DIR` environmen
 The root `Cargo.toml` is a virtual workspace. `unchained-plugin/` contains the
 DLL crate, its sources, and resources. Workspace pre-build steps live in [`build/`](build/README.md). On Windows,
 run `cargo build` from the workspace root; the plugin is the default member.
+
+For a local Windows development install, stop the game and back up any previous
+test DLL. `cargo xtask install --rebuild` builds the debug DLL and copies it to
+`TBL\Binaries\Win64\plugins` under `CHIVALRY2_DIR`. Plain `cargo xtask install`
+can reuse an old `target\debug\UnchainedPlugin.dll`. Neither command selects a
+Linux cross-build artifact. Check the revision in the
+[startup log](docs/logging.md#log-location) to confirm the game loaded your build.
 
 ### Building the Windows DLL on Linux
 
