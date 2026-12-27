@@ -24,23 +24,6 @@ On `main` after v1.0.1, `--use-backend-banlist` only logs a warning. `--censor-m
 `--discord-admin-role-id` are no longer parsed. For Discord, configure mentions
 and command access separately.
 
-## Argument syntax
-
-- Names are case-sensitive. The plugin accepts `--rcon 9001`, `-rcon 9001`
-  and `-rcon=9001`. It also reads Unreal assignments such as `Port=7777`.
-  Use Unreal's spelling when the engine also needs to see a value.
-- Quote values with spaces. If the value contains `=`, use the assignment
-  form, e.g. `--motd="Team A = blue"`. The parser treats a separate argument
-  containing `=` as another assignment.
-- Repeating a single-value option can stop plugin startup. The plugin ignores
-  unknown options, so a typo can leave the default in effect. Check the
-  `CLI args` debug entry in the [log](logging.md#log-location).
-- `-ini:Game:[/Script/TBL.TBLGameMode]:ServerName=Practice` is a game
-  configuration override. The plugin indexes `-ini:FILE:SECTION:KEY=VALUE`
-  separately; the last value for the same file, section and key wins.
-- Switches are off unless passed. Optional values are unset unless a default is
-  shown. Keep passwords, bot tokens and full process command lines out of reports.
-
 ## Launch mode, profiles and mods
 
 | Game argument | Effect |
