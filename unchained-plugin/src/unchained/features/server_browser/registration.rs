@@ -40,13 +40,8 @@ pub(crate) fn start() {
         headless: args.is_headless,
     };
     let shutdown = CancellationToken::new();
-    let admissions = Arc::new(if args.no_validate_players {
-        AdmissionLease::default()
-    } else {
-        AdmissionLease::with_issuer_keys(crate::unchained::features::auth::keys::store())
-    });
+    let admissions = Arc::new(AdmissionLease::default());
     let transport = super::http::client().clone();
-    let transport = if args.register { transport } else { transport.unlisted() };
     let task = TOKIO_RUNTIME.spawn(collector.run(all_mods, shutdown.clone(), transport, admissions.clone()));
     *globals().registration.lock().unwrap() = Some(Registration { shutdown, task, admissions, active_mods });
     sinfo!("Started server registration manager");
@@ -140,7 +135,7 @@ impl MetadataCollector {
             info.extended_server_info.port, args.game_port, args.game_server_ping_port, self.query_address.port(),
         );
         let status = self.metadata(info, all_mods);
-        let request = status.registration_request(ports, local_ip);
+        let request = status.registration_request(ports, local_ip, args.register);
         let registration = if args.no_validate_players {
             SdkRegistration::new(transport, request, Policy::default())
         } else {

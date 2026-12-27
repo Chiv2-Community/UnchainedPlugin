@@ -69,10 +69,12 @@ fn request_maps_registration_metadata(local_ip: Option<&str>, password_protected
     let request = status.registration_request(
         Chivalry2Ports::new(9000, 3000, 7000),
         local_ip.map(str::to_owned),
+        true,
     );
     assert_eq!(
         request,
         ServerRegistrationRequest {
+            unlisted: None,
             ports: Chivalry2Ports::new(9000, 3000, 7000),
             name: "Server".into(),
             description: "Description".into(),
@@ -88,6 +90,12 @@ fn request_maps_registration_metadata(local_ip: Option<&str>, password_protected
             )]),
         }
     );
+}
+
+#[test]
+fn private_registration_sets_unlisted() {
+    let ports = server_browser_client::models::Chivalry2Ports::new(9000, 3000, 7000);
+    assert_eq!(status(true).registration_request(ports, None, false).unlisted, Some(true));
 }
 
 #[test_case(Some(8000), 9000, 3000, 7000, [8000, 3000, 7000]; "a2s_port_wins")]

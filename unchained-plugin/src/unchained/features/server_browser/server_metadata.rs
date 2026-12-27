@@ -20,9 +20,11 @@ impl ServerStatus {
         &self,
         ports: Chivalry2Ports,
         local_ip_address: Option<String>,
+        listed: bool,
     ) -> ServerRegistrationRequest {
         let update = self.update_request();
         ServerRegistrationRequest {
+            unlisted: (!listed).then_some(true),
             ports,
             name: self.name.clone(),
             description: self.description.clone(),

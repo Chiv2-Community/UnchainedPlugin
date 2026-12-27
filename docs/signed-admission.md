@@ -11,21 +11,21 @@ Both sides use `--server-browser-backend` as the sole issuer URL.
   they connect with `open IP:port`. The issuer must be reachable by both sides.
   The host still obtains and renews a private registration; neither the public
   API nor the native browser lists it. Use `--register` for a public listing.
-- Deploy [backend #34](https://github.com/Chiv2-Community/C2ServerBrowserBackend/pull/34)
-  or a release containing it before using private registration. Older issuers
-  cannot register an unlisted host. There is no fallback to public registration.
+- Deploy backend 1.4.0 or later before using private registration. Hosts send
+  `unlisted: true` to `POST /api/v1/servers` without probing for support.
+  Older issuers ignore this field and publish the server.
 - The issuer resolves the destination against live registrations using the
   client-visible IP and game port. For clients behind the host's public address,
   configure the advertised LAN address. Missing or ambiguous matches are rejected.
   Both types of registration receive a fresh server UUID; tickets for another
   host or an expired lease are rejected.
-- Hosts with validation enabled load issuer JWKS asynchronously at startup and
-  refresh the same key store periodically. Admission requires fresh keys and a
+- The SDK fetches issuer JWKS on registration and re-registration, then
+  refreshes them periodically. Admission requires fresh keys and a
   live lease for the ticket's audience.
 - After key rotation, type `refresh-auth-keys` in the **host plugin console**.
-  It accepts no arguments and fetches issuer keys even before registration.
-  Startup, periodic, and manual refresh atomically replace the same issuer key
-  set, preserving used tickets and the lease deadline.
+  It accepts no arguments and requires a registration with validation enabled.
+  Manual refresh updates the registration's verifier, preserving used tickets
+  and the lease deadline.
   A failed fetch leaves existing trusted keys in place; missing keys, unknown
   signing keys and expired leases cannot authorize players. An empty key set
   removes all signing keys. Automatic registration and periodic refresh continue.
@@ -68,7 +68,7 @@ The pending-net-game overload and redirects still need live validation.
 - PlayFab control does not establish storefront linkage or game ownership.
   EOS/network IDs remain networking data, not authenticated authorization keys.
 
-The plugin pins the browser client and SDK to the unlisted-registration revision in `Cargo.toml`. During an
+The plugin pins the browser client and SDK to `v1.4.0` in `Cargo.toml`. During an
 isolated test, a backend started with `--admission-mode self-signed --game-join-audience <issuer-url>` signs self-claimed
 IDs. Only an explicit disabled policy on the challenge response skips the
 local session read and PlayFab proof exchange. Keep these issuers isolated.
@@ -353,7 +353,7 @@ PlayFab verification enabled. The host and both clients agreed on each
 connected player's native network ID and PlayFab ID.
 
 With Docker running, test plugin registration and signed admission against
-`ghcr.io/chiv2-community/c2serverbrowserbackend:1.3.0`:
+`ghcr.io/chiv2-community/c2serverbrowserbackend:1.4.0`:
 
 ```sh
 cargo test --locked -p plugin-backend-integration-tests --features container-tests

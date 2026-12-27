@@ -30,6 +30,7 @@ fn registered_host_accepts_client_admissions_once() {
     .registration_request(
         server_metadata::ports(None, 27917, 27918, 27919),
         Some("127.0.0.1".into()),
+        false,
     );
     let state = Arc::new(AdmissionLease::default());
     let mut registration = Registration::new_with_admissions(

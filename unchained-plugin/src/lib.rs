@@ -256,10 +256,6 @@ fn postinit_rustlib() {
         if let Err(error) = features::administration::bans::start() {
             swarn!("Cannot start shared ban lists: {error}. Remote admission is closed.");
         }
-        #[cfg(feature = "server_registration")]
-        if !cli_args().no_validate_players {
-            TOKIO_RUNTIME.spawn(features::auth::keys::maintain());
-        }
     }
     #[cfg(feature = "server_registration")]
     if let Err(error) = features::administration::permissions::start() {
