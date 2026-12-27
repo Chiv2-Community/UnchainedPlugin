@@ -1,6 +1,12 @@
 # Unchained Plugin
 The Unchained Plugin patches the Chivalry 2 binary to allow connection to unofficial servers via an unofficial server browser. It also enables loading of non-vanilla pak files (mods).
 
+Most players and server hosts use [Unchained Launcher](https://github.com/Chiv2-Community/UnchainedLauncher) and don't need to work with this repository directly.
+
+- [Plugin launch options](docs/launch-options.md): game arguments, defaults and changes since v1.0.1.
+- [Hosting and joining](docs/signed-admission.md), [permissions](docs/permissions.md), [Discord](docs/discord-delivery.md) and [logs](docs/logging.md).
+- [Contributing](CONTRIBUTING.md): native bindings, hooks, commands and subscribers.
+
 ## Development with VS Code and RustRover
 
 ### Prerequisites
@@ -13,20 +19,7 @@ The Unchained Plugin patches the Chivalry 2 binary to allow connection to unoffi
 ### Configuration
 Both VS Code and RustRover configurations rely on the `CHIVALRY2_DIR` environment variable to locate the game files.
 
-For server-browser registration, `--local-ip` is the advertised address. Add
-`--use-ipv6` to discover a non-loopback global IPv6 address automatically,
-bind the registration HTTP client to it, and use it for the transport. An IPv6 backend URL
-selects the registration transport family. An explicit `--local-ip <IPv6>`
-still takes precedence when the host has multiple global IPv6 addresses. The
-server-browser backend URL must itself be reachable over IPv6 for the request
-source address to be IPv6.
-
-In normal IPv4 mode, the default `local_ip` remains `127.0.0.1` so local test
-servers can appear in the browser. In IPv6 auto mode, the discovered IPv6 is
-used internally for source binding but is not published unless `--local-ip`
-was explicitly supplied.
-
-1.  **Define `CHIVALRY2_DIR`**: 
+1.  **Define `CHIVALRY2_DIR`**:
     Copy the `.env.example` file to a new file named `.env` in the project root. Then, update the `CHIVALRY2_DIR` path to your Chivalry 2 installation directory.
     ```env
     CHIVALRY2_DIR=C:\Program Files (x86)\Steam\steamapps\common\Chivalry 2

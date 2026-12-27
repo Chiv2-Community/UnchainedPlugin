@@ -31,7 +31,7 @@ Both sides use `--server-browser-backend` as the sole issuer URL.
   removes all signing keys. Automatic registration and periodic refresh continue.
 
 The protocol diagrams live in the backend's
-[authentication documentation](https://github.com/Chiv2-Community/C2ServerBrowserBackend/blob/investigate/session-validation/docs/unchained-authentication.md).
+[authentication documentation](https://github.com/Chiv2-Community/C2ServerBrowserBackend/blob/main/docs/unchained-authentication.md).
 
 Direct console joins (`open IP:port`, or `open IP` with default port 7777)
 use the same proof/JWT flow. The client obtains its PlayFab ID from the local
